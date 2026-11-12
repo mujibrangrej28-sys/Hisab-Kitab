@@ -1,0 +1,7 @@
+{
+  "name": "Hisab Kitab",
+  "description": "100% Serverless, Offline-First, AI-Powered Family Expense & Udhaar Tracker with Hinglish NLP",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
