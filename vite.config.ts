@@ -4,9 +4,14 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = 'true';
+
 export default defineConfig(() => {
   return {
     base: './',
+    build: {
+      chunkSizeWarningLimit: 1000,
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -55,7 +60,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
