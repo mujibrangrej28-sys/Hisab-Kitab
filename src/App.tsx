@@ -239,7 +239,7 @@ export default function App() {
     .reduce((acc, t) => acc + t.amount, 0);
 
   return (
-    <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-20 lg:pb-8 antialiased selection:bg-emerald-500 selection:text-white">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-24 lg:pb-8 antialiased selection:bg-emerald-500 selection:text-white">
       {/* Top Header */}
       <Header
         currentTab={currentTab}
@@ -405,7 +405,7 @@ export default function App() {
       </main>
 
       {/* Floating Bottom Quick Action for Mobile Ergonomics */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 flex items-center justify-around">
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] flex items-center justify-around">
         <button
           onClick={() => setCurrentTab('dashboard')}
           className={`flex flex-col items-center gap-0.5 ${

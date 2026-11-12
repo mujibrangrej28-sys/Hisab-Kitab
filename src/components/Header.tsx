@@ -130,32 +130,32 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
 
         {/* Zone 3: Quick Utilities & 1 Primary Action */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
           {/* Statement & PDF Report */}
           <button
             onClick={onOpenReport}
             title="Generate Family Financial Statement (PDF / Print)"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md text-slate-700 hover:bg-slate-100 transition-colors"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md text-slate-700 hover:bg-slate-100 transition-colors"
           >
             <Printer className="w-4 h-4 text-slate-600" />
-            <span className="hidden sm:inline">PDF Statement</span>
+            <span className="hidden md:inline">PDF Statement</span>
           </button>
 
           {/* Home Screen Widget Simulator */}
           <button
             onClick={onOpenWidget}
             title="Home Screen Quick-Add Widget"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md text-slate-700 hover:bg-slate-100 transition-colors"
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md text-slate-700 hover:bg-slate-100 transition-colors"
           >
             <Smartphone className="w-4 h-4 text-emerald-600" />
-            <span className="hidden md:inline">Quick Widget</span>
+            <span>Quick Widget</span>
           </button>
 
           {/* Language Switch */}
           <button
             onClick={onToggleLang}
             title="Toggle English / हिंदी"
-            className="px-2.5 py-1 text-xs font-semibold rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="px-2 py-1 text-xs font-semibold rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
             {lang === 'en' ? 'हिन्दी' : 'English'}
           </button>
@@ -164,7 +164,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onOpenSync}
             title="Google Drive Sync & .bak Backup"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 transition-colors"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 transition-colors"
           >
             <CloudCheck className="w-4 h-4 text-emerald-600" />
             <span className="hidden md:inline">Drive Sync</span>
@@ -185,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Primary CTA: Quick Log Hisab (Voice / NLP) */}
           <button
             onClick={onOpenQuickAdd}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors shadow-xs whitespace-nowrap"
+            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors shadow-xs whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4" />
             <span>{getTranslation(lang, 'quickAdd')}</span>

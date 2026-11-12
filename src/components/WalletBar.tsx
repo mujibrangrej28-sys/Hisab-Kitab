@@ -71,7 +71,7 @@ export const WalletBar: React.FC<WalletBarProps> = ({
   const netSavings = monthlyIncome - monthlyExpense;
 
   return (
-    <div className="bg-slate-50 border-b border-slate-200 py-4 px-4 sm:px-6">
+    <div className="bg-slate-50 border-b border-slate-200 py-4 px-4 sm:px-6 w-full max-w-full overflow-x-hidden">
       <div className="max-w-7xl mx-auto space-y-4">
         {/* Row 1: Workspace selector & Quick Tool Actions */}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -193,7 +193,7 @@ export const WalletBar: React.FC<WalletBarProps> = ({
         </div>
 
         {/* Row 3: Individual Wallet Pills */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 w-full max-w-full">
           <span className="text-xs font-medium text-slate-500 shrink-0">Wallets:</span>
           {wallets.map((wallet) => (
             <div
