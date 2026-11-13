@@ -5,59 +5,74 @@ export interface VoiceListenOptions {
   language?: string;
   onStart?: () => void;
   onResult: (transcript: string) => void;
-  onError: (message: string) => void;
+  onFallbackToKeyboard?: () => void;
   onEnd?: () => void;
 }
 
 /**
  * Unified On-Device Voice Recognition helper:
- * - On Android/iOS Capacitor WebView: uses @capacitor-community/speech-recognition
- *   and requests RECORD_AUDIO permissions before listening.
- * - On Desktop/Mobile browsers: falls back to standard Web Speech API.
+ * - On Android/iOS Capacitor WebView: uses @capacitor-community/speech-recognition,
+ *   requests RECORD_AUDIO permissions via SpeechRecognition.requestPermissions(),
+ *   supports hi-IN / en-IN, and if popup: false throws error 0 on OEM Android ROMs,
+ *   automatically retries with popup: true (standard Android recognition prompt).
+ * - If unavailable or blocked, triggers onFallbackToKeyboard() so the text input
+ *   is focused (inputMode="text") for seamless phone keyboard voice typing (Gboard mic)
+ *   without ever showing raw technical error banners.
  */
 export async function startVoiceRecognition(options: VoiceListenOptions): Promise<() => void> {
-  const { language = 'en-IN', onStart, onResult, onError, onEnd } = options;
+  const { language = 'en-IN', onStart, onResult, onFallbackToKeyboard, onEnd } = options;
 
   if (Capacitor.isNativePlatform()) {
     try {
       const { available } = await SpeechRecognition.available();
       if (!available) {
-        onError('Speech recognition service is not available on this device.');
+        onFallbackToKeyboard?.();
         onEnd?.();
         return () => {};
       }
 
       const permStatus = await SpeechRecognition.requestPermissions();
       if (permStatus.speechRecognition !== 'granted') {
-        onError('Microphone permission denied. Please allow Microphone access in Android Settings.');
+        onFallbackToKeyboard?.();
         onEnd?.();
         return () => {};
       }
 
       onStart?.();
 
-      const result = await SpeechRecognition.start({
-        language,
-        maxResults: 3,
-        prompt: 'Speak in Hinglish (e.g. "GPay se 250 doodh ke liye")',
-        partialResults: false,
-        popup: true,
-      });
+      let matches: string[] | undefined;
 
-      const transcript = result?.matches?.[0]?.trim();
+      try {
+        // First attempt: inline recognition (popup: false)
+        const resInline = await SpeechRecognition.start({
+          language,
+          maxResults: 3,
+          prompt: 'Speak in Hinglish (e.g. "GPay se 250 doodh ke liye")',
+          partialResults: false,
+          popup: false,
+        });
+        matches = resInline?.matches;
+      } catch {
+        // OEM Android ROM fallback when popup: false throws error 0: retry with standard recognition dialog
+        const resPopup = await SpeechRecognition.start({
+          language,
+          maxResults: 3,
+          prompt: 'Speak in Hinglish (e.g. "GPay se 250 doodh ke liye")',
+          partialResults: false,
+          popup: true,
+        });
+        matches = resPopup?.matches;
+      }
+
+      const transcript = matches?.[0]?.trim();
       if (transcript) {
         onResult(transcript);
       } else {
-        onError('Could not hear clearly. Please tap the mic and try again.');
+        onFallbackToKeyboard?.();
       }
       onEnd?.();
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('no match')) {
-        onError('No speech detected. Tap the mic to try again.');
-      } else {
-        onError(`Native voice error: ${msg}`);
-      }
+    } catch {
+      onFallbackToKeyboard?.();
       onEnd?.();
     }
 
@@ -66,14 +81,12 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     };
   }
 
-  // Web Browser Fallback (Desktop Chrome / Edge / Safari)
+  // Web Browser Speech Recognition (Desktop / Mobile Chrome)
   const WebSpeechRecognition =
     (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
   if (!WebSpeechRecognition) {
-    onError(
-      'Voice recognition is not supported in this browser. Type your Hinglish phrase or tap a quick chip.'
-    );
+    onFallbackToKeyboard?.();
     onEnd?.();
     return () => {};
   }
@@ -92,19 +105,14 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       const transcript = event?.results?.[0]?.[0]?.transcript?.trim();
       if (transcript) {
         onResult(transcript);
+      } else {
+        onFallbackToKeyboard?.();
       }
       onEnd?.();
     };
 
-    recognition.onerror = (event: any) => {
-      const errType = event?.error || 'unknown';
-      if (errType === 'not-allowed') {
-        onError('Microphone access blocked by browser. Allow mic access or type directly.');
-      } else if (errType === 'no-speech') {
-        onError('No speech detected. Please try speaking again.');
-      } else {
-        onError(`Voice recognition error: ${errType}. You can type directly.`);
-      }
+    recognition.onerror = () => {
+      onFallbackToKeyboard?.();
       onEnd?.();
     };
 
@@ -121,8 +129,8 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         // ignore
       }
     };
-  } catch (err: any) {
-    onError(err?.message || 'Unable to start voice recognition.');
+  } catch {
+    onFallbackToKeyboard?.();
     onEnd?.();
     return () => {};
   }

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Sparkles, Send, Bot, User } from 'lucide-react';
 import { Wallet, Category, Transaction, Workspace, Language } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
+import { parseHinglishText } from '../utils/nlpParser';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface AskAiChatModalProps {
   monthlyExpense: number;
   monthlyIncome: number;
   lang: Language;
+  onAddTransaction?: (tx: Transaction) => void;
 }
 
 interface ChatMessage {
@@ -33,37 +35,154 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   monthlyExpense,
   monthlyIncome,
   lang,
+  onAddTransaction,
 }) => {
   const [question, setQuestion] = useState('');
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const buildWelcomeMessage = (wsName: string, currentLang: Language): ChatMessage => ({
+    id: 'welcome',
+    sender: 'ai',
+    text:
+      currentLang === 'hi'
+        ? `नमस्ते! मैं आपके "${wsName}" स्पेस का स्मार्ट हिसाब सहायक हूँ। आप मुझसे अपने बैलेंस, इस महीने के खर्च, या उधार के बारे में पूछ सकते हैं, या सीधे कहें: "200 चाय के लिखो"।`
+        : `Hi! I'm your Hisab AI assistant for the "${wsName}" space. Ask me about your balances, monthly spending, top categories, or Udhaar, or say "200 chai ke likho" to log an entry directly.`,
+  });
+
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    {
-      id: 'welcome',
-      sender: 'ai',
-      text:
-        lang === 'hi'
-          ? `नमस्ते! मैं आपके "${workspace.name}" स्पेस का स्मार्ट हिसाब सहायक हूँ। आप मुझसे अपने बैलेंस, इस महीने के खर्च, या उधार के बारे में कुछ भी पूछ सकते हैं।`
-          : `Hi! I'm your Hisab AI assistant for the "${workspace.name}" space. Ask me anything about your balances, monthly spending, top categories, or pending Udhaar.`,
-    },
+    buildWelcomeMessage(workspace.name, lang),
   ]);
+
+  // Dynamically keep the welcome message synced to the active Space name & language
+  useEffect(() => {
+    setMessages((prev) => {
+      const updatedWelcome = buildWelcomeMessage(workspace.name, lang);
+      if (prev.length <= 1) {
+        return [updatedWelcome];
+      }
+      return [updatedWelcome, ...prev.slice(1)];
+    });
+  }, [workspace.id, workspace.name, lang]);
+
+  // Auto-scroll to latest message when opened or when messages change
+  useEffect(() => {
+    if (isOpen) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, isOpen]);
 
   if (!isOpen) return null;
 
   const generateSmartAnswer = (q: string): string => {
-    const lower = q.toLowerCase();
+    const trimmed = q.trim();
+    const lower = trimmed.toLowerCase();
     const catMap = new Map(categories.map((c) => [c.id, c]));
 
-    // 1. Balance / Wallets query
-    if (lower.includes('balance') || lower.includes('wallet') || lower.includes('बैलेंस') || lower.includes('kitna paisa')) {
-      const walletSummary = wallets
-        .map((w) => `${w.name}: ${formatIndianCurrency(w.initialBalance)}`)
-        .join(' · ');
+    // 1. Friendly Greeting Intent ("Hi", "Hello", "Namaste", "Hey") — never dump static balance summary
+    if (
+      /^(\s*)(hi+|hello+|hey+|namaste|namaskar|hola|ram ram|jai shree krishna|salam|नमस्ते|हेलो|हाय)(\s*[!.,?]*)$/i.test(
+        trimmed
+      )
+    ) {
       return lang === 'hi'
-        ? `"${workspace.name}" में आपका कुल बैलेंस ${formatIndianCurrency(totalBalance)} है। वॉलेट अनुसार विवरण: ${walletSummary || 'कोई वॉलेट नहीं'}।`
-        : `Your current ${workspace.name} Balance is ${formatIndianCurrency(totalBalance)}. Breakdown by wallet: ${walletSummary || 'No wallets'}.`;
+        ? `नमस्ते! 👋 मैं आपके "${workspace.name}" स्पेस के लिए तैयार हूँ। आप पूछ सकते हैं:\n• "इस महीने कितना खर्च हुआ?"\n• "किस कैटेगरी में सबसे ज्यादा खर्च है?"\n• या सीधे लिखें: "200 चाय के लिखो"`
+        : `Hello! 👋 I'm ready to help with your "${workspace.name}" space. Try asking:\n• "Is mahine kitna kharch hua?"\n• "Kis category me sabse zyada kharch hai?"\n• Or log directly: "200 chai ke likho"`;
     }
 
-    // 2. Top Category / Where did I spend most
-    if (lower.includes('category') || lower.includes('most') || lower.includes('highest') || lower.includes('कहाँ') || lower.includes('किस')) {
+    // 2. Action Command Intent (e.g., "200 chai ke likho", "GPay se 250 doodh ke liye add karo", "5000 salary aayi likho", "Ramesh ko 500 udhaar diye")
+    const isQuestion =
+      /[?？]/.test(trimmed) ||
+      /\b(kitna|kitne|kaha|kahan|kis|kaun|kya|kab|how much|which|what|where|summary|status|batao|बताओ|कितना|किस|कहाँ)\b/i.test(
+        lower
+      );
+    const hasActionVerb =
+      /\b(likho|likh|likhdo|add|jodo|dal|daal|save|entry|log|diye|diya|liye|liya|aayi|aaya|paid|spent|लिखो|जोड़ो)\b/i.test(
+        lower
+      );
+
+    const parsed = parseHinglishText(trimmed);
+    if (!isQuestion && parsed.amount && parsed.amount > 0 && (hasActionVerb || parsed.confidence >= 0.7)) {
+      const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
+      const matchedWallet =
+        (parsed.walletSuggestion &&
+          wallets.find((w) =>
+            w.name.toLowerCase().includes(parsed.walletSuggestion!.toLowerCase())
+          )) ||
+        cashWallet;
+
+      const generalCat =
+        categories.find((c) => c.name.toLowerCase().includes('general')) ||
+        categories[0];
+      const matchedCat =
+        (parsed.categorySuggestion &&
+          categories.find((c) =>
+            c.name.toLowerCase().includes(parsed.categorySuggestion!.toLowerCase())
+          )) ||
+        generalCat;
+
+      const entryNote =
+        parsed.vendor ||
+        parsed.categorySuggestion ||
+        trimmed
+          .replace(/\b(likho|likh|add|karo|jodo|save|entry|rs\.?|inr|₹|\d+)\b/gi, '')
+          .trim() ||
+        'Hisab Entry';
+
+      if (onAddTransaction) {
+        const newTx: Transaction = {
+          id: `tx-ai-${Date.now()}`,
+          workspaceId: workspace.id,
+          amount: parsed.amount,
+          type: parsed.type,
+          timestamp: Date.now(),
+          walletId: matchedWallet?.id || 'w-cash',
+          categoryId: matchedCat?.id || 'c-general',
+          vendor: entryNote,
+          note: trimmed,
+          isVoiceLogged: false,
+          isSmsParsed: false,
+          isSettled:
+            parsed.type === 'UDHAAR_GIVEN' || parsed.type === 'UDHAAR_TAKEN' ? false : undefined,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        onAddTransaction(newTx);
+
+        const typeLabel =
+          parsed.type === 'INCOME'
+            ? lang === 'hi'
+              ? 'आमदनी (Income)'
+              : 'Income'
+            : parsed.type === 'UDHAAR_GIVEN'
+            ? lang === 'hi'
+              ? 'उधार दिया (Lent)'
+              : 'Udhaar Given'
+            : parsed.type === 'UDHAAR_TAKEN'
+            ? lang === 'hi'
+              ? 'उधार लिया (Borrowed)'
+              : 'Udhaar Taken'
+            : lang === 'hi'
+            ? 'खर्च (Expense)'
+            : 'Expense';
+
+        return lang === 'hi'
+          ? `✅ "${workspace.name}" में ${formatIndianCurrency(parsed.amount)} (${typeLabel}) — "${entryNote}" [${matchedWallet?.name || 'Cash'}] सफलतापूर्वक दर्ज कर लिया गया है!`
+          : `✅ Added ${formatIndianCurrency(parsed.amount)} (${typeLabel}) for "${entryNote}" via ${matchedWallet?.name || 'Cash'} in "${workspace.name}"!`;
+      }
+    }
+
+    // 3. Top Category Query ("Kis category me sabse zyada kharch hai?" / "highest" / "most")
+    if (
+      lower.includes('category') ||
+      lower.includes('zyada') ||
+      lower.includes('jyada') ||
+      lower.includes('most') ||
+      lower.includes('highest') ||
+      lower.includes('कहाँ') ||
+      lower.includes('किस') ||
+      lower.includes('कैटेगरी') ||
+      lower.includes('श्रेणी')
+    ) {
       const expenses = transactions.filter((t) => t.type === 'EXPENSE');
       if (expenses.length === 0) {
         return lang === 'hi'
@@ -83,14 +202,25 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         }
       });
       const topCat = catMap.get(topCatId);
-      const catName = lang === 'hi' ? topCat?.hindiName || topCat?.name : topCat?.name || 'General';
+      const catName =
+        lang === 'hi'
+          ? topCat?.hindiName || topCat?.name || 'सामान्य'
+          : topCat?.name || 'General';
       return lang === 'hi'
-        ? `आपका सबसे अधिक खर्च "${catName}" श्रेणी में ${formatIndianCurrency(topAmt)} हुआ है (कुल खर्च: ${formatIndianCurrency(monthlyExpense)})।`
-        : `Your highest spending category in ${workspace.name} is "${catName}" at ${formatIndianCurrency(topAmt)} (Selected month spent: ${formatIndianCurrency(monthlyExpense)}).`;
+        ? `"${workspace.name}" में आपका सबसे अधिक खर्च "${catName}" श्रेणी में ${formatIndianCurrency(topAmt)} हुआ है (कुल मासिक खर्च: ${formatIndianCurrency(monthlyExpense)})।`
+        : `Your highest spending category in "${workspace.name}" is "${catName}" at ${formatIndianCurrency(topAmt)} (Total monthly spent: ${formatIndianCurrency(monthlyExpense)}).`;
     }
 
-    // 3. Udhaar / Lending query
-    if (lower.includes('udhaar') || lower.includes('lent') || lower.includes('borrow') || lower.includes('उधार')) {
+    // 4. Udhaar / Lending Query ("Udhaar kitna hai?")
+    if (
+      lower.includes('udhaar') ||
+      lower.includes('udhar') ||
+      lower.includes('lent') ||
+      lower.includes('borrow') ||
+      lower.includes('उधार') ||
+      lower.includes('लेना') ||
+      lower.includes('देना')
+    ) {
       const given = transactions
         .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
         .reduce((acc, t) => acc + t.amount, 0);
@@ -98,15 +228,46 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         .filter((t) => t.type === 'UDHAAR_TAKEN' && !t.isSettled)
         .reduce((acc, t) => acc + t.amount, 0);
       return lang === 'hi'
-        ? `उधार खाता स्थिति — आपको लेने हैं (You Lent): ${formatIndianCurrency(given)} · आपको देने हैं (You Borrowed): ${formatIndianCurrency(taken)}।`
-        : `Udhaar Status in ${workspace.name} — You Lent (to receive): ${formatIndianCurrency(given)} · You Borrowed (to pay): ${formatIndianCurrency(taken)}.`;
+        ? `"${workspace.name}" उधार खाता स्थिति — आपको लेने हैं (You Lent): ${formatIndianCurrency(given)} · आपको देने हैं (You Borrowed): ${formatIndianCurrency(taken)}।`
+        : `Udhaar Status in "${workspace.name}" — You Lent (to receive): ${formatIndianCurrency(given)} · You Borrowed (to pay): ${formatIndianCurrency(taken)}.`;
     }
 
-    // 4. Default Spend / Income / Savings overview
+    // 5. Monthly Spending Query ("Is mahine kitna kharch hua?")
+    if (
+      lower.includes('kharch') ||
+      lower.includes('spent') ||
+      lower.includes('expense') ||
+      lower.includes('mahine') ||
+      lower.includes('month') ||
+      lower.includes('खर्च') ||
+      lower.includes('महीने')
+    ) {
+      const expenseCount = transactions.filter((t) => t.type === 'EXPENSE').length;
+      return lang === 'hi'
+        ? `"${workspace.name}" में इस महीने कुल खर्च ${formatIndianCurrency(monthlyExpense)} है (${expenseCount} खर्च एंट्री) और कुल आमदनी ${formatIndianCurrency(monthlyIncome)} है।`
+        : `In "${workspace.name}", your spending this month is ${formatIndianCurrency(monthlyExpense)} across ${expenseCount} expense entries, and total income is ${formatIndianCurrency(monthlyIncome)}.`;
+    }
+
+    // 6. Balance / Wallets Query ("Balance kitna hai?")
+    if (
+      lower.includes('balance') ||
+      lower.includes('wallet') ||
+      lower.includes('बैलेंस') ||
+      lower.includes('kitna paisa')
+    ) {
+      const walletSummary = wallets
+        .map((w) => `${w.name}: ${formatIndianCurrency(w.initialBalance)}`)
+        .join(' · ');
+      return lang === 'hi'
+        ? `"${workspace.name}" में आपका कुल बैलेंस ${formatIndianCurrency(totalBalance)} है। वॉलेट अनुसार विवरण: ${walletSummary || 'कोई वॉलेट नहीं'}।`
+        : `Your current "${workspace.name}" Balance is ${formatIndianCurrency(totalBalance)}. Breakdown by wallet: ${walletSummary || 'No wallets'}.`;
+    }
+
+    // 7. Helpful Contextual Fallback
     const net = monthlyIncome - monthlyExpense;
     return lang === 'hi'
-      ? `"${workspace.name}" का सारांश: कुल बैलेंस ${formatIndianCurrency(totalBalance)} · इस महीने का खर्च ${formatIndianCurrency(monthlyExpense)} · आमदनी ${formatIndianCurrency(monthlyIncome)} · शुद्ध बचत ${formatIndianCurrency(net)} (कुल ${transactions.length} लेन-देन)।`
-      : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)} across ${transactions.length} transactions.`;
+      ? `"${workspace.name}" का सारांश: कुल बैलेंस ${formatIndianCurrency(totalBalance)} · इस महीने का खर्च ${formatIndianCurrency(monthlyExpense)} · आमदनी ${formatIndianCurrency(monthlyIncome)} · शुद्ध बचत ${formatIndianCurrency(net)}। (नया हिसाब जोड़ने के लिए लिखें: "200 चाय के लिखो")`
+      : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)}. (Tip: Type "200 chai ke likho" to log an expense directly!)`;
   };
 
   const handleAsk = (textToAsk: string) => {
@@ -129,16 +290,16 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   const suggestions =
     lang === 'hi'
       ? [
-          'मेरा कुल बैलेंस और वॉलेट स्थिति क्या है?',
-          'इस महीने सबसे ज्यादा खर्च किस श्रेणी में हुआ?',
-          'मेरा उधार खाता (लेना/देना) कितना बाकी है?',
-          'इस महीने की कुल बचत और खर्च बताएं',
+          'इस महीने कितना खर्च हुआ?',
+          'किस कैटेगरी में सबसे ज्यादा खर्च है?',
+          '200 चाय के लिखो',
+          'मेरा उधार कितना है?',
         ]
       : [
-          'What is my current balance across wallets?',
-          'Which category has the highest spending?',
-          'How much pending Udhaar do I have?',
-          'Show my monthly expense & savings summary',
+          'Is mahine kitna kharch hua?',
+          'Kis category me sabse zyada kharch hai?',
+          '200 chai ke likho',
+          'Udhaar kitna hai?',
         ];
 
   return (
@@ -161,8 +322,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
               </h3>
               <p className="text-[11px] text-slate-500">
                 {lang === 'hi'
-                  ? `सक्रिय स्पेस: ${workspace.name} (100% ऑन-डिवाइस विश्लेषण)`
-                  : `Scoped to ${workspace.name} Space · Instant insights`}
+                  ? `सक्रिय स्पेस: ${workspace.name} (स्मार्ट कमांड और विश्लेषण)`
+                  : `Scoped to ${workspace.name} Space · Smart Intent Engine`}
               </p>
             </div>
           </div>
@@ -176,8 +337,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           </button>
         </div>
 
-        {/* Messages Feed */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/50 max-h-[55vh]">
+        {/* Messages Feed (with pt-4 overflow-y-auto so top chat bubble is never clipped) */}
+        <div className="flex-1 overflow-y-auto pt-4 px-4 pb-4 space-y-3 bg-slate-50/50 max-h-[55vh]">
           {messages.map((m) => (
             <div
               key={m.id}
@@ -195,7 +356,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
                 {m.sender === 'ai' ? <Bot className="w-4 h-4" /> : <User className="w-3.5 h-3.5" />}
               </div>
               <div
-                className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed max-w-[82%] ${
+                className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed max-w-[82%] whitespace-pre-line ${
                   m.sender === 'ai'
                     ? 'bg-white border border-slate-200 text-slate-800 shadow-2xs'
                     : 'bg-emerald-600 text-white font-medium'
@@ -205,6 +366,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
               </div>
             </div>
           ))}
+          <div ref={messagesEndRef} />
         </div>
 
         {/* Suggested Prompts */}
@@ -214,7 +376,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
               key={s}
               type="button"
               onClick={() => handleAsk(s)}
-              className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-[11px] font-medium text-slate-700 whitespace-nowrap transition-colors shrink-0"
+              className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-[11px] font-medium text-slate-700 whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
               {s}
             </button>
@@ -235,8 +397,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             onChange={(e) => setQuestion(e.target.value)}
             placeholder={
               lang === 'hi'
-                ? 'अपने खर्च या बैलेंस के बारे में पूछें...'
-                : 'Ask about your expenses, balances, or Udhaar...'
+                ? 'पूछें या लिखें: "200 चाय के लिखो"...'
+                : 'Ask a question or type "200 chai ke likho"...'
             }
             className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
           />
@@ -244,7 +406,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             type="submit"
             disabled={!question.trim()}
             aria-label="Send question"
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
             <span>{lang === 'hi' ? 'पूछें' : 'Ask'}</span>

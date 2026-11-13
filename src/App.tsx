@@ -7,7 +7,9 @@ import {
   Sparkles,
   CloudCheck,
   Mic,
+  Settings,
 } from 'lucide-react';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   Workspace,
   Wallet,
@@ -18,6 +20,7 @@ import {
   Subscription,
   SyncStatus,
   Language,
+  AppMode,
 } from './types';
 import { LocalStorageDB } from './db/storage';
 import { Header } from './components/Header';
@@ -42,16 +45,23 @@ import { WalletTransferModal } from './components/WalletTransferModal';
 import { AddMemberModal } from './components/AddMemberModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { RecentTransactionsPreview } from './components/RecentTransactionsPreview';
+import { SimpleModeView } from './components/SimpleModeView';
 import { formatDate } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 
 export default function App() {
-  // Navigation & Localization
+  // Navigation, Experience Mode & Localization
+  const [appMode, setAppMode] = useState<AppMode>(() => LocalStorageDB.getAppMode());
   const [currentTab, setCurrentTab] = useState<
     'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'
   >('dashboard');
   const [lang, setLang] = useState<Language>('en');
   const [hideBalance, setHideBalance] = useState(false);
+
+  const handleChangeAppMode = (mode: AppMode) => {
+    LocalStorageDB.setAppMode(mode);
+    setAppMode(mode);
+  };
 
   // Selected Month/Year filter for Dashboard stats
   const [selectedPeriod, setSelectedPeriod] = useState<MonthYearFilter>(() => {
@@ -134,6 +144,104 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
+
+  // Hardware Android Back Button & Escape key handler: close any open modal before exiting the app
+  useEffect(() => {
+    const closeTopModalIfOpen = (): boolean => {
+      if (isVoiceOverlayOpen) {
+        setIsVoiceOverlayOpen(false);
+        return true;
+      }
+      if (isAskAiOpen) {
+        setIsAskAiOpen(false);
+        return true;
+      }
+      if (isQuickAddOpen) {
+        setIsQuickAddOpen(false);
+        setEditingTransaction(null);
+        setManualEntryPrefill(null);
+        return true;
+      }
+      if (isManageSpacesOpen) {
+        setIsManageSpacesOpen(false);
+        return true;
+      }
+      if (isSyncModalOpen) {
+        setIsSyncModalOpen(false);
+        return true;
+      }
+      if (isSmsModalOpen) {
+        setIsSmsModalOpen(false);
+        return true;
+      }
+      if (isOcrModalOpen) {
+        setIsOcrModalOpen(false);
+        return true;
+      }
+      if (isWidgetModalOpen) {
+        setIsWidgetModalOpen(false);
+        return true;
+      }
+      if (isReportModalOpen) {
+        setIsReportModalOpen(false);
+        return true;
+      }
+      if (isTransferModalOpen) {
+        setIsTransferModalOpen(false);
+        return true;
+      }
+      if (isAddMemberModalOpen) {
+        setIsAddMemberModalOpen(false);
+        return true;
+      }
+      return false;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeTopModalIfOpen();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      const handled = closeTopModalIfOpen();
+      if (!handled) {
+        if (currentTab !== 'dashboard') {
+          setCurrentTab('dashboard');
+        } else if (!canGoBack) {
+          CapacitorApp.exitApp();
+        }
+      }
+    })
+      .then((h) => {
+        listenerHandle = h;
+      })
+      .catch(() => {
+        // Ignore on web browsers where native CapacitorApp listener is no-op
+      });
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (listenerHandle) {
+        listenerHandle.remove().catch(() => {});
+      }
+    };
+  }, [
+    isVoiceOverlayOpen,
+    isAskAiOpen,
+    isQuickAddOpen,
+    isManageSpacesOpen,
+    isSyncModalOpen,
+    isSmsModalOpen,
+    isOcrModalOpen,
+    isWidgetModalOpen,
+    isReportModalOpen,
+    isTransferModalOpen,
+    isAddMemberModalOpen,
+    currentTab,
+  ]);
 
   const handleSelectWorkspace = (id: string) => {
     LocalStorageDB.setActiveWorkspaceId(id);
@@ -444,35 +552,52 @@ export default function App() {
         onOpenWidget={() => setIsWidgetModalOpen(true)}
       />
 
-      {/* Wallet Bar & Customizable Space Selector */}
-      <WalletBar
-        workspaces={workspaces}
-        activeWorkspaceId={activeWorkspaceId}
-        onSelectWorkspace={handleSelectWorkspace}
-        onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
-        wallets={scopedWallets}
-        totalBalance={totalBalance}
-        monthlyExpense={monthlyExpense}
-        monthlyIncome={monthlyIncome}
-        hideBalance={hideBalance}
-        onToggleHideBalance={() => setHideBalance((h) => !h)}
-        lang={lang}
-        selectedPeriod={selectedPeriod}
-        availablePeriods={availablePeriods}
-        onSelectPeriod={setSelectedPeriod}
-        onOpenManualAdd={openManualAddModal}
-        onOpenSmsParser={() => setIsSmsModalOpen(true)}
-        onOpenOcr={() => setIsOcrModalOpen(true)}
-        onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
-        onUpdateWalletBalance={handleUpdateWalletBalance}
-        onRenameWallet={handleRenameWallet}
-        onDeleteWallet={handleDeleteWallet}
-      />
+      {/* Wallet Bar & Customizable Space Selector (Only in Professional Mode) */}
+      {appMode === 'PROFESSIONAL' && (
+        <WalletBar
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={handleSelectWorkspace}
+          onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
+          wallets={scopedWallets}
+          totalBalance={totalBalance}
+          monthlyExpense={monthlyExpense}
+          monthlyIncome={monthlyIncome}
+          hideBalance={hideBalance}
+          onToggleHideBalance={() => setHideBalance((h) => !h)}
+          lang={lang}
+          selectedPeriod={selectedPeriod}
+          availablePeriods={availablePeriods}
+          onSelectPeriod={setSelectedPeriod}
+          onOpenManualAdd={openManualAddModal}
+          onOpenSmsParser={() => setIsSmsModalOpen(true)}
+          onOpenOcr={() => setIsOcrModalOpen(true)}
+          onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
+          onUpdateWalletBalance={handleUpdateWalletBalance}
+          onRenameWallet={handleRenameWallet}
+          onDeleteWallet={handleDeleteWallet}
+        />
+      )}
 
       {/* Main Viewport Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5">
-        {/* Tab 1: Dashboard Overview */}
-        {currentTab === 'dashboard' && (
+        {appMode === 'SIMPLE' ? (
+          <SimpleModeView
+            transactions={scopedTransactions}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            members={scopedMembers}
+            activeWorkspaceId={activeWorkspaceId}
+            totalBalance={totalBalance}
+            lang={lang}
+            onSaveTransaction={handleSaveTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
+          />
+        ) : (
+          <>
+            {/* Tab 1: Dashboard Overview */}
+            {currentTab === 'dashboard' && (
           <div className="space-y-5">
             {recentlyDeletedTx && recentlyDeletedTx.workspaceId === activeWorkspaceId && (
               <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs">
@@ -628,6 +753,8 @@ export default function App() {
             wallets={scopedWallets}
           />
         )}
+          </>
+        )}
       </main>
 
       {/* ONE Floating Circular Voice AI Button (FAB) at Bottom-Right above Bottom Navigation Bar */}
@@ -643,73 +770,117 @@ export default function App() {
         </button>
       )}
 
-      {/* Sole Bottom Navigation Bar (Dashboard, Ledger, Center Ask AI Sparkle, Family, Udhaar) */}
+      {/* Sole Bottom Navigation Bar */}
       {!isLocked && (
         <nav
           aria-label="Primary Bottom Navigation"
           className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]"
         >
-          <div className="max-w-lg mx-auto flex items-center justify-around">
-            <button
-              type="button"
-              onClick={() => setCurrentTab('dashboard')}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                currentTab === 'dashboard' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <LayoutDashboard className="w-5 h-5" />
-              <span className="text-[10px]">{getTranslation(lang, 'dashboard')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCurrentTab('transactions')}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                currentTab === 'transactions' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <ReceiptText className="w-5 h-5" />
-              <span className="text-[10px]">{getTranslation(lang, 'ledger')}</span>
-            </button>
-
-            {/* Center Green Sparkle Button strictly for Ask AI Chat */}
-            <div className="flex flex-col items-center -mt-5">
+          {appMode === 'SIMPLE' ? (
+            /* Simple Mode: Strictly 2 Bottom Tabs — Home (हिसाब) & Settings (सेटिंग्स) */
+            <div className="max-w-md mx-auto grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => setIsAskAiOpen(true)}
-                title={getTranslation(lang, 'askAiTitle')}
-                aria-label={getTranslation(lang, 'askAiTitle')}
-                className="w-12 h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full flex items-center justify-center shadow-lg border-2 border-white active:scale-95 transition-transform cursor-pointer"
+                onClick={() => {
+                  setIsSyncModalOpen(false);
+                  setCurrentTab('dashboard');
+                }}
+                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-black transition-colors cursor-pointer ${
+                  !isSyncModalOpen
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
               >
-                <Sparkles className="w-5 h-5" />
+                <LayoutDashboard className="w-4 h-4" />
+                <span>Home (हिसाब)</span>
               </button>
-              <span className="text-[9px] font-semibold text-emerald-700 mt-0.5">
-                {getTranslation(lang, 'askAi')}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncModalTab('SETTINGS');
+                  setIsSyncModalOpen(true);
+                }}
+                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-black transition-colors cursor-pointer ${
+                  isSyncModalOpen
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Settings (सेटिंग्स)</span>
+              </button>
             </div>
+          ) : (
+            <div className="max-w-lg mx-auto flex items-center justify-around">
+              <button
+                type="button"
+                onClick={() => setCurrentTab('dashboard')}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                  currentTab === 'dashboard'
+                    ? 'text-emerald-700 font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <LayoutDashboard className="w-5 h-5" />
+                <span className="text-[10px]">{getTranslation(lang, 'dashboard')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setCurrentTab('family')}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                currentTab === 'family' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Users className="w-5 h-5" />
-              <span className="text-[10px]">{getTranslation(lang, 'family')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setCurrentTab('transactions')}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                  currentTab === 'transactions'
+                    ? 'text-emerald-700 font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <ReceiptText className="w-5 h-5" />
+                <span className="text-[10px]">{getTranslation(lang, 'ledger')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setCurrentTab('udhaar')}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                currentTab === 'udhaar' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <HandCoins className="w-5 h-5" />
-              <span className="text-[10px]">{getTranslation(lang, 'udhaar')}</span>
-            </button>
-          </div>
+              {/* Center Green Sparkle Button strictly for Ask AI Chat */}
+              <div className="flex flex-col items-center -mt-5">
+                <button
+                  type="button"
+                  onClick={() => setIsAskAiOpen(true)}
+                  title={getTranslation(lang, 'askAiTitle')}
+                  aria-label={getTranslation(lang, 'askAiTitle')}
+                  className="w-12 h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full flex items-center justify-center shadow-lg border-2 border-white active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Sparkles className="w-5 h-5" />
+                </button>
+                <span className="text-[9px] font-semibold text-emerald-700 mt-0.5">
+                  {getTranslation(lang, 'askAi')}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCurrentTab('family')}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                  currentTab === 'family'
+                    ? 'text-emerald-700 font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Users className="w-5 h-5" />
+                <span className="text-[10px]">{getTranslation(lang, 'family')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCurrentTab('udhaar')}
+                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                  currentTab === 'udhaar'
+                    ? 'text-emerald-700 font-bold'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <HandCoins className="w-5 h-5" />
+                <span className="text-[10px]">{getTranslation(lang, 'udhaar')}</span>
+              </button>
+            </div>
+          )}
         </nav>
       )}
 
@@ -768,6 +939,7 @@ export default function App() {
             categories={scopedCategories}
             transactions={scopedTransactions}
             lang={lang}
+            onAddTransaction={handleSaveTransaction}
           />
 
           {/* Manage Spaces Modal */}
@@ -817,6 +989,8 @@ export default function App() {
             smsParserEnabled={smsParserEnabled}
             onToggleSmsParser={setSmsParserEnabled}
             onLockNow={() => setIsLocked(true)}
+            appMode={appMode}
+            onChangeAppMode={handleChangeAppMode}
           />
 
           <AppWidgetModal

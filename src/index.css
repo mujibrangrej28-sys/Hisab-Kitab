@@ -1,9 +1,14 @@
 @import "tailwindcss";
 
-html {
+html, body, #root {
   width: 100%;
-  max-width: 100%;
+  max-width: 100vw;
   overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+}
+
+html {
   -webkit-text-size-adjust: 100%;
   box-sizing: border-box;
 }
@@ -13,11 +18,6 @@ html {
 }
 
 body {
-  width: 100%;
-  max-width: 100%;
-  overflow-x: hidden;
-  margin: 0;
-  padding: 0;
   position: relative;
   touch-action: manipulation;
   -webkit-font-smoothing: antialiased;
@@ -25,9 +25,6 @@ body {
 }
 
 #root {
-  width: 100%;
-  max-width: 100%;
-  overflow-x: hidden;
   min-height: 100vh;
   min-height: 100dvh;
   display: flex;
@@ -42,4 +39,3 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
-

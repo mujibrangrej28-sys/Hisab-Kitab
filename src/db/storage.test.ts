@@ -92,3 +92,18 @@ test('LocalStorageDB supports dynamic Space creation, rename, delete, and strict
   const lastAttempt = LocalStorageDB.deleteWorkspace('ws-personal');
   assert.equal(lastAttempt.workspaces.length, 1);
 });
+
+test('LocalStorageDB persists Simple Mode vs Professional Mode and includes General / Others category', () => {
+  LocalStorageDB.resetAllDataToZero();
+  assert.equal(LocalStorageDB.getAppMode(), 'PROFESSIONAL');
+
+  LocalStorageDB.setAppMode('SIMPLE');
+  assert.equal(LocalStorageDB.getAppMode(), 'SIMPLE');
+
+  LocalStorageDB.setAppMode('PROFESSIONAL');
+  assert.equal(LocalStorageDB.getAppMode(), 'PROFESSIONAL');
+
+  const cats = LocalStorageDB.getCategories('ws-personal');
+  assert.ok(cats.some((c) => c.name === 'General / Others'));
+});
+

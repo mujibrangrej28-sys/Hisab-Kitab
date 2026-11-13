@@ -17,7 +17,7 @@ import {
   MessageSquare,
   CheckCircle2,
 } from 'lucide-react';
-import { SyncStatus, Transaction } from '../types';
+import { SyncStatus, Transaction, AppMode } from '../types';
 import { LocalStorageDB } from '../db/storage';
 import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
@@ -34,6 +34,8 @@ interface SyncBackupModalProps {
   smsParserEnabled: boolean;
   onToggleSmsParser: (enabled: boolean) => void;
   onLockNow: () => void;
+  appMode: AppMode;
+  onChangeAppMode: (mode: AppMode) => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -48,6 +50,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   smsParserEnabled,
   onToggleSmsParser,
   onLockNow,
+  appMode,
+  onChangeAppMode,
 }) => {
   const [activeTab, setActiveTab] = useState<'SYNC' | 'SETTINGS'>(initialTab);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -474,6 +478,44 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
             </>
           ) : (
             <div className="space-y-4">
+              {/* App Experience Mode Toggle (Strictly Inside Settings) */}
+              <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      App Experience Mode (ऐप मोड चुनें)
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Both modes share the exact same database &amp; entries
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeAppMode('SIMPLE')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer ${
+                      appMode === 'SIMPLE'
+                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Simple Mode (सरल मोड)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeAppMode('PROFESSIONAL')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer ${
+                      appMode === 'PROFESSIONAL'
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Professional Mode (प्रोफेशनल मोड)
+                  </button>
+                </div>
+              </div>
+
               {/* Reset All Data to ₹0 */}
               <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5">
                 <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
@@ -580,7 +622,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       value={currentPin}
                       onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                       placeholder="Current PIN"
-                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
                       required
                     />
                     <input
@@ -590,7 +632,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       value={newPin}
                       onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                       placeholder="New PIN"
-                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
                       required
                     />
                     <input
@@ -600,7 +642,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       value={confirmPin}
                       onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                       placeholder="Confirm PIN"
-                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
                       required
                     />
                   </div>

@@ -82,12 +82,19 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [customCategoryName, setCustomCategoryName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const getFallbackWalletId = (list: Wallet[]) => list[0]?.id || '';
+  const getFallbackWalletId = (list: Wallet[]) =>
+    (list.find((w) => w.type === 'CASH') || list[0])?.id || '';
   const getFallbackCategoryId = (list: Category[], tab: 'EXPENSE' | 'INCOME' | 'TRANSFER') => {
     if (tab === 'INCOME') {
       return (list.find((c) => c.type === 'INCOME') || list[0])?.id || '';
     }
-    return (list.find((c) => c.type === 'EXPENSE') || list[0])?.id || '';
+    return (
+      (
+        list.find((c) => c.name.toLowerCase().includes('general')) ||
+        list.find((c) => c.type === 'EXPENSE') ||
+        list[0]
+      )?.id || ''
+    );
   };
 
   useEffect(() => {
@@ -395,7 +402,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         <form
           id="manual-entry-form"
           onSubmit={handleSubmit}
-          className="flex-1 max-h-[75vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          className="flex-1 max-h-[80vh] overflow-y-auto p-4 sm:p-6 space-y-4"
         >
           {/* Amount Field */}
           <div>
@@ -514,7 +521,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                         {w.name} ({formatIndianCurrency(w.initialBalance)})
                       </option>
                     ))}
-                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual</option>
+                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual (खुद लिखें)</option>
                   </select>
 
                   {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
@@ -548,7 +555,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                         {lang === 'hi' ? `${c.hindiName} (${c.name})` : `${c.name} (${c.hindiName})`}
                       </option>
                     ))}
-                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual</option>
+                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual (खुद लिखें)</option>
                   </select>
 
                   {safeCategorySelectValue === CUSTOM_OPTION_VALUE && (

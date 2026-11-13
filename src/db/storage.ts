@@ -6,9 +6,10 @@ import {
   Transaction,
   Subscription,
   SyncStatus,
+  AppMode,
 } from '../types';
 
-const CURRENT_SCHEMA_VERSION = '3';
+const CURRENT_SCHEMA_VERSION = '4';
 
 const STORAGE_KEYS = {
   SCHEMA_VERSION: 'hisab_kitab_schema_version',
@@ -23,6 +24,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'hisab_kitab_settings_v3',
   APP_PIN: 'hisab_kitab_app_pin_v3',
   APP_LOCK_ENABLED: 'hisab_kitab_app_lock_enabled_v3',
+  APP_MODE: 'hisab_kitab_app_mode_v3',
 };
 
 const LEGACY_KEYS = [
@@ -180,6 +182,17 @@ export function createDefaultMembersForWorkspace(workspaceId: string, prefix: st
 export function createDefaultCategoriesForWorkspace(workspaceId: string, prefix: string): Category[] {
   return [
     {
+      id: `${prefix}general`,
+      workspaceId,
+      name: 'General / Others',
+      hindiName: 'सामान्य / अन्य',
+      type: 'EXPENSE',
+      iconName: 'Tag',
+      colorHex: '#64748B',
+      isSystemDefault: true,
+      sortOrder: 0,
+    },
+    {
       id: `${prefix}groceries`,
       workspaceId,
       name: 'Groceries & Vegetables',
@@ -310,7 +323,7 @@ export const INITIAL_SUBSCRIPTIONS: Subscription[] = [];
 
 export class LocalStorageDB {
   /**
-   * One-time migration to v3 (single default "Personal" space & ₹0 balances)
+   * One-time migration to v4 (single default "Personal" space & ₹0 balances, wipes any legacy dummy spaces/balances)
    */
   static ensureMigrated(): boolean {
     const storedVersion = safeStorage.getItem(STORAGE_KEYS.SCHEMA_VERSION);
@@ -760,6 +773,15 @@ export class LocalStorageDB {
 
   static setAppLockEnabled(enabled: boolean): void {
     safeStorage.setItem(STORAGE_KEYS.APP_LOCK_ENABLED, enabled ? 'true' : 'false');
+  }
+
+  static getAppMode(): AppMode {
+    const raw = safeStorage.getItem(STORAGE_KEYS.APP_MODE);
+    return raw === 'SIMPLE' ? 'SIMPLE' : 'PROFESSIONAL';
+  }
+
+  static setAppMode(mode: AppMode): void {
+    safeStorage.setItem(STORAGE_KEYS.APP_MODE, mode);
   }
 
   static getSyncStatus(): SyncStatus {

@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Mic,
-  MicOff,
   X,
   Check,
   Pencil,
-  AlertCircle,
   Sparkles,
   RotateCcw,
   Send,
@@ -56,8 +54,8 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
   const [stage, setStage] = useState<'LISTENING' | 'REVIEW'>('LISTENING');
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const stopListeningRef = useRef<(() => void) | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   // Parsed Review State
   const [parsedAmount, setParsedAmount] = useState<number>(0);
@@ -68,7 +66,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
   const [parsedNote, setParsedNote] = useState<string>('');
 
   const findBestWallet = (suggestion: string | null): Wallet => {
-    const fallback = wallets[0];
+    const fallback = wallets.find((w) => w.type === 'CASH') || wallets[0];
     if (!suggestion) return fallback;
     const s = suggestion.toLowerCase();
     const byName = wallets.find((w) => w.name.toLowerCase().includes(s));
@@ -83,7 +81,8 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
   };
 
   const findBestCategory = (suggestion: string | null, txType: TransactionType): Category => {
-    const fallback = categories[0];
+    const generalCat =
+      categories.find((c) => c.name.toLowerCase().includes('general')) || categories[0];
     if (suggestion) {
       const matched = categories.find(
         (c) =>
@@ -93,12 +92,12 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       if (matched) return matched;
     }
     if (txType === 'INCOME') {
-      return categories.find((c) => c.type === 'INCOME') || fallback;
+      return categories.find((c) => c.type === 'INCOME') || generalCat;
     }
     if (txType === 'UDHAAR_GIVEN' || txType === 'UDHAAR_TAKEN') {
-      return categories.find((c) => c.type === 'UDHAAR') || fallback;
+      return categories.find((c) => c.type === 'UDHAAR') || generalCat;
     }
-    return fallback;
+    return generalCat;
   };
 
   const processTranscriptToReview = (rawPhrase: string) => {
@@ -120,7 +119,6 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
 
   const beginListening = async () => {
     stopListeningRef.current?.();
-    setErrorMessage(null);
     setStage('LISTENING');
     setIsListening(true);
 
@@ -128,15 +126,17 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       language: lang === 'hi' ? 'hi-IN' : 'en-IN',
       onStart: () => {
         setIsListening(true);
-        setErrorMessage(null);
       },
       onResult: (heardText) => {
         setIsListening(false);
         processTranscriptToReview(heardText);
       },
-      onError: (msg) => {
+      onFallbackToKeyboard: () => {
         setIsListening(false);
-        setErrorMessage(msg);
+        // Seamlessly focus the text input so the user can use Gboard's built-in offline mic or type
+        setTimeout(() => {
+          inputRef.current?.focus();
+        }, 50);
       },
       onEnd: () => {
         setIsListening(false);
@@ -152,7 +152,6 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       stopListeningRef.current = null;
       setIsListening(false);
       setTranscript('');
-      setErrorMessage(null);
       setStage('LISTENING');
       return;
     }
@@ -190,11 +189,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
 
   const handleConfirmAndSave = () => {
     if (!parsedAmount || parsedAmount <= 0) {
-      setErrorMessage(
-        lang === 'hi'
-          ? 'रकम स्पष्ट नहीं हुई। कृपया "Edit" दबाएं या फिर से बोलें।'
-          : 'Amount was not detected. Tap "Edit" to enter the amount or speak again.'
-      );
+      handleOpenEdit();
       return;
     }
 
@@ -205,7 +200,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       type: parsedType,
       timestamp: Date.now(),
       walletId: selectedWallet?.id || 'w-cash',
-      categoryId: selectedCategory?.id || 'c-groceries',
+      categoryId: selectedCategory?.id || 'c-general',
       paidByMemberId: selfMember?.id,
       vendor: parsedVendor || selectedCategory?.name || 'Voice Entry',
       note: parsedNote,
@@ -240,7 +235,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       aria-label="Google Style Voice AI Assistant"
     >
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden animate-in slide-in-from-bottom-4 duration-200">
-        {/* Grab Handle + Top Header */}
+        {/* Top Header */}
         <div className="pt-2.5 pb-3 px-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
           <div className="flex items-center gap-2">
             <span className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs">
@@ -282,6 +277,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                     if (isListening) {
                       stopListeningRef.current?.();
                       setIsListening(false);
+                      inputRef.current?.focus();
                     } else {
                       beginListening();
                     }
@@ -290,10 +286,10 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                   className={`relative z-10 w-16 h-16 rounded-full flex items-center justify-center shadow-lg transition-transform active:scale-95 ${
                     isListening
                       ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                      : 'bg-slate-900 text-emerald-400 hover:bg-slate-800'
                   }`}
                 >
-                  {isListening ? <Mic className="w-7 h-7" /> : <MicOff className="w-7 h-7" />}
+                  <Mic className="w-7 h-7" />
                 </button>
               </div>
 
@@ -312,27 +308,12 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                   {isListening
                     ? getTranslation(lang, 'listeningTitle')
                     : lang === 'hi'
-                    ? 'माइक दबाकर बोलें या नीचे वाक्य चुनें'
-                    : 'Tap the mic to speak or try a voice phrase below'}
+                    ? 'बोलें या अपने कीबोर्ड के माइक से सीधे लिखें'
+                    : 'Speak or use your keyboard mic below'}
                 </p>
               </div>
 
-              {/* Clean Error Handling if Browser Mic Permission is Denied */}
-              {errorMessage && (
-                <div className="flex items-start gap-2 text-left p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-semibold block">{errorMessage}</span>
-                    <span className="text-[11px] text-amber-800">
-                      {lang === 'hi'
-                        ? 'आप नीचे दिए गए बॉक्स में सीधे हिंग्लिश वाक्य टाइप या टैप करके भी टेस्ट कर सकते हैं।'
-                        : 'You can also type or tap a spoken Hinglish phrase below to parse immediately.'}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* Live Speech-to-Text Preview / Direct Phrase Input */}
+              {/* Live Speech-to-Text Preview / Keyboard Voice Typing Input */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -342,14 +323,30 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                 }}
                 className="flex items-center gap-2 pt-1"
               >
-                <input
-                  type="text"
-                  value={transcript}
-                  onChange={(e) => setTranscript(e.target.value)}
-                  placeholder='e.g. "GPay se 250 doodh ke liye"'
-                  aria-label="Live voice transcript"
-                  className="flex-1 px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
-                />
+                <div className="relative flex-1">
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    inputMode="text"
+                    value={transcript}
+                    onChange={(e) => setTranscript(e.target.value)}
+                    placeholder='e.g. "GPay se 250 doodh ke liye"'
+                    aria-label="Live voice transcript"
+                    className="w-full pl-3.5 pr-9 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      inputRef.current?.focus();
+                      beginListening();
+                    }}
+                    title="Voice input"
+                    aria-label="Activate microphone"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-emerald-600 hover:text-emerald-700"
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+                </div>
                 <button
                   type="submit"
                   disabled={!transcript.trim()}
@@ -357,7 +354,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                   className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1 shadow-xs transition-colors shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{lang === 'hi' ? 'पार्स करें' : 'Parse'}</span>
+                  <span>{lang === 'hi' ? 'आगे बढ़ें' : 'Next'}</span>
                 </button>
               </form>
 
@@ -365,9 +362,9 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
               <div className="flex items-center justify-center gap-1.5 flex-wrap pt-1">
                 {[
                   'GPay se 250 doodh ke liye',
+                  '5000 salary aayi',
+                  'Ramesh ko 500 udhaar diye',
                   'Cash se 500 sabzi mandi',
-                  'Salary 50000 bank me aaye',
-                  'Sharma ji ko 2000 udhaar diye',
                 ].map((phrase) => (
                   <button
                     key={phrase}
@@ -435,7 +432,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                     <span className="font-semibold text-slate-800">
                       {lang === 'hi'
                         ? selectedCategory?.hindiName || selectedCategory?.name
-                        : selectedCategory?.name || 'General'}
+                        : selectedCategory?.name || 'General / Others'}
                     </span>
                   </div>
                   <div>
@@ -443,7 +440,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                       {getTranslation(lang, 'paymentWallet')}
                     </span>
                     <span className="font-semibold text-slate-800">
-                      {selectedWallet?.name || 'Cash'}
+                      {selectedWallet?.name || 'Cash / Rokda'}
                     </span>
                   </div>
                   <div className="col-span-2">
@@ -454,12 +451,6 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
                   </div>
                 </div>
               </div>
-
-              {errorMessage && (
-                <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                  {errorMessage}
-                </p>
-              )}
 
               {/* Action Row: Small "Edit" button + Prominent 1-Tap "Confirm & Save" button */}
               <div className="flex items-center gap-2.5 pt-1">

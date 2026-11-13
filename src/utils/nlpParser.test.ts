@@ -49,3 +49,22 @@ test('parseHinglishText: "SBI se 5000 Cash me transfer kiya"', () => {
   assert.equal(result.walletSuggestion, 'SBI Savings');
 });
 
+test('parseHinglishText: "GPay se 250 doodh ke liye", "5000 salary aayi", "Ramesh ko 500 udhaar diye"', () => {
+  const gpayMilk = parseHinglishText('GPay se 250 doodh ke liye');
+  assert.equal(gpayMilk.amount, 250);
+  assert.equal(gpayMilk.type, 'EXPENSE');
+  assert.equal(gpayMilk.walletSuggestion, 'UPI / GPay');
+  assert.equal(gpayMilk.categorySuggestion, 'Milk & Dairy');
+
+  const salaryIn = parseHinglishText('5000 salary aayi');
+  assert.equal(salaryIn.amount, 5000);
+  assert.equal(salaryIn.type, 'INCOME');
+  assert.equal(salaryIn.categorySuggestion, 'Salary & Income');
+
+  const rameshUdhaar = parseHinglishText('Ramesh ko 500 udhaar diye');
+  assert.equal(rameshUdhaar.amount, 500);
+  assert.equal(rameshUdhaar.type, 'UDHAAR_GIVEN');
+  assert.equal(rameshUdhaar.vendor, 'Ramesh');
+});
+
+

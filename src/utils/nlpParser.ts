@@ -103,7 +103,7 @@ export function parseHinglishText(input: string): ParsedHinglishResult {
     }
   } else if (/\b(transfer|bheje|bheja|sent|shift)\b/i.test(lower) && (/\b(to|ko|me|mein)\b/i.test(lower) || /\b(from|se)\b/i.test(lower))) {
     type = 'TRANSFER';
-  } else if (/\b(aaye|received|credited|jama|salary|income|mile|mila|kamaye)\b/i.test(lower)) {
+  } else if (/\b(aaye|aayi|aaya|received|credited|jama|salary|income|mile|mila|kamaye)\b/i.test(lower)) {
     type = 'INCOME';
   } else {
     type = 'EXPENSE';
@@ -192,12 +192,22 @@ export function parseHinglishText(input: string): ParsedHinglishResult {
   }
 
   // 6. Extract Vendor / Beneficiary if not found
-  // e.g. "paid to Sharma Store", "Reliance Fresh se"
-  const vendorMatch = text.match(/(?:to|from|se|at|ko)\s+([A-Z][a-zA-Z0-9\s&]+?)(?:\s+(?:ko|se|for|ke liye|via|by|rs|inr|₹|\d|$))/i);
-  if (vendorMatch && vendorMatch[1]) {
-    const candidate = vendorMatch[1].trim();
-    if (!['cash', 'gpay', 'phonepe', 'sbi', 'hdfc', 'icici', 'upi'].includes(candidate.toLowerCase())) {
+  // e.g. "Ramesh ko 500 udhaar diye", "Sharma ji ko 2000 udhaar diye", "paid to Sharma Store"
+  const leadingPersonMatch = text.match(/^([A-Za-z][a-zA-Z0-9\s.&]{1,24}?)\s+(?:ko|ne|se)\s+/i);
+  if (leadingPersonMatch && leadingPersonMatch[1]) {
+    const candidate = leadingPersonMatch[1].trim();
+    if (!['cash', 'gpay', 'phonepe', 'paytm', 'sbi', 'hdfc', 'icici', 'upi', 'papa', 'mummy', 'bhaiya', 'didi', 'maine'].includes(candidate.toLowerCase())) {
       vendor = candidate;
+    }
+  }
+
+  if (!vendor) {
+    const vendorMatch = text.match(/(?:to|from|se|at|ko)\s+([A-Z][a-zA-Z0-9\s&]+?)(?:\s+(?:ko|se|for|ke liye|via|by|rs|inr|₹|\d|$))/i);
+    if (vendorMatch && vendorMatch[1]) {
+      const candidate = vendorMatch[1].trim();
+      if (!['cash', 'gpay', 'phonepe', 'sbi', 'hdfc', 'icici', 'upi'].includes(candidate.toLowerCase())) {
+        vendor = candidate;
+      }
     }
   }
 
