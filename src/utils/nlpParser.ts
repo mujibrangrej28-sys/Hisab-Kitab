@@ -1,4 +1,5 @@
 import { ParsedHinglishResult, TransactionType } from '../types';
+import { parseLocalHisabText } from './localHisabAI';
 
 /**
  * On-Device Hinglish NLP & Indian Bank SMS Parser
@@ -211,18 +212,31 @@ export function parseHinglishText(input: string): ParsedHinglishResult {
     }
   }
 
+  // Enrich with itemized quantity/unit/rate/shop extraction from localHisabAI
+  const itemized = parseLocalHisabText(input);
+  if (itemized.quantity && itemized.unit && itemized.amount && itemized.amount > 0) {
+    amount = itemized.amount;
+  }
+
   // Ensure confidence is clamped
   confidence = Math.min(Math.max(confidence, 0.2), 0.98);
 
   return {
     rawText: text,
-    amount,
+    amount: amount ?? itemized.amount,
     type,
-    payerName,
-    beneficiaryName,
-    vendor,
-    categorySuggestion,
-    walletSuggestion,
+    payerName: payerName || itemized.payerName,
+    beneficiaryName: beneficiaryName || itemized.beneficiaryName,
+    vendor: vendor || itemized.vendor,
+    shopName: itemized.shopName,
+    itemName: itemized.itemName,
+    quantity: itemized.quantity,
+    unit: itemized.unit,
+    rate: itemized.rate,
+    items: itemized.items,
+    paymentMode: itemized.paymentMode,
+    categorySuggestion: categorySuggestion || itemized.categorySuggestion,
+    walletSuggestion: walletSuggestion || itemized.walletSuggestion,
     confidence,
   };
 }

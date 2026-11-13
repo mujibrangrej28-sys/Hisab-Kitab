@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Check,
@@ -7,6 +7,7 @@ import {
   ArrowDownLeft,
   ArrowRightLeft,
   PenLine,
+  Calendar,
 } from 'lucide-react';
 import {
   Wallet,
@@ -15,9 +16,17 @@ import {
   Transaction,
   TransactionType,
   Language,
+  ItemUnit,
+  ItemizedLineItem,
 } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { getTranslation } from '../utils/i18n';
+import { evaluateMathExpression, hasMathOperators } from '../utils/mathEval';
+import {
+  UNIT_OPTIONS,
+  formatUnitShort,
+  getItemAndShopSuggestions,
+} from '../utils/localHisabAI';
 
 const CUSTOM_OPTION_VALUE = '__CUSTOM__';
 
@@ -28,6 +37,12 @@ export interface ManualEntryPrefill {
   destinationWalletId?: string;
   categoryId?: string;
   vendor?: string;
+  shopName?: string;
+  itemName?: string;
+  quantity?: number;
+  unit?: ItemUnit;
+  rate?: number;
+  items?: ItemizedLineItem[];
   note?: string;
 }
 
@@ -37,6 +52,7 @@ interface QuickAddModalProps {
   wallets: Wallet[];
   members: Member[];
   categories: Category[];
+  transactions?: Transaction[];
   activeWorkspaceId: string;
   lang: Language;
   editingTransaction?: Transaction | null;
@@ -53,6 +69,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   wallets,
   members,
   categories,
+  transactions = [],
   activeWorkspaceId,
   lang,
   editingTransaction,
@@ -62,9 +79,28 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   onCreateCustomWallet,
   onCreateCustomCategory,
 }) => {
+  const isHi = lang === 'hi';
+
   // 3 Top Tabs: Expense | Income | Transfer
   const [activeTab, setActiveTab] = useState<'EXPENSE' | 'INCOME' | 'TRANSFER'>('EXPENSE');
-  const [amount, setAmount] = useState<number | ''>('');
+
+  // Structured Itemized State
+  const [itemName, setItemName] = useState<string>('');
+  const [quantity, setQuantity] = useState<string>('1');
+  const [unit, setUnit] = useState<ItemUnit>('kg');
+  const [rateExpr, setRateExpr] = useState<string>('');
+  const [amountExpr, setAmountExpr] = useState<string>('');
+  const [addedItems, setAddedItems] = useState<ItemizedLineItem[]>([]);
+  const [shopName, setShopName] = useState<string>('');
+  const [note, setNote] = useState<string>('');
+
+  // Date State
+  const [datePreset, setDatePreset] = useState<'TODAY' | 'YESTERDAY' | 'CUSTOM'>('TODAY');
+  const [customDateStr, setCustomDateStr] = useState<string>(
+    () => new Date().toISOString().split('T')[0]
+  );
+
+  // Wallet, Category, Member Attribution
   const [selectedWalletId, setSelectedWalletId] = useState<string>(wallets[0]?.id || '');
   const [destinationWalletId, setDestinationWalletId] = useState<string>(
     wallets[1]?.id || wallets[0]?.id || ''
@@ -74,13 +110,16 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     (members.find((m) => m.isSelf) || members[0])?.id || ''
   );
   const [selectedBoughtForId, setSelectedBoughtForId] = useState<string>('');
-  const [vendor, setVendor] = useState<string>('');
-  const [note, setNote] = useState<string>('');
 
   // Custom / Manual inputs
   const [customWalletName, setCustomWalletName] = useState('');
   const [customCategoryName, setCustomCategoryName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const { itemSuggestions, shopSuggestions } = useMemo(
+    () => getItemAndShopSuggestions(transactions, lang),
+    [transactions, lang]
+  );
 
   const getFallbackWalletId = (list: Wallet[]) =>
     (list.find((w) => w.type === 'CASH') || list[0])?.id || '';
@@ -111,7 +150,32 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ? 'TRANSFER'
           : 'EXPENSE';
       setActiveTab(editTab);
-      setAmount(editingTransaction.amount);
+
+      if (editingTransaction.items && editingTransaction.items.length > 1) {
+        const last = editingTransaction.items[editingTransaction.items.length - 1];
+        setAddedItems(editingTransaction.items.slice(0, -1));
+        setItemName(last.itemName);
+        setQuantity(String(last.quantity || 1));
+        setUnit(last.unit || 'kg');
+        setRateExpr(String(last.rate || last.amount));
+        setAmountExpr(String(last.amount));
+      } else {
+        setAddedItems([]);
+        setItemName(editingTransaction.itemName || editingTransaction.vendor || '');
+        setQuantity(String(editingTransaction.quantity || 1));
+        setUnit(editingTransaction.unit || 'kg');
+        setRateExpr(
+          editingTransaction.rate
+            ? String(editingTransaction.rate)
+            : String(editingTransaction.amount)
+        );
+        setAmountExpr(String(editingTransaction.amount));
+      }
+
+      setShopName(editingTransaction.shopName || '');
+      setNote(editingTransaction.note || '');
+      setDatePreset('CUSTOM');
+      setCustomDateStr(new Date(editingTransaction.timestamp).toISOString().split('T')[0]);
       setSelectedWalletId(editingTransaction.walletId || getFallbackWalletId(wallets));
       setDestinationWalletId(
         editingTransaction.destinationWalletId || wallets[1]?.id || wallets[0]?.id || ''
@@ -125,8 +189,6 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ''
       );
       setSelectedBoughtForId(editingTransaction.boughtForMemberId || '');
-      setVendor(editingTransaction.vendor || '');
-      setNote(editingTransaction.note || '');
       return;
     }
 
@@ -138,7 +200,22 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ? 'TRANSFER'
           : 'EXPENSE';
       setActiveTab(preTab);
-      setAmount(initialPrefill.amount ?? '');
+      setAddedItems([]);
+      setItemName(initialPrefill.itemName || initialPrefill.vendor || '');
+      setQuantity(String(initialPrefill.quantity || 1));
+      setUnit(initialPrefill.unit || 'kg');
+      setRateExpr(
+        initialPrefill.rate
+          ? String(initialPrefill.rate)
+          : initialPrefill.amount
+          ? String(initialPrefill.amount)
+          : ''
+      );
+      setAmountExpr(initialPrefill.amount !== undefined && initialPrefill.amount !== '' ? String(initialPrefill.amount) : '');
+      setShopName(initialPrefill.shopName || '');
+      setNote(initialPrefill.note || '');
+      setDatePreset('TODAY');
+      setCustomDateStr(new Date().toISOString().split('T')[0]);
       setSelectedWalletId(initialPrefill.walletId || getFallbackWalletId(wallets));
       setDestinationWalletId(
         initialPrefill.destinationWalletId || wallets[1]?.id || wallets[0]?.id || ''
@@ -146,14 +223,21 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       setSelectedCategoryId(
         initialPrefill.categoryId || getFallbackCategoryId(categories, preTab)
       );
-      setVendor(initialPrefill.vendor || '');
-      setNote(initialPrefill.note || '');
       return;
     }
 
     // Default clean form state
     setActiveTab('EXPENSE');
-    setAmount('');
+    setAddedItems([]);
+    setItemName('');
+    setQuantity('1');
+    setUnit('kg');
+    setRateExpr('');
+    setAmountExpr('');
+    setShopName('');
+    setNote('');
+    setDatePreset('TODAY');
+    setCustomDateStr(new Date().toISOString().split('T')[0]);
     setSelectedWalletId((prev) =>
       prev && wallets.some((w) => w.id === prev) ? prev : getFallbackWalletId(wallets)
     );
@@ -165,11 +249,28 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     );
     setSelectedPaidById((members.find((m) => m.isSelf) || members[0])?.id || '');
     setSelectedBoughtForId('');
-    setVendor('');
-    setNote('');
   }, [isOpen, editingTransaction, initialPrefill, wallets, categories, members]);
 
-  // Switch default category when switching between Expense and Income tabs
+  const evaluatedCurrentAmount = useMemo(
+    () => evaluateMathExpression(amountExpr),
+    [amountExpr]
+  );
+
+  const addedItemsSum = useMemo(
+    () => addedItems.reduce((sum, it) => sum + (Number(it.amount) || 0), 0),
+    [addedItems]
+  );
+
+  const grandTotalAmount = useMemo(() => {
+    const curr =
+      evaluatedCurrentAmount !== null && evaluatedCurrentAmount > 0
+        ? evaluatedCurrentAmount
+        : 0;
+    return Number((addedItemsSum + curr).toFixed(2));
+  }, [addedItemsSum, evaluatedCurrentAmount]);
+
+  if (!isOpen) return null;
+
   const handleSelectTab = (tab: 'EXPENSE' | 'INCOME' | 'TRANSFER') => {
     setActiveTab(tab);
     setFormError(null);
@@ -178,7 +279,81 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  const handleQtyChange = (val: string) => {
+    setQuantity(val);
+    const q = parseFloat(val);
+    const r = parseFloat(rateExpr);
+    if (!isNaN(q) && q > 0 && !isNaN(r) && r > 0) {
+      setAmountExpr(String(Number((q * r).toFixed(2))));
+    }
+  };
+
+  const handleRateChange = (val: string) => {
+    setRateExpr(val);
+    const r = parseFloat(val);
+    const q = parseFloat(quantity) || 1;
+    if (!isNaN(r) && r > 0 && q > 0) {
+      setAmountExpr(String(Number((q * r).toFixed(2))));
+    }
+  };
+
+  const handleAmountChange = (val: string) => {
+    setFormError(null);
+    setAmountExpr(val);
+    const evaluated = evaluateMathExpression(val);
+    const q = parseFloat(quantity);
+    if (evaluated !== null && evaluated > 0 && !isNaN(q) && q > 0) {
+      setRateExpr(String(Number((evaluated / q).toFixed(2))));
+    }
+  };
+
+  const handleCalcOperatorTap = (op: '+' | '-' | '×' | '=') => {
+    if (op === '=') {
+      if (evaluatedCurrentAmount !== null && evaluatedCurrentAmount > 0) {
+        setAmountExpr(String(evaluatedCurrentAmount));
+      }
+      return;
+    }
+    setAmountExpr((prev) => {
+      const clean = prev.trim();
+      if (!clean) return '';
+      if (/[+\-×*/]$/.test(clean)) {
+        return clean.slice(0, -1) + op;
+      }
+      return clean + op;
+    });
+  };
+
+  const handleAddMoreItem = () => {
+    const currAmt =
+      evaluatedCurrentAmount !== null
+        ? evaluatedCurrentAmount
+        : parseFloat(amountExpr) || 0;
+    if (currAmt <= 0) return;
+
+    const q = parseFloat(quantity) || 1;
+    const r = parseFloat(rateExpr) || Number((currAmt / q).toFixed(2));
+    const cleanName =
+      itemName.trim() ||
+      note.trim() ||
+      (isHi ? `सामान ${addedItems.length + 1}` : `Item ${addedItems.length + 1}`);
+
+    setAddedItems((prev) => [
+      ...prev,
+      {
+        id: `qa-item-${Date.now()}-${prev.length + 1}`,
+        itemName: cleanName,
+        quantity: q,
+        unit,
+        rate: r,
+        amount: currAmt,
+      },
+    ]);
+    setItemName('');
+    setQuantity('1');
+    setRateExpr('');
+    setAmountExpr('');
+  };
 
   const safeWalletSelectValue =
     selectedWalletId === CUSTOM_OPTION_VALUE || wallets.some((w) => w.id === selectedWalletId)
@@ -191,12 +366,50 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       ? selectedCategoryId
       : getFallbackCategoryId(categories, activeTab);
 
+  const resolveTimestamp = (): number => {
+    if (datePreset === 'TODAY') return Date.now();
+    if (datePreset === 'YESTERDAY') return Date.now() - 86400000;
+    if (customDateStr) {
+      const parsed = new Date(`${customDateStr}T12:00:00`).getTime();
+      if (!isNaN(parsed)) return parsed;
+    }
+    return Date.now();
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const rawAmt = typeof amount === 'number' ? amount : parseFloat(String(amount));
+
+    const currentAmt =
+      evaluatedCurrentAmount !== null
+        ? evaluatedCurrentAmount
+        : parseFloat(amountExpr) || 0;
+
+    const finalItems: ItemizedLineItem[] = [...addedItems];
+    if (currentAmt > 0 && activeTab !== 'TRANSFER') {
+      const q = parseFloat(quantity) || 1;
+      const r = parseFloat(rateExpr) || Number((currentAmt / q).toFixed(2));
+      const cleanItem =
+        itemName.trim() ||
+        note.trim() ||
+        (activeTab === 'INCOME' ? (isHi ? 'आमदनी' : 'Income') : isHi ? 'सामान' : 'Expense');
+      finalItems.push({
+        id: `qa-item-${Date.now()}-${finalItems.length + 1}`,
+        itemName: cleanItem,
+        quantity: q,
+        unit,
+        rate: r,
+        amount: currentAmt,
+      });
+    }
+
+    const rawAmt =
+      finalItems.length > 0
+        ? finalItems.reduce((s, it) => s + it.amount, 0)
+        : currentAmt;
+
     if (!rawAmt || isNaN(rawAmt) || rawAmt <= 0) {
       setFormError(
-        lang === 'hi'
+        isHi
           ? 'कृपया ₹0 से अधिक मान्य रकम दर्ज करें।'
           : 'Please enter a valid amount greater than ₹0.'
       );
@@ -207,7 +420,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     if (finalWalletId === CUSTOM_OPTION_VALUE) {
       if (!customWalletName.trim()) {
         setFormError(
-          lang === 'hi' ? 'कृपया कस्टम वॉलेट का नाम लिखें।' : 'Please enter a custom wallet name.'
+          isHi ? 'कृपया कस्टम वॉलेट का नाम लिखें।' : 'Please enter a custom wallet name.'
         );
         return;
       }
@@ -215,13 +428,15 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       finalWalletId = createdWallet.id;
     }
 
+    const timestamp = resolveTimestamp();
+
     // Handle Wallet Transfer tab
     if (activeTab === 'TRANSFER') {
       let finalDestId = destinationWalletId;
       if (finalDestId === CUSTOM_OPTION_VALUE) {
         if (!customCategoryName.trim()) {
           setFormError(
-            lang === 'hi'
+            isHi
               ? 'कृपया गंतव्य वॉलेट का नाम लिखें।'
               : 'Please enter a destination wallet name.'
           );
@@ -233,9 +448,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
       if (!finalDestId || finalWalletId === finalDestId) {
         setFormError(
-          lang === 'hi'
-            ? 'ट्रांसफर के लिए दो अलग-अलग वॉलेट चुनें (या "+ Custom / Manual" से नया वॉलेट बनाएं)।'
-            : 'Please select two different wallets for Transfer (or choose "+ Custom / Manual" to create one).'
+          isHi
+            ? 'ट्रांसफर के लिए दो अलग-अलग वॉलेट चुनें।'
+            : 'Please select two different wallets for Transfer.'
         );
         return;
       }
@@ -248,12 +463,12 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         workspaceId: activeWorkspaceId,
         amount: rawAmt,
         type: 'TRANSFER',
-        timestamp: editingTransaction?.timestamp || Date.now(),
+        timestamp,
         walletId: finalWalletId,
         destinationWalletId: finalDestId,
         categoryId: categories[0]?.id || 'c-bills',
         vendor:
-          vendor.trim() ||
+          shopName.trim() ||
           `${srcWallet?.name || 'Wallet'} → ${dstWallet?.name || customCategoryName || 'Wallet'}`,
         note: note.trim() || undefined,
         isVoiceLogged: false,
@@ -276,7 +491,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     if (finalCategoryId === CUSTOM_OPTION_VALUE) {
       if (!customCategoryName.trim()) {
         setFormError(
-          lang === 'hi'
+          isHi
             ? 'कृपया कस्टम श्रेणी का नाम लिखें।'
             : 'Please enter a custom category name.'
         );
@@ -286,18 +501,41 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       finalCategoryId = createdCat.id;
     }
 
+    const firstItem = finalItems[0];
+    const cleanShop = shopName.trim();
+    const cleanVendor =
+      finalItems.length > 1
+        ? `${firstItem.itemName} +${finalItems.length - 1}`
+        : firstItem?.itemName || itemName.trim() || cleanShop || undefined;
+
+    const itemizedSummary =
+      finalItems.length > 0
+        ? finalItems
+            .map(
+              (it) =>
+                `${it.itemName}: ${it.quantity} ${formatUnitShort(it.unit, lang)} × ₹${it.rate} = ₹${it.amount}`
+            )
+            .join(' | ')
+        : '';
+
     const txObj: Transaction = {
       id: editingTransaction?.id || `tx-${Date.now()}`,
       workspaceId: activeWorkspaceId,
       amount: rawAmt,
       type: activeTab,
-      timestamp: editingTransaction?.timestamp || Date.now(),
+      timestamp,
       walletId: finalWalletId,
       categoryId: finalCategoryId,
       paidByMemberId: selectedPaidById || undefined,
       boughtForMemberId: selectedBoughtForId || undefined,
-      vendor: vendor.trim() || undefined,
-      note: note.trim() || undefined,
+      vendor: cleanVendor,
+      shopName: cleanShop || undefined,
+      itemName: firstItem?.itemName || itemName.trim() || undefined,
+      quantity: firstItem?.quantity,
+      unit: firstItem?.unit,
+      rate: firstItem?.rate,
+      items: finalItems.length > 0 ? finalItems : undefined,
+      note: note.trim() || itemizedSummary || undefined,
       isVoiceLogged: editingTransaction?.isVoiceLogged || false,
       isSmsParsed: editingTransaction?.isSmsParsed || false,
       isSettled: editingTransaction?.isSettled || false,
@@ -338,9 +576,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                   : getTranslation(lang, 'manualEntry').replace(/^\+\s*/, '')}
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                {lang === 'hi'
-                  ? 'खर्च, आमदनी या वॉलेट ट्रांसफर दर्ज करें'
-                  : 'Log cash/offline expense, income, or inter-wallet transfer'}
+                {isHi
+                  ? 'सामान, मात्रा, भाव, दुकान व वॉलेट दर्ज करें'
+                  : 'Log itemized expense, income, or inter-wallet transfer'}
               </p>
             </div>
           </div>
@@ -360,7 +598,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <button
               type="button"
               onClick={() => handleSelectTab('EXPENSE')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 activeTab === 'EXPENSE'
                   ? 'bg-rose-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -373,7 +611,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <button
               type="button"
               onClick={() => handleSelectTab('INCOME')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 activeTab === 'INCOME'
                   ? 'bg-emerald-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -386,7 +624,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             <button
               type="button"
               onClick={() => handleSelectTab('TRANSFER')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 activeTab === 'TRANSFER'
                   ? 'bg-blue-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -398,39 +636,188 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Manual Form Body (Zero AI mic clutter inside) */}
+        {/* Scrollable Manual Form Body */}
         <form
           id="manual-entry-form"
           onSubmit={handleSubmit}
           className="flex-1 max-h-[80vh] overflow-y-auto p-4 sm:p-6 space-y-4"
         >
-          {/* Amount Field */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              {getTranslation(lang, 'amount')} *
-            </label>
+          {/* Added Multi-Items List */}
+          {addedItems.length > 0 && activeTab !== 'TRANSFER' && (
+            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-950">
+                <span>
+                  {isHi
+                    ? `🛒 जोड़े गए सामान (${addedItems.length})`
+                    : `🛒 Added Items (${addedItems.length})`}
+                </span>
+                <span className="font-mono font-black">
+                  {formatIndianCurrency(addedItemsSum)}
+                </span>
+              </div>
+              {addedItems.map((it, idx) => (
+                <div
+                  key={it.id}
+                  className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs"
+                >
+                  <span className="font-semibold text-slate-800">
+                    {idx + 1}. {it.itemName} ({it.quantity} {formatUnitShort(it.unit, lang)} × ₹
+                    {it.rate})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold font-mono text-emerald-700">
+                      {formatIndianCurrency(it.amount)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAddedItems((prev) => prev.filter((r) => r.id !== it.id))
+                      }
+                      className="text-rose-500 hover:text-rose-700"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab !== 'TRANSFER' && (
+            <>
+              {/* Box 1: सामान का नाम (Item Name) */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isHi ? 'सामान का नाम' : 'Item Name'}
+                </label>
+                <input
+                  type="text"
+                  list="qa-item-suggestions"
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  placeholder={
+                    isHi ? 'जैसे: शक्कर, दूध, आटा' : 'e.g. Shakkar (Sugar), Milk, Atta'
+                  }
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 text-slate-900"
+                />
+                <datalist id="qa-item-suggestions">
+                  {itemSuggestions.map((item) => (
+                    <option key={item} value={item} />
+                  ))}
+                </datalist>
+              </div>
+
+              {/* Box 2: मात्रा, इकाई और भाव (Quantity + Unit + Rate) */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {isHi ? 'मात्रा' : 'Quantity'}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={quantity}
+                    onChange={(e) => handleQtyChange(e.target.value)}
+                    placeholder="1"
+                    className="w-full px-3 py-2 text-xs sm:text-sm font-bold font-mono rounded-xl border border-slate-300 text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {isHi ? 'इकाई' : 'Unit'}
+                  </label>
+                  <select
+                    value={unit}
+                    onChange={(e) => setUnit(e.target.value as ItemUnit)}
+                    className="w-full px-2 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 bg-white text-slate-900"
+                  >
+                    {UNIT_OPTIONS.map((u) => (
+                      <option key={u.value} value={u.value}>
+                        {isHi ? u.labelHi : u.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {isHi ? 'भाव (₹/इकाई)' : 'Rate (₹/unit)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={rateExpr}
+                    onChange={(e) => handleRateChange(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 text-xs sm:text-sm font-bold font-mono rounded-xl border border-slate-300 text-slate-900"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Box 3: कुल रकम (Amount ₹) + Mini Calculator & "+ और सामान जोड़ें" */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">
+                {getTranslation(lang, 'amount')} *
+              </label>
+              {hasMathOperators(amountExpr) && evaluatedCurrentAmount !== null && (
+                <span className="text-xs font-black font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                  = {formatIndianCurrency(evaluatedCurrentAmount)}
+                </span>
+              )}
+            </div>
             <div className="relative">
               <span className="absolute left-3.5 top-2.5 text-slate-400 font-bold text-base">
                 ₹
               </span>
               <input
-                type="number"
-                step="any"
-                required
-                value={amount}
-                onChange={(e) => {
-                  setFormError(null);
-                  setAmount(e.target.value === '' ? '' : parseFloat(e.target.value));
-                }}
+                type="text"
+                inputMode="decimal"
+                required={addedItems.length === 0}
+                value={amountExpr}
+                onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0.00"
                 autoFocus
                 className="w-full pl-8 pr-3 py-2.5 text-lg font-bold font-mono tabular-nums rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
               />
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                {(['+', '-', '×', '='] as const).map((op) => (
+                  <button
+                    key={op}
+                    type="button"
+                    onClick={() => handleCalcOperatorTap(op)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold font-mono border cursor-pointer ${
+                      op === '='
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-slate-100 text-slate-800 border-slate-200'
+                    }`}
+                  >
+                    {op}
+                  </button>
+                ))}
+              </div>
+
+              {activeTab !== 'TRANSFER' && (
+                <button
+                  type="button"
+                  onClick={handleAddMoreItem}
+                  disabled={!evaluatedCurrentAmount || evaluatedCurrentAmount <= 0}
+                  className="px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 border border-emerald-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isHi ? '+ और सामान जोड़ें' : '+ Add More Items'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {activeTab === 'TRANSFER' ? (
-            /* Transfer Wallets Row (Moves money between two wallets without changing Total Income/Spent) */
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-blue-50/50 border border-blue-200">
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
@@ -449,7 +836,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                       {w.name} ({formatIndianCurrency(w.initialBalance)})
                     </option>
                   ))}
-                  <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual</option>
+                  <option value={CUSTOM_OPTION_VALUE}>
+                    {isHi ? '+ नया वॉलेट जोड़ें' : '+ Custom / Manual'}
+                  </option>
                 </select>
 
                 {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
@@ -457,7 +846,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                     type="text"
                     value={customWalletName}
                     onChange={(e) => setCustomWalletName(e.target.value)}
-                    placeholder="New source wallet name..."
+                    placeholder={isHi ? 'वॉलेट का नाम...' : 'New source wallet name...'}
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-blue-300 bg-white text-slate-900"
                   />
                 )}
@@ -480,7 +869,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                       {w.name} ({formatIndianCurrency(w.initialBalance)})
                     </option>
                   ))}
-                  <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual</option>
+                  <option value={CUSTOM_OPTION_VALUE}>
+                    {isHi ? '+ नया वॉलेट जोड़ें' : '+ Custom / Manual'}
+                  </option>
                 </select>
 
                 {destinationWalletId === CUSTOM_OPTION_VALUE && (
@@ -488,20 +879,13 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                     type="text"
                     value={customCategoryName}
                     onChange={(e) => setCustomCategoryName(e.target.value)}
-                    placeholder="New destination wallet name..."
+                    placeholder={isHi ? 'वॉलेट का नाम...' : 'New destination wallet name...'}
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-blue-300 bg-white text-slate-900"
                   />
                 )}
               </div>
-
-              <p className="sm:col-span-2 text-[11px] text-blue-800">
-                {lang === 'hi'
-                  ? 'वॉलेट ट्रांसफर से केवल दोनों वॉलेट का बैलेंस अपडेट होता है; कुल खर्च या कुल आमदनी नहीं बदलती।'
-                  : 'Transfers move funds between wallets in this Space without affecting Total Spent or Income Received.'}
-              </p>
             </div>
           ) : (
-            /* Expense / Income Wallet & Category Row */
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
@@ -514,27 +898,26 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                       setFormError(null);
                       setSelectedWalletId(e.target.value);
                     }}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-800 bg-white"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
                   >
                     {wallets.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name} ({formatIndianCurrency(w.initialBalance)})
                       </option>
                     ))}
-                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual (खुद लिखें)</option>
+                    <option value={CUSTOM_OPTION_VALUE}>
+                      {isHi ? '+ नया वॉलेट लिखें' : '+ Custom / Manual'}
+                    </option>
                   </select>
 
                   {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
-                    <div className="flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <input
-                        type="text"
-                        value={customWalletName}
-                        onChange={(e) => setCustomWalletName(e.target.value)}
-                        placeholder="Enter custom wallet name..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 focus:outline-none text-slate-900"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={customWalletName}
+                      onChange={(e) => setCustomWalletName(e.target.value)}
+                      placeholder={isHi ? 'वॉलेट का नाम लिखें...' : 'Enter custom wallet name...'}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 text-slate-900"
+                    />
                   )}
                 </div>
 
@@ -548,32 +931,31 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                       setFormError(null);
                       setSelectedCategoryId(e.target.value);
                     }}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-800 bg-white"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
                   >
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {lang === 'hi' ? `${c.hindiName} (${c.name})` : `${c.name} (${c.hindiName})`}
+                        {isHi ? c.hindiName || c.name : c.name}
                       </option>
                     ))}
-                    <option value={CUSTOM_OPTION_VALUE}>+ Custom / Manual (खुद लिखें)</option>
+                    <option value={CUSTOM_OPTION_VALUE}>
+                      {isHi ? '+ नई श्रेणी लिखें' : '+ Custom / Manual'}
+                    </option>
                   </select>
 
                   {safeCategorySelectValue === CUSTOM_OPTION_VALUE && (
-                    <div className="flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <input
-                        type="text"
-                        value={customCategoryName}
-                        onChange={(e) => setCustomCategoryName(e.target.value)}
-                        placeholder="Enter custom category name..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 focus:outline-none text-slate-900"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={customCategoryName}
+                      onChange={(e) => setCustomCategoryName(e.target.value)}
+                      placeholder={isHi ? 'श्रेणी का नाम लिखें...' : 'Enter custom category name...'}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 text-slate-900"
+                    />
                   )}
                 </div>
               </div>
 
-              {/* Member Attribution: Paid By and Bought For */}
+              {/* Member Attribution */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -586,9 +968,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                   >
                     {members.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.name.toLowerCase().includes(m.relationship.toLowerCase())
-                          ? m.name
-                          : `${m.name} (${m.relationship})`}
+                        {m.name}
                       </option>
                     ))}
                   </select>
@@ -615,7 +995,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             </>
           )}
 
-          {/* Vendor and Note */}
+          {/* Box 4: दुकान / स्थान का नाम (Shop / Vendor) and Note */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -623,11 +1003,19 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               </label>
               <input
                 type="text"
-                value={vendor}
-                onChange={(e) => setVendor(e.target.value)}
-                placeholder="e.g. Subzi Mandi, Amul Booth"
+                list="qa-shop-suggestions"
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder={
+                  isHi ? 'जैसे: शर्मा किराना स्टोर' : 'e.g. Sharma Kirana Store'
+                }
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
               />
+              <datalist id="qa-shop-suggestions">
+                {shopSuggestions.map((s) => (
+                  <option key={s} value={s} />
+                ))}
+              </datalist>
             </div>
 
             <div>
@@ -638,10 +1026,47 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="e.g. 2L milk, Aloo Pyaz"
+                placeholder={isHi ? 'अतिरिक्त विवरण' : 'Optional note'}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
               />
             </div>
+          </div>
+
+          {/* Date Picker Row */}
+          <div className="flex items-center gap-1.5 flex-wrap pt-1">
+            <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => setDatePreset('TODAY')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                datePreset === 'TODAY'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              📅 {isHi ? 'आज' : 'Today'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDatePreset('YESTERDAY')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                datePreset === 'YESTERDAY'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              {isHi ? 'कल' : 'Yesterday'}
+            </button>
+            <input
+              type="date"
+              value={customDateStr}
+              onChange={(e) => {
+                setCustomDateStr(e.target.value);
+                setDatePreset('CUSTOM');
+              }}
+              aria-label="Transaction Date"
+              className="px-2 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-slate-50 text-slate-700"
+            />
           </div>
 
           {formError && (
@@ -663,13 +1088,14 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           <button
             type="submit"
             form="manual-entry-form"
-            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors shadow-sm flex items-center gap-1.5"
+            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
           >
             <Check className="w-4 h-4" />
             <span>
               {editingTransaction
                 ? getTranslation(lang, 'saveChanges')
                 : getTranslation(lang, 'save')}
+              {grandTotalAmount > 0 ? ` (${formatIndianCurrency(grandTotalAmount)})` : ''}
             </span>
           </button>
         </div>

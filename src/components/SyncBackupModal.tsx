@@ -36,6 +36,8 @@ interface SyncBackupModalProps {
   onLockNow: () => void;
   appMode: AppMode;
   onChangeAppMode: (mode: AppMode) => void;
+  onOpenManageSpaces?: () => void;
+  onOpenWalletTransfer?: () => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -52,6 +54,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onLockNow,
   appMode,
   onChangeAppMode,
+  onOpenManageSpaces,
+  onOpenWalletTransfer,
 }) => {
   const [activeTab, setActiveTab] = useState<'SYNC' | 'SETTINGS'>(initialTab);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -689,6 +693,41 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </button>
               </div>
 
+              {/* Custom Space / Khata & Wallet Management */}
+              {(onOpenManageSpaces || onOpenWalletTransfer) && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-800">
+                    Custom Khata (Spaces) &amp; Wallet Management
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {onOpenManageSpaces && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenManageSpaces();
+                        }}
+                        className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
+                      >
+                        📒 Manage Spaces / Khatas
+                      </button>
+                    )}
+                    {onOpenWalletTransfer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenWalletTransfer();
+                        }}
+                        className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
+                      >
+                        👛 Manage Wallets
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Shortcut to Backup & Restore inside Settings */}
               <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -705,7 +744,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('SYNC')}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap"
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Open Backup
                 </button>

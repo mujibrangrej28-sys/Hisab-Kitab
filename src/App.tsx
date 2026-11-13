@@ -50,13 +50,22 @@ import { formatDate } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 
 export default function App() {
-  // Navigation, Experience Mode & Localization
+  // Navigation, Experience Mode & Persisted Localization
   const [appMode, setAppMode] = useState<AppMode>(() => LocalStorageDB.getAppMode());
+  const [simpleSubTab, setSimpleSubTab] = useState<'HOME' | 'UDHAAR'>('HOME');
   const [currentTab, setCurrentTab] = useState<
     'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'
   >('dashboard');
-  const [lang, setLang] = useState<Language>('en');
+  const [lang, setLang] = useState<Language>(() => LocalStorageDB.getLanguage());
   const [hideBalance, setHideBalance] = useState(false);
+
+  const handleToggleLang = () => {
+    setLang((prev) => {
+      const next: Language = prev === 'en' ? 'hi' : 'en';
+      LocalStorageDB.setLanguage(next);
+      return next;
+    });
+  };
 
   const handleChangeAppMode = (mode: AppMode) => {
     LocalStorageDB.setAppMode(mode);
@@ -511,7 +520,7 @@ export default function App() {
 
     list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
     list.push({
-      label: lang === 'hi' ? 'सभी महीने (All Time)' : 'All Time',
+      label: lang === 'hi' ? 'सभी महीने' : 'All Time',
       month: -1,
       year: now.getFullYear(),
     });
@@ -541,15 +550,20 @@ export default function App() {
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-28 antialiased selection:bg-emerald-500 selection:text-white">
-      {/* Top Header (No duplicate tab bar, no mic icon, no shield icon) */}
+      {/* Top Header */}
       <Header
         lang={lang}
-        onToggleLang={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
+        onToggleLang={handleToggleLang}
         onOpenSettings={() => {
           setSyncModalTab('SETTINGS');
           setIsSyncModalOpen(true);
         }}
         onOpenWidget={() => setIsWidgetModalOpen(true)}
+        appMode={appMode}
+        activeWorkspaceName={activeWorkspace.name}
+        isSynced={!syncStatus.isSyncing}
+        onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
+        onOpenShareReport={() => setIsReportModalOpen(true)}
       />
 
       {/* Wallet Bar & Customizable Space Selector (Only in Professional Mode) */}
@@ -583,6 +597,8 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5">
         {appMode === 'SIMPLE' ? (
           <SimpleModeView
+            activeSubTab={simpleSubTab}
+            onChangeSubTab={setSimpleSubTab}
             transactions={scopedTransactions}
             wallets={scopedWallets}
             categories={scopedCategories}
@@ -593,6 +609,8 @@ export default function App() {
             onSaveTransaction={handleSaveTransaction}
             onUpdateTransaction={handleUpdateTransaction}
             onDeleteTransaction={handleDeleteTransaction}
+            onUpdateWalletBalance={handleUpdateWalletBalance}
+            onOpenOcrScanner={() => setIsOcrModalOpen(true)}
           />
         ) : (
           <>
@@ -757,16 +775,19 @@ export default function App() {
         )}
       </main>
 
-      {/* ONE Floating Circular Voice AI Button (FAB) at Bottom-Right above Bottom Navigation Bar */}
+      {/* ONE Floating Voice AI Button (FAB) at Bottom-Right above Bottom Navigation Bar with 🎤 बोलें badge */}
       {!isLocked && (
         <button
           type="button"
           onClick={() => setIsVoiceOverlayOpen(true)}
           title={getTranslation(lang, 'voiceAiTitle')}
           aria-label={getTranslation(lang, 'voiceAiTitle')}
-          className="fixed bottom-20 right-4 sm:right-6 z-40 w-14 h-14 rounded-full bg-slate-900 hover:bg-slate-800 text-emerald-400 flex items-center justify-center shadow-xl border-2 border-emerald-500/40 active:scale-95 transition-all cursor-pointer"
+          className="fixed bottom-20 right-4 z-40 flex items-center gap-1.5 px-4 py-3 rounded-full bg-slate-900 hover:bg-slate-800 text-white shadow-xl border-2 border-emerald-500/50 active:scale-95 transition-all cursor-pointer"
         >
-          <Mic className="w-6 h-6" />
+          <Mic className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="text-xs font-black tracking-wide whitespace-nowrap">
+            {lang === 'hi' ? 'बोलें' : 'Speak'}
+          </span>
         </button>
       )}
 
@@ -777,37 +798,60 @@ export default function App() {
           className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]"
         >
           {appMode === 'SIMPLE' ? (
-            /* Simple Mode: Strictly 2 Bottom Tabs — Home (हिसाब) & Settings (सेटिंग्स) */
-            <div className="max-w-md mx-auto grid grid-cols-2 gap-3">
+            /* Simple Mode: 3 Clear Bottom Tabs — 1. 🏠 हिसाब (Home) | 2. 🤝 उधार खाता (Udhaar Khata) | 3. ⚙️ सेटिंग्स (Settings) */
+            <div className="max-w-md mx-auto grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setIsSyncModalOpen(false);
-                  setCurrentTab('dashboard');
+                  setSimpleSubTab('HOME');
                 }}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                  !isSyncModalOpen
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
+                  !isSyncModalOpen && simpleSubTab === 'HOME'
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <LayoutDashboard className="w-4 h-4" />
-                <span>Home (हिसाब)</span>
+                <span className="text-sm leading-none">🏠</span>
+                <span className="text-[11px] whitespace-nowrap">
+                  {lang === 'hi' ? 'हिसाब' : 'Home'}
+                </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSyncModalOpen(false);
+                  setSimpleSubTab('UDHAAR');
+                }}
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
+                  !isSyncModalOpen && simpleSubTab === 'UDHAAR'
+                    ? 'bg-amber-500 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <span className="text-sm leading-none">🤝</span>
+                <span className="text-[11px] whitespace-nowrap">
+                  {lang === 'hi' ? 'उधार खाता' : 'Udhaar Khata'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   setSyncModalTab('SETTINGS');
                   setIsSyncModalOpen(true);
                 }}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-black transition-colors cursor-pointer ${
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
                   isSyncModalOpen
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-slate-900 text-white shadow-xs'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <Settings className="w-4 h-4" />
-                <span>Settings (सेटिंग्स)</span>
+                <span className="text-sm leading-none">⚙️</span>
+                <span className="text-[11px] whitespace-nowrap">
+                  {lang === 'hi' ? 'सेटिंग्स' : 'Settings'}
+                </span>
               </button>
             </div>
           ) : (
@@ -899,6 +943,7 @@ export default function App() {
             wallets={scopedWallets}
             members={scopedMembers}
             categories={scopedCategories}
+            transactions={scopedTransactions}
             activeWorkspaceId={activeWorkspaceId}
             lang={lang}
             editingTransaction={editingTransaction}
@@ -909,13 +954,18 @@ export default function App() {
             onCreateCustomCategory={handleCreateCustomCategory}
           />
 
-          {/* Google-Style Voice AI Bottom Overlay */}
+          {/* Google-Style Voice AI + Ask Hisab AI Bottom Overlay */}
           <VoiceAiOverlay
             isOpen={isVoiceOverlayOpen}
             onClose={() => setIsVoiceOverlayOpen(false)}
+            workspace={activeWorkspace}
             wallets={scopedWallets}
             members={scopedMembers}
             categories={scopedCategories}
+            transactions={scopedTransactions}
+            totalBalance={totalBalance}
+            monthlyExpense={monthlyExpense}
+            monthlyIncome={monthlyIncome}
             activeWorkspaceId={activeWorkspaceId}
             lang={lang}
             onConfirmSave={handleSaveTransaction}
@@ -974,6 +1024,7 @@ export default function App() {
             wallets={scopedWallets}
             categories={scopedCategories}
             activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
             onSaveTransaction={handleSaveTransaction}
           />
 
@@ -991,6 +1042,8 @@ export default function App() {
             onLockNow={() => setIsLocked(true)}
             appMode={appMode}
             onChangeAppMode={handleChangeAppMode}
+            onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
+            onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
           />
 
           <AppWidgetModal

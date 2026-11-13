@@ -72,6 +72,17 @@ export interface ReceiptFileRecord {
 }
 
 
+export type ItemUnit = 'kg' | 'gm' | 'ltr' | 'pcs' | 'bag';
+
+export interface ItemizedLineItem {
+  id: string;
+  itemName: string;
+  quantity: number;
+  unit: ItemUnit;
+  rate: number;
+  amount: number;
+}
+
 export interface Transaction {
   id: string;
   workspaceId: string;
@@ -84,6 +95,13 @@ export interface Transaction {
   paidByMemberId?: string;
   boughtForMemberId?: string;
   vendor?: string;
+  shopName?: string;
+  itemName?: string;
+  quantity?: number;
+  unit?: ItemUnit;
+  rate?: number;
+  items?: ItemizedLineItem[];
+  counterpartyPhone?: string;
   note?: string;
   receiptImagePath?: string;
   isVoiceLogged: boolean;
@@ -132,6 +150,13 @@ export interface ParsedHinglishResult {
   payerName: string | null;
   beneficiaryName: string | null;
   vendor: string | null;
+  shopName?: string | null;
+  itemName?: string | null;
+  quantity?: number | null;
+  unit?: ItemUnit | null;
+  rate?: number | null;
+  items?: ItemizedLineItem[];
+  paymentMode?: 'CASH' | 'UPI';
   categorySuggestion: string | null;
   walletSuggestion: string | null;
   dateSuggestion?: number;

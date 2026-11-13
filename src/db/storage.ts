@@ -7,6 +7,7 @@ import {
   Subscription,
   SyncStatus,
   AppMode,
+  Language,
 } from '../types';
 
 const CURRENT_SCHEMA_VERSION = '4';
@@ -25,6 +26,7 @@ const STORAGE_KEYS = {
   APP_PIN: 'hisab_kitab_app_pin_v3',
   APP_LOCK_ENABLED: 'hisab_kitab_app_lock_enabled_v3',
   APP_MODE: 'hisab_kitab_app_mode_v3',
+  LANGUAGE: 'hisab_kitab_language_v3',
 };
 
 const LEGACY_KEYS = [
@@ -784,6 +786,15 @@ export class LocalStorageDB {
     safeStorage.setItem(STORAGE_KEYS.APP_MODE, mode);
   }
 
+  static getLanguage(): Language {
+    const raw = safeStorage.getItem(STORAGE_KEYS.LANGUAGE);
+    return raw === 'hi' ? 'hi' : 'en';
+  }
+
+  static setLanguage(lang: Language): void {
+    safeStorage.setItem(STORAGE_KEYS.LANGUAGE, lang);
+  }
+
   static getSyncStatus(): SyncStatus {
     const data = safeStorage.getItem(STORAGE_KEYS.SYNC_STATUS);
     if (!data) {
@@ -890,6 +901,10 @@ export class LocalStorageDB {
       'Date',
       'Type',
       'Amount',
+      'Item',
+      'Qty_Unit',
+      'Rate',
+      'Shop',
       'Category',
       'Wallet',
       'Paid By',
@@ -901,6 +916,10 @@ export class LocalStorageDB {
       new Date(t.timestamp).toISOString().split('T')[0],
       t.type,
       t.amount,
+      `"${t.itemName || ''}"`,
+      `"${t.quantity ? `${t.quantity} ${t.unit || ''}`.trim() : ''}"`,
+      t.rate || '',
+      `"${t.shopName || ''}"`,
       `"${categoryMap.get(t.categoryId) || ''}"`,
       `"${walletMap.get(t.walletId) || ''}"`,
       `"${memberMap.get(t.paidByMemberId || '') || ''}"`,

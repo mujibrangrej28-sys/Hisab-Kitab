@@ -1,0 +1,1002 @@
+import {
+  ItemUnit,
+  ItemizedLineItem,
+  Language,
+  ParsedHinglishResult,
+  Transaction,
+  TransactionType,
+} from '../types';
+
+/**
+ * 100% Offline Lightweight Hinglish, Hindi (Devanagari) & English NLP + Receipt Parser
+ * Zero external API keys or internet required.
+ */
+
+export const UNIT_OPTIONS: {
+  value: ItemUnit;
+  labelHi: string;
+  labelEn: string;
+  shortHi: string;
+  shortEn: string;
+}[] = [
+  { value: 'kg', labelHi: 'किलो', labelEn: 'kg (Kilo)', shortHi: 'किलो', shortEn: 'kg' },
+  { value: 'gm', labelHi: 'ग्राम', labelEn: 'gm (Gram)', shortHi: 'ग्राम', shortEn: 'gm' },
+  { value: 'ltr', labelHi: 'लीटर', labelEn: 'Ltr (Litre)', shortHi: 'लीटर', shortEn: 'Ltr' },
+  {
+    value: 'pcs',
+    labelHi: 'नग / पैकेट',
+    labelEn: 'Pcs / Packet',
+    shortHi: 'नग',
+    shortEn: 'Pcs',
+  },
+  {
+    value: 'bag',
+    labelHi: 'बोरी / दर्जन',
+    labelEn: 'Bag / Dozen',
+    shortHi: 'बोरी',
+    shortEn: 'Bag',
+  },
+];
+
+export function formatUnitShort(unit: ItemUnit | undefined, lang: Language): string {
+  const found = UNIT_OPTIONS.find((u) => u.value === (unit || 'pcs'));
+  if (!found) return lang === 'hi' ? 'नग' : 'Pcs';
+  return lang === 'hi' ? found.shortHi : found.shortEn;
+}
+
+export function normalizeDevanagariDigits(str: string): string {
+  return str.replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)));
+}
+
+const UNIT_PATTERNS: { unit: ItemUnit; regex: RegExp }[] = [
+  {
+    unit: 'kg',
+    regex: /^(?:kilo|kilogram|kg|kgs|k\.g\.|किलो|किग्रा|केजी|कीलो)$/i,
+  },
+  {
+    unit: 'gm',
+    regex: /^(?:gram|grams|gm|gms|g|pao|पाव|ग्राम)$/i,
+  },
+  {
+    unit: 'ltr',
+    regex: /^(?:liter|litre|liters|litres|ltr|ltrs|l|लीटर|लिटर)$/i,
+  },
+  {
+    unit: 'bag',
+    regex: /^(?:bori|katta|bag|bags|dozen|darjan|doz|peti|crate|बोरी|कट्टा|दर्जन|पेटी)$/i,
+  },
+  {
+    unit: 'pcs',
+    regex: /^(?:packet|packets|pkt|pkts|nag|piece|pieces|pcs|pc|pouch|bottle|box|dabba|नग|पैकेट|पीस|बोतल|डिब्बा|पाउच)$/i,
+  },
+];
+
+export function matchUnitToken(token: string): ItemUnit | null {
+  const clean = token.trim().replace(/[.,;:]/g, '');
+  for (const entry of UNIT_PATTERNS) {
+    if (entry.regex.test(clean)) {
+      return entry.unit;
+    }
+  }
+  return null;
+}
+
+const CATEGORY_KEYWORDS: Record<string, string[]> = {
+  'Groceries & Vegetables': [
+    'sabzi',
+    'tarkari',
+    'bhaji',
+    'vegetable',
+    'vegetables',
+    'ration',
+    'kirana',
+    'aata',
+    'atta',
+    'chawal',
+    'rice',
+    'daal',
+    'dal',
+    'shakkar',
+    'cheeni',
+    'sugar',
+    'namak',
+    'salt',
+    'oil',
+    'tel',
+    'masala',
+    'grocery',
+    'groceries',
+    'bazaar',
+    'aloo',
+    'pyaz',
+    'tamatar',
+    'सब्जी',
+    'राशन',
+    'किराना',
+    'आटा',
+    'चावल',
+    'दाल',
+    'शक्कर',
+    'चीनी',
+    'तेल',
+    'मसाला',
+    'आलू',
+    'प्याज',
+  ],
+  'Milk & Dairy': [
+    'doodh',
+    'milk',
+    'dahi',
+    'curd',
+    'paneer',
+    'butter',
+    'ghee',
+    'dairy',
+    'amul',
+    'mother dairy',
+    'chaach',
+    'दूध',
+    'दही',
+    'पनीर',
+    'घी',
+    'मक्खन',
+    'डेयरी',
+  ],
+  'Dining & Chai': [
+    'chai',
+    'tea',
+    'coffee',
+    'samosa',
+    'nashta',
+    'breakfast',
+    'lunch',
+    'dinner',
+    'khana',
+    'restaurant',
+    'dhaba',
+    'cafe',
+    'swiggy',
+    'zomato',
+    'pizza',
+    'burger',
+    'snacks',
+    'biscuit',
+    'चाय',
+    'नाश्ता',
+    'खाना',
+    'कॉफी',
+    'समोसा',
+    'बिस्किट',
+  ],
+  'Fuel & Transport': [
+    'petrol',
+    'diesel',
+    'cng',
+    'fuel',
+    'auto',
+    'rickshaw',
+    'cab',
+    'uber',
+    'ola',
+    'metro',
+    'bus',
+    'train',
+    'ticket',
+    'toll',
+    'parking',
+    'पेट्रोल',
+    'डीजल',
+    'ऑटो',
+    'किराया',
+    'बस',
+    'ट्रेन',
+  ],
+  'Utilities & Bills': [
+    'bijli',
+    'electricity',
+    'light bill',
+    'water',
+    'paani',
+    'wifi',
+    'broadband',
+    'internet',
+    'mobile recharge',
+    'recharge',
+    'cylinder',
+    'gas',
+    'lpg',
+    'बिजली',
+    'बिल',
+    'पानी',
+    'गैस',
+    'सिलेंडर',
+    'रिचार्ज',
+  ],
+  'Medical & Healthcare': [
+    'medicine',
+    'dawai',
+    'doctor',
+    'clinic',
+    'hospital',
+    'medical',
+    'chemist',
+    'pharmacy',
+    'test',
+    'blood test',
+    'tablet',
+    'दवाई',
+    'दवा',
+    'डॉक्टर',
+    'अस्पताल',
+    'मेडिकल',
+  ],
+  'Housing & Rent': [
+    'rent',
+    'kiraya',
+    'makaan',
+    'society maintenance',
+    'maid',
+    'kamwali',
+    'bai',
+    'किराया',
+    'मकान',
+    'रेंट',
+  ],
+  Education: [
+    'fees',
+    'fee',
+    'school',
+    'college',
+    'tuition',
+    'coaching',
+    'books',
+    'stationery',
+    'फीस',
+    'स्कूल',
+    'किताब',
+  ],
+  'Shopping & Lifestyle': [
+    'clothes',
+    'kapde',
+    'shoes',
+    'amazon',
+    'flipkart',
+    'myntra',
+    'meesho',
+    'shopping',
+    'कपड़े',
+    'जूते',
+    'शॉपिंग',
+  ],
+  'Salary & Income': [
+    'salary',
+    'tankhwah',
+    'income',
+    'bonus',
+    'freelance',
+    'payment received',
+    'interest',
+    'सैलरी',
+    'तनख्वाह',
+    'आमदनी',
+    'वेतन',
+  ],
+};
+
+const WALLET_KEYWORDS: Record<string, string[]> = {
+  Cash: ['cash', 'rokda', 'nagad', 'hath me', 'कैश', 'नकद', 'रोकड़ा'],
+  'SBI Savings': ['sbi', 'state bank', 'एसबीआई'],
+  HDFC: ['hdfc', 'एचडीएफसी'],
+  'ICICI Bank': ['icici'],
+  'UPI / GPay': [
+    'gpay',
+    'google pay',
+    'phonepe',
+    'paytm',
+    'upi',
+    'bhim',
+    'online',
+    'scan',
+    'जीपे',
+    'गूगल पे',
+    'पेटीएम',
+    'फोनपे',
+    'यूपीआई',
+    'ऑनलाइन',
+  ],
+  'Credit Card': ['credit card', 'cc', 'card', 'कार्ड'],
+};
+
+const MEMBER_KEYWORDS: Record<string, string[]> = {
+  Dad: ['papa', 'pitaji', 'dad', 'father', 'bauji', 'daddy', 'पापा', 'पिताजी'],
+  Mom: ['mummy', 'mataji', 'mom', 'mother', 'ammi', 'maa', 'मम्मी', 'माँ'],
+  Bhaiya: ['bhaiya', 'bhai', 'brother', 'bro', 'भैया', 'भाई'],
+  Didi: ['didi', 'behan', 'sister', 'sis', 'दीदी', 'बहन'],
+  Self: ['maine', 'mera', 'self', 'me', 'myself', 'मैंने', 'मेरा'],
+};
+
+const STOP_WORDS = new Set([
+  'se',
+  'me',
+  'mein',
+  'mai',
+  'ko',
+  'ka',
+  'ki',
+  'ke',
+  'liye',
+  'ne',
+  'par',
+  'pe',
+  'aur',
+  'va',
+  'laye',
+  'laya',
+  'layi',
+  'kharida',
+  'kharide',
+  'kharidi',
+  'liya',
+  'liye',
+  'diya',
+  'diye',
+  'paid',
+  'spent',
+  'bought',
+  'from',
+  'at',
+  'in',
+  'for',
+  'with',
+  'via',
+  'by',
+  'rupaye',
+  'rupaya',
+  'rupees',
+  'rupee',
+  'rs',
+  'rs.',
+  'inr',
+  '₹',
+  'cash',
+  'nagad',
+  'rokda',
+  'online',
+  'upi',
+  'gpay',
+  'phonepe',
+  'paytm',
+  'bhav',
+  'rate',
+  'hisab',
+  'likho',
+  'likh',
+  'add',
+  'karo',
+  'से',
+  'में',
+  'को',
+  'का',
+  'की',
+  'के',
+  'लिए',
+  'ने',
+  'पर',
+  'और',
+  'लाए',
+  'लाया',
+  'खरीदा',
+  'लिया',
+  'लिए',
+  'दिया',
+  'दिए',
+  'रुपये',
+  'रुपए',
+  'रु',
+  'नकद',
+  'कैश',
+  'ऑनलाइन',
+  'भाव',
+  'रेट',
+  'हिसाब',
+  'लिखो',
+]);
+
+const PAYMENT_WORDS = new Set([
+  'cash',
+  'nagad',
+  'rokda',
+  'upi',
+  'gpay',
+  'phonepe',
+  'paytm',
+  'online',
+  'sbi',
+  'hdfc',
+  'icici',
+  'bank',
+  'card',
+  'नकद',
+  'कैश',
+  'रोकड़ा',
+  'ऑनलाइन',
+  'यूपीआई',
+  'जीपे',
+  'फोनपे',
+  'पेटीएम',
+]);
+
+/**
+ * Parses a natural Hindi, Hinglish, or English voice/text phrase into structured
+ * Item Name, Quantity, Unit, Rate, Total Amount, Shop Name, Payment Mode, and Transaction Type.
+ *
+ * Example:
+ * - "Sharma dukan se 20 kilo shakkar 880 rupaye me cash laye"
+ *   -> shopName: "Sharma dukan", itemName: "shakkar", quantity: 20, unit: "kg", rate: 44, amount: 880, paymentMode: "CASH"
+ * - "शर्मा दुकान से 20 किलो शक्कर 880 में"
+ *   -> shopName: "शर्मा दुकान", itemName: "शक्कर", quantity: 20, unit: "kg", rate: 44, amount: 880
+ */
+export function parseLocalHisabText(input: string): ParsedHinglishResult {
+  const normalized = normalizeDevanagariDigits(input.trim());
+  const lower = normalized.toLowerCase();
+
+  let type: TransactionType = 'EXPENSE';
+  let payerName: string | null = null;
+  let beneficiaryName: string | null = null;
+  let vendor: string | null = null;
+  let shopName: string | null = null;
+  let itemName: string | null = null;
+  let quantity: number | null = null;
+  let unit: ItemUnit | null = null;
+  let rate: number | null = null;
+  let amount: number | null = null;
+  let categorySuggestion: string | null = null;
+  let walletSuggestion: string | null = null;
+  let paymentMode: 'CASH' | 'UPI' = 'CASH';
+  let confidence = 0.55;
+
+  // 1. Detect Transaction Type
+  if (/\b(wapas|return|lautaya|chuka|chukta|settle|repaid|वापस|लौटाया|चुकता)\b/i.test(lower)) {
+    type = 'INCOME';
+  } else if (/\b(udhaar|udhar|karz|borrow|lent|lend|उधार|कर्ज)\b/i.test(lower)) {
+    if (/\b(diye|diya|dia|lent|gave|दिए|दिया)\b/i.test(lower)) {
+      type = 'UDHAAR_GIVEN';
+    } else if (/\b(liye|liya|lia|borrowed|got|received|लिए|लिया)\b/i.test(lower)) {
+      type = 'UDHAAR_TAKEN';
+    } else {
+      type = 'UDHAAR_GIVEN';
+    }
+  } else if (
+    /\b(transfer|bheje|bheja|sent|shift|ट्रांसफर|भेजे)\b/i.test(lower) &&
+    (/\b(to|ko|me|mein|में|को)\b/i.test(lower) || /\b(from|se|से)\b/i.test(lower))
+  ) {
+    type = 'TRANSFER';
+  } else if (
+    /\b(aaye|aayi|aaya|received|credited|jama|salary|tankhwah|income|mile|mila|kamaye|आए|आया|आयी|सैलरी|तनख्वाह|मिले|मिला)\b/i.test(
+      lower
+    )
+  ) {
+    type = 'INCOME';
+  } else {
+    type = 'EXPENSE';
+  }
+
+  // 2. Detect Wallet & Payment Mode (Cash vs UPI)
+  if (type === 'TRANSFER') {
+    for (const [walletName, keywords] of Object.entries(WALLET_KEYWORDS)) {
+      for (const kw of keywords) {
+        if (new RegExp(`(?:^|\\s)${kw}\\s+(?:se|from|से)(?:\\s|$)`, 'i').test(lower)) {
+          walletSuggestion = walletName;
+          break;
+        }
+      }
+      if (walletSuggestion) break;
+    }
+  }
+
+  if (!walletSuggestion) {
+    for (const [walletName, keywords] of Object.entries(WALLET_KEYWORDS)) {
+      for (const kw of keywords) {
+        const regex = new RegExp(`(?:^|\\s|[.,])${kw}(?:\\s|[.,]|$)`, 'i');
+        if (regex.test(lower)) {
+          walletSuggestion = walletName;
+          confidence += 0.12;
+          break;
+        }
+      }
+      if (walletSuggestion) break;
+    }
+  }
+
+  if (walletSuggestion && walletSuggestion !== 'Cash') {
+    paymentMode = 'UPI';
+  } else {
+    paymentMode = 'CASH';
+  }
+
+  // 3. Extract Shop Name / Source before "se" or "से"
+  // e.g., "Sharma dukan se 20 kilo shakkar..." or "शर्मा दुकान से 20 किलो शक्कर..."
+  const seMatch = normalized.match(/^(.+?)\s+(?:se|से)\s+(.+)$/i);
+  let remainderAfterShop = normalized;
+
+  if (seMatch && seMatch[1] && seMatch[2]) {
+    const candidateShop = seMatch[1].trim();
+    const candidateLower = candidateShop.toLowerCase();
+    // Ensure the phrase before "se" is not purely a payment method ("GPay se", "Cash se") or member ("Papa se")
+    const isPaymentPrefix =
+      PAYMENT_WORDS.has(candidateLower) ||
+      Object.values(WALLET_KEYWORDS).some((kws) =>
+        kws.some((k) => k.toLowerCase() === candidateLower)
+      );
+    const isMemberPrefix = Object.values(MEMBER_KEYWORDS).some((kws) =>
+      kws.some((k) => k.toLowerCase() === candidateLower)
+    );
+
+    if (!isPaymentPrefix && !isMemberPrefix && candidateShop.length <= 36) {
+      shopName = candidateShop;
+      vendor = candidateShop;
+      remainderAfterShop = seMatch[2].trim();
+      confidence += 0.15;
+    } else if (isPaymentPrefix) {
+      remainderAfterShop = seMatch[2].trim();
+    }
+  }
+
+  // Also check if shop is mentioned via "at <Shop>" or "<Shop> dukan/store/mart/mandi se" anywhere
+  if (!shopName) {
+    const shopPattern = normalized.match(
+      /([A-Za-z\u0900-\u097F0-9\s]{2,25}?(?:dukan|dookan|store|mart|mandi|dairy|bakery|medical|kirana|दुकान|स्टोर|मंडी|डेयरी|किराना))\s*(?:se|par|pe|में|से|पर)?/i
+    );
+    if (shopPattern && shopPattern[1]) {
+      shopName = shopPattern[1].trim();
+      vendor = shopName;
+    }
+  }
+
+  // 4. Extract Quantity + Unit + Item Name
+  // Match patterns like "20 kilo shakkar", "20 किलो शक्कर", "2.5 kg aata", "5 packet doodh"
+  const unitRegexStr =
+    '(?:kilo|kilogram|kg|kgs|gram|grams|gm|gms|liter|litre|liters|litres|ltr|ltrs|packet|packets|pkt|pkts|nag|piece|pieces|pcs|pc|pouch|bottle|box|bori|katta|bag|bags|dozen|darjan|peti|किलो|किग्रा|केजी|कीलो|ग्राम|पाव|लीटर|लिटर|नग|पैकेट|पीस|बोतल|डिब्बा|पाउच|बोरी|कट्टा|दर्जन|पेटी)';
+
+  const qtyUnitRegex = new RegExp(
+    `(\\d+(?:\\.\\d+)?)\\s*(${unitRegexStr})(?:\\s+([A-Za-z\\u0900-\\u097F]+(?:\\s+[A-Za-z\\u0900-\\u097F]+)?))?`,
+    'i'
+  );
+
+  const qtyMatch = remainderAfterShop.match(qtyUnitRegex);
+  if (qtyMatch) {
+    const parsedQty = parseFloat(qtyMatch[1]);
+    const matchedUnit = matchUnitToken(qtyMatch[2]);
+    if (!isNaN(parsedQty) && parsedQty > 0 && matchedUnit) {
+      quantity = parsedQty;
+      unit = matchedUnit;
+      confidence += 0.15;
+
+      if (qtyMatch[3]) {
+        // Clean candidate item words (stop before numbers, "rupaye", "me", "cash", "ke bhav", etc.)
+        const words = qtyMatch[3]
+          .split(/\s+/)
+          .filter((w) => !STOP_WORDS.has(w.toLowerCase()) && !/^\d+$/.test(w));
+        if (words.length > 0) {
+          itemName = words.join(' ').trim();
+        }
+      }
+    }
+  }
+
+  // What if Item Name came BEFORE Quantity + Unit? e.g. "shakkar 20 kilo 880 me" or "शक्कर 20 किलो 880"
+  if (quantity && unit && !itemName) {
+    const beforeQtyRegex = new RegExp(
+      `([A-Za-z\\u0900-\\u097F]+)\\s+${quantity}\\s*${unitRegexStr}`,
+      'i'
+    );
+    const beforeMatch = remainderAfterShop.match(beforeQtyRegex);
+    if (beforeMatch && beforeMatch[1] && !STOP_WORDS.has(beforeMatch[1].toLowerCase())) {
+      itemName = beforeMatch[1].trim();
+    }
+  }
+
+  // 5. Extract Rate vs Total Amount
+  // Check for explicit rate pattern: e.g. "44 ke bhav se", "44 rupaye kilo", "@ 44", "44 के भाव से"
+  const rateMatch = remainderAfterShop.match(
+    /(?:@\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs\.?|rupaye|₹|रुपये|रु)?\s*(?:ke\s+bhav|bhav|rate|per\s+\w+|के\s+भाव|भाव|प्रति))/i
+  );
+  if (rateMatch) {
+    const rVal = parseFloat(rateMatch[1] || rateMatch[2]);
+    if (!isNaN(rVal) && rVal > 0) {
+      rate = rVal;
+    }
+  }
+
+  // Find all numbers in the text to determine Total Amount
+  // First remove the matched quantity number from consideration so "20 kilo ... 880" picks 880 as amount
+  const textWithoutQty =
+    quantity !== null
+      ? remainderAfterShop.replace(
+          new RegExp(`\\b${String(quantity).replace('.', '\\.')}\\s*${unitRegexStr}`, 'i'),
+          ' '
+        )
+      : remainderAfterShop;
+
+  const explicitCurrencyMatch = textWithoutQty.match(
+    /(?:(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|रुपये|रुपए|रु)\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)|(\d+(?:,\d+)*(?:\.\d{1,2})?)\s*(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|\/-|रुपये|रुपए|रु|में|me|mein|का|के))/i
+  );
+
+  if (explicitCurrencyMatch) {
+    const numStr = (explicitCurrencyMatch[1] || explicitCurrencyMatch[2]).replace(/,/g, '');
+    const parsedAmt = parseFloat(numStr);
+    if (!isNaN(parsedAmt) && parsedAmt > 0) {
+      // If this number was actually the rate (e.g. "44 rupaye ke bhav se") and there's no other total, calculate qty * rate
+      if (rate !== null && parsedAmt === rate && quantity !== null) {
+        amount = Number((quantity * rate).toFixed(2));
+      } else {
+        amount = parsedAmt;
+      }
+      confidence += 0.15;
+    }
+  }
+
+  if (amount === null) {
+    // Look for remaining standalone numbers in textWithoutQty
+    const allNums = Array.from(textWithoutQty.matchAll(/(\d+(?:,\d+)*(?:\.\d{1,2})?)/g))
+      .map((m) => parseFloat(m[1].replace(/,/g, '')))
+      .filter((n) => !isNaN(n) && n > 0 && n !== 2026 && n !== 2025);
+
+    if (allNums.length > 0) {
+      const candidate = allNums[allNums.length - 1];
+      if (rate !== null && candidate === rate && quantity !== null) {
+        amount = Number((quantity * rate).toFixed(2));
+      } else {
+        amount = candidate;
+      }
+      confidence += 0.1;
+    } else if (rate !== null && quantity !== null) {
+      amount = Number((quantity * rate).toFixed(2));
+    }
+  }
+
+  // Compute Rate if we have Quantity and Total Amount
+  if (quantity && quantity > 0 && amount && amount > 0 && !rate) {
+    rate = Number((amount / quantity).toFixed(2));
+  } else if (quantity && quantity > 0 && rate && rate > 0 && !amount) {
+    amount = Number((quantity * rate).toFixed(2));
+  }
+
+  // 6. Extract Family Member / Payer / Beneficiary
+  for (const [memberName, keywords] of Object.entries(MEMBER_KEYWORDS)) {
+    for (const kw of keywords) {
+      const payerRegex = new RegExp(`(?:^|\\s)${kw}\\s*(?:ne|se|dwara|paid|gave|ने|से)?(?:\\s|$)`, 'i');
+      if (payerRegex.test(lower)) {
+        if (
+          lower.includes(`${kw} ko`) ||
+          lower.includes(`for ${kw}`) ||
+          lower.includes(`${kw} ke liye`) ||
+          lower.includes(`${kw} को`) ||
+          lower.includes(`${kw} के लिए`)
+        ) {
+          beneficiaryName = memberName;
+        } else {
+          payerName = memberName;
+        }
+        break;
+      }
+    }
+  }
+
+  // 7. Extract Category
+  for (const [catName, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
+    for (const kw of keywords) {
+      const catRegex = new RegExp(`(?:^|\\s|[.,])${kw}(?:\\s|[.,]|$)`, 'i');
+      if (catRegex.test(lower)) {
+        categorySuggestion = catName;
+        if (!itemName && type === 'EXPENSE') {
+          itemName = kw;
+        }
+        confidence += 0.1;
+        break;
+      }
+    }
+    if (categorySuggestion) break;
+  }
+
+  // 8. Fallback Item Name or Vendor extraction when no unit was given
+  if (!vendor && (type === 'UDHAAR_GIVEN' || type === 'UDHAAR_TAKEN')) {
+    const udhaarPersonMatch = normalized.match(
+      /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F0-9\s.&]{1,24}?)\s+(?:ko|ne|se|को|ने|से)\s+/i
+    );
+    if (udhaarPersonMatch && udhaarPersonMatch[1]) {
+      vendor = udhaarPersonMatch[1].trim();
+    }
+  }
+
+  if (!itemName && type === 'EXPENSE') {
+    // Extract meaningful noun tokens from remainderAfterShop
+    const cleanedTokens = remainderAfterShop
+      .replace(/(\d+(?:,\d+)*(?:\.\d+)?)/g, ' ')
+      .split(/\s+/)
+      .map((t) => t.replace(/[.,;:!?'"()]/g, '').trim())
+      .filter(
+        (t) =>
+          t.length >= 2 &&
+          !STOP_WORDS.has(t.toLowerCase()) &&
+          !PAYMENT_WORDS.has(t.toLowerCase()) &&
+          !matchUnitToken(t)
+      );
+    if (cleanedTokens.length > 0) {
+      itemName = cleanedTokens.slice(0, 3).join(' ');
+    }
+  }
+
+  if (!vendor) {
+    if (shopName && itemName) {
+      vendor = `${itemName} (${shopName})`;
+    } else if (itemName) {
+      vendor = itemName;
+    } else if (shopName) {
+      vendor = shopName;
+    }
+  } else if (shopName && itemName && vendor === shopName) {
+    vendor = itemName;
+  }
+
+  const items: ItemizedLineItem[] = [];
+  if (itemName && amount && amount > 0) {
+    const finalQty = quantity && quantity > 0 ? quantity : 1;
+    const finalUnit: ItemUnit = unit || 'pcs';
+    const finalRate = rate && rate > 0 ? rate : Number((amount / finalQty).toFixed(2));
+    items.push({
+      id: `item-nlp-1`,
+      itemName,
+      quantity: finalQty,
+      unit: finalUnit,
+      rate: finalRate,
+      amount,
+    });
+  }
+
+  confidence = Math.min(Math.max(confidence, 0.25), 0.99);
+
+  return {
+    rawText: normalized,
+    amount,
+    type,
+    payerName,
+    beneficiaryName,
+    vendor,
+    shopName,
+    itemName,
+    quantity: quantity ?? (itemName && amount ? 1 : null),
+    unit: unit ?? (itemName && amount ? 'pcs' : null),
+    rate: rate ?? (itemName && amount ? amount : null),
+    items: items.length > 0 ? items : undefined,
+    paymentMode,
+    categorySuggestion,
+    walletSuggestion: walletSuggestion || (paymentMode === 'UPI' ? 'UPI / GPay' : 'Cash'),
+    confidence,
+  };
+}
+
+export interface ScannedReceiptReviewData {
+  shopName: string;
+  dateStr: string;
+  paymentMode: 'CASH' | 'UPI';
+  categoryName: string;
+  items: ItemizedLineItem[];
+  totalAmount: number;
+}
+
+/**
+ * Parses raw multilingual receipt lines (Hindi Devanagari, Hinglish, or English)
+ * into structured Shop Name, Date, and editable ItemizedLineItem rows.
+ */
+export function parseMultilingualReceiptText(rawReceiptText: string): ScannedReceiptReviewData {
+  const normalized = normalizeDevanagariDigits(rawReceiptText.trim());
+  const lines = normalized
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let shopName = 'शर्मा किराना स्टोर';
+  let dateStr = new Date().toISOString().split('T')[0];
+  let paymentMode: 'CASH' | 'UPI' = 'CASH';
+  let categoryName = 'Groceries & Vegetables';
+  const items: ItemizedLineItem[] = [];
+
+  if (/\b(upi|gpay|phonepe|paytm|online|यूपीआई|ऑनलाइन)\b/i.test(normalized)) {
+    paymentMode = 'UPI';
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Check first 2 lines for shop header if no price digits at end
+    if (i === 0 && !/\d+\s*(?:\/-|₹|rs)?$/i.test(line)) {
+      shopName = line.replace(/^(?:bill|receipt|store|दुकान|बिल)\s*[:\-]?\s*/i, '').trim() || shopName;
+      continue;
+    }
+
+    // Check date line
+    const dateMatch = line.match(/(\d{4}-\d{2}-\d{2})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/);
+    if (dateMatch && /date|तारीख|दिनांक/i.test(line)) {
+      if (dateMatch[1]) {
+        dateStr = dateMatch[1];
+      }
+      continue;
+    }
+
+    // Skip total/footer summary lines
+    if (/^(?:total|grand total|sub\s*total|कुल|योग|टोटल)\b/i.test(line)) {
+      continue;
+    }
+
+    // Match item lines like:
+    // "शक्कर 20 किलो 880" or "Shakkar - 20 kg x 44 = ₹880" or "Atta 5kg - ₹240"
+    const itemLineMatch = line.match(
+      /^(.+?)\s*[:\-–]?\s*(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|ltr|litre|liter|pcs|pkt|packet|nag|bag|bori|dozen|किलो|ग्राम|लीटर|नग|पैकेट|बोरी|दर्जन)?(?:\s*[@x×]\s*₹?\s*(\d+(?:\.\d+)?))?\s*(?:=|-|–|\s)\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)/i
+    );
+
+    if (itemLineMatch) {
+      const rawName = itemLineMatch[1].replace(/[-–:]+$/, '').trim();
+      const qty = parseFloat(itemLineMatch[2]) || 1;
+      const unitToken = itemLineMatch[3] ? matchUnitToken(itemLineMatch[3]) || 'pcs' : 'pcs';
+      const amt = parseFloat(itemLineMatch[5].replace(/,/g, '')) || 0;
+      const explicitRate = itemLineMatch[4] ? parseFloat(itemLineMatch[4]) : null;
+      const computedRate =
+        explicitRate && explicitRate > 0
+          ? explicitRate
+          : qty > 0
+          ? Number((amt / qty).toFixed(2))
+          : amt;
+
+      if (rawName && amt > 0) {
+        items.push({
+          id: `ocr-item-${items.length + 1}-${Date.now()}`,
+          itemName: rawName,
+          quantity: qty,
+          unit: unitToken,
+          rate: computedRate,
+          amount: amt,
+        });
+        continue;
+      }
+    }
+
+    // Simpler line: "Amul Butter - ₹58" or "चाय पत्ती 120"
+    const simpleMatch = line.match(
+      /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F0-9\s()\/.\-]{1,35}?)\s*[-–:]?\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:\/-)?$/i
+    );
+    if (simpleMatch) {
+      const namePart = simpleMatch[1].trim();
+      const amt = parseFloat(simpleMatch[2].replace(/,/g, '')) || 0;
+      if (amt > 0 && !/^(?:total|कुल|योग|gst|tax|discount|छूट)$/i.test(namePart)) {
+        // Check if namePart contains embedded quantity like "Atta 5kg" or "दूध 2 लीटर"
+        const embeddedQty = namePart.match(
+          /^(.+?)\s+(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|ltr|litre|pcs|pkt|packet|nag|bag|bori|किलो|ग्राम|लीटर|नग|पैकेट|बोरी)$/i
+        );
+        if (embeddedQty) {
+          const cleanItem = embeddedQty[1].trim();
+          const q = parseFloat(embeddedQty[2]) || 1;
+          const u = matchUnitToken(embeddedQty[3]) || 'pcs';
+          items.push({
+            id: `ocr-item-${items.length + 1}-${Date.now()}`,
+            itemName: cleanItem,
+            quantity: q,
+            unit: u,
+            rate: Number((amt / q).toFixed(2)),
+            amount: amt,
+          });
+        } else {
+          items.push({
+            id: `ocr-item-${items.length + 1}-${Date.now()}`,
+            itemName: namePart,
+            quantity: 1,
+            unit: 'pcs',
+            rate: amt,
+            amount: amt,
+          });
+        }
+      }
+    }
+  }
+
+  const totalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+
+  if (/med|pharma|apollo|chemist|दवाई|मेडिकल/i.test(shopName)) {
+    categoryName = 'Medical & Healthcare';
+  } else if (/petrol|fuel|hpcl|indian oil|पेट्रोल/i.test(shopName)) {
+    categoryName = 'Fuel & Transport';
+  }
+
+  return {
+    shopName,
+    dateStr,
+    paymentMode,
+    categoryName,
+    items,
+    totalAmount,
+  };
+}
+
+/**
+ * Extracts unique Item Names and Shop Names from transaction history + common defaults
+ * for instant auto-complete pills and datalist suggestions.
+ */
+export function getItemAndShopSuggestions(
+  transactions: Transaction[],
+  lang: Language
+): {
+  itemSuggestions: string[];
+  shopSuggestions: string[];
+} {
+  const defaultItemsHi = [
+    'शक्कर',
+    'दूध',
+    'आटा',
+    'चावल',
+    'चाय पत्ती',
+    'तेल',
+    'सब्जी',
+    'दाल',
+    'दवाई',
+    'पेट्रोल',
+  ];
+  const defaultItemsEn = [
+    'Shakkar (Sugar)',
+    'Milk',
+    'Atta (Wheat Flour)',
+    'Basmati Rice',
+    'Tea Leaves',
+    'Cooking Oil',
+    'Vegetables',
+    'Toor Dal',
+    'Medicine',
+    'Petrol',
+  ];
+
+  const defaultShopsHi = [
+    'शर्मा किराना स्टोर',
+    'अमूल डेयरी',
+    'सब्जी मंडी',
+    'गुप्ता जनरल स्टोर',
+    'मेडिकल स्टोर',
+  ];
+  const defaultShopsEn = [
+    'Sharma Kirana Store',
+    'Amul Dairy Booth',
+    'Subzi Mandi',
+    'Reliance Smart',
+    'Apollo Pharmacy',
+  ];
+
+  const itemSet = new Set<string>();
+  const shopSet = new Set<string>();
+
+  for (const tx of transactions) {
+    if (tx.itemName && tx.itemName.trim()) {
+      itemSet.add(tx.itemName.trim());
+    }
+    if (tx.items && Array.isArray(tx.items)) {
+      tx.items.forEach((it) => {
+        if (it.itemName && it.itemName.trim()) {
+          itemSet.add(it.itemName.trim());
+        }
+      });
+    }
+    if (tx.shopName && tx.shopName.trim()) {
+      shopSet.add(tx.shopName.trim());
+    } else if (tx.vendor && tx.vendor.trim() && tx.type === 'EXPENSE') {
+      shopSet.add(tx.vendor.trim());
+    }
+  }
+
+  const defaultsItems = lang === 'hi' ? defaultItemsHi : defaultItemsEn;
+  const defaultsShops = lang === 'hi' ? defaultShopsHi : defaultShopsEn;
+
+  defaultsItems.forEach((i) => itemSet.add(i));
+  defaultsShops.forEach((s) => shopSet.add(s));
+
+  return {
+    itemSuggestions: Array.from(itemSet).slice(0, 12),
+    shopSuggestions: Array.from(shopSet).slice(0, 10),
+  };
+}

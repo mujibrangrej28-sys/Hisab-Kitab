@@ -105,5 +105,10 @@ test('LocalStorageDB persists Simple Mode vs Professional Mode and includes Gene
 
   const cats = LocalStorageDB.getCategories('ws-personal');
   assert.ok(cats.some((c) => c.name === 'General / Others'));
+
+  LocalStorageDB.setLanguage('hi');
+  assert.equal(LocalStorageDB.getLanguage(), 'hi');
+  LocalStorageDB.setLanguage('en');
+  assert.equal(LocalStorageDB.getLanguage(), 'en');
 });
 

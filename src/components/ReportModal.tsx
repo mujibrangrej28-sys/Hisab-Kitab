@@ -195,24 +195,35 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           {/* Recent Major Transactions */}
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-              Transaction Ledger Entries ({transactions.length} Total)
+              Itemized Transaction Ledger ({transactions.length} Total)
             </h4>
             <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
               <thead className="bg-slate-100 text-slate-700 font-semibold">
                 <tr>
                   <th className="p-2.5">Date</th>
-                  <th className="p-2.5">Category / Description</th>
+                  <th className="p-2.5">Item / Shop / Details</th>
                   <th className="p-2.5">Paid By</th>
                   <th className="p-2.5 text-right">Amount (₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {transactions.slice(0, 8).map((tx) => (
+                {transactions.slice(0, 12).map((tx) => (
                   <tr key={tx.id}>
                     <td className="p-2.5 text-slate-500">{formatDate(tx.timestamp, 'short')}</td>
                     <td className="p-2.5">
-                      <span className="font-semibold">{tx.vendor || 'Expense'}</span>
-                      {tx.note && <span className="text-slate-400 block text-[11px]">{tx.note}</span>}
+                      <span className="font-semibold">
+                        {tx.vendor || tx.itemName || 'Expense'}
+                        {tx.shopName ? ` (${tx.shopName})` : ''}
+                      </span>
+                      {tx.items && tx.items.length > 0 ? (
+                        <span className="text-emerald-700 font-mono block text-[11px]">
+                          {tx.items
+                            .map((i) => `${i.itemName}: ${i.quantity} ${i.unit} × ₹${i.rate} = ₹${i.amount}`)
+                            .join(', ')}
+                        </span>
+                      ) : (
+                        tx.note && <span className="text-slate-400 block text-[11px]">{tx.note}</span>
+                      )}
                     </td>
                     <td className="p-2.5 text-slate-600">
                       {memberMap.get(tx.paidByMemberId || '')?.name || 'Household'}
@@ -238,26 +249,55 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         </div>
 
         {/* Action Controls - Hidden in print */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3 print:hidden">
+        <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5 print:hidden">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800"
+            className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-800"
           >
             Close
           </button>
+          <a
+            href={`https://wa.me/?text=${encodeURIComponent(
+              `📒 *Hisab Kitab (${workspace.name})*\n• Total Income: ${formatIndianCurrency(
+                totalIncome
+              )}\n• Total Expense: ${formatIndianCurrency(
+                totalExpense
+              )}\n• Net Balance: ${formatIndianCurrency(
+                totalIncome - totalExpense
+              )}\n• Pending Udhaar: ${formatIndianCurrency(pendingUdhaarGiven)}${
+                transactions.length > 0
+                  ? '\n\n*Recent Entries:*\n' +
+                    transactions
+                      .slice(0, 5)
+                      .map(
+                        (t) =>
+                          `- ${t.vendor || t.itemName || 'Entry'}${
+                            t.shopName ? ` (${t.shopName})` : ''
+                          }: ${formatIndianCurrency(t.amount)}`
+                      )
+                      .join('\n')
+                  : ''
+              }`
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1.5 shadow-2xs"
+          >
+            <span>📤 WhatsApp Share</span>
+          </a>
           <button
             onClick={handleExportCsv}
-            className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 shadow-2xs"
+            className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 shadow-2xs cursor-pointer"
           >
             <Download className="w-4 h-4 text-slate-600" />
-            <span>Download CSV / Excel</span>
+            <span>Download CSV</span>
           </button>
           <button
             onClick={handlePrint}
-            className="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-xs"
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-xs cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            <span>Print / Save as PDF</span>
+            <span>Print / PDF</span>
           </button>
         </div>
       </div>

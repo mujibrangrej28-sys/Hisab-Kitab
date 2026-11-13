@@ -20,6 +20,7 @@ import { Transaction, Category, Wallet, Member, ReceiptFileRecord, Language } fr
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
 import { ImageCompressor } from '../utils/imageCompressor';
 import { getTranslation } from '../utils/i18n';
+import { formatUnitShort } from '../utils/localHisabAI';
 
 interface TransactionListViewProps {
   transactions: Transaction[];
@@ -108,8 +109,20 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
       const q = searchQuery.toLowerCase();
       const cat = categoryMap.get(tx.categoryId)?.name.toLowerCase() || '';
       const vendor = tx.vendor?.toLowerCase() || '';
+      const shop = tx.shopName?.toLowerCase() || '';
+      const item = tx.itemName?.toLowerCase() || '';
+      const itemsMatch = (tx.items || []).some((it) =>
+        it.itemName.toLowerCase().includes(q)
+      );
       const note = tx.note?.toLowerCase() || '';
-      if (!cat.includes(q) && !vendor.includes(q) && !note.includes(q)) {
+      if (
+        !cat.includes(q) &&
+        !vendor.includes(q) &&
+        !shop.includes(q) &&
+        !item.includes(q) &&
+        !itemsMatch &&
+        !note.includes(q)
+      ) {
         return false;
       }
     }
@@ -375,6 +388,11 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                         <span className="text-xs font-bold text-slate-900 truncate">
                           {tx.vendor || cat?.name || (isTransfer ? 'Wallet Transfer' : 'Expense')}
                         </span>
+                        {tx.shopName && (
+                          <span className="text-[10px] text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md font-semibold">
+                            🏪 {tx.shopName}
+                          </span>
+                        )}
                         {tx.isVoiceLogged && (
                           <span className="text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.2 rounded-md font-medium">
                             Voice AI
@@ -413,6 +431,20 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {tx.items && tx.items.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {tx.items.map((it) => (
+                            <span
+                              key={it.id}
+                              className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200"
+                            >
+                              {it.itemName}: {it.quantity} {formatUnitShort(it.unit, lang)} × ₹
+                              {it.rate} = ₹{it.amount}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 truncate">
                         <span>{formatDate(tx.timestamp, 'short')}</span>
