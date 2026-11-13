@@ -41,25 +41,16 @@ export function formatIndianCurrency(
     }
   }
 
-  const parts = absAmount.toFixed(showDecimals ? 2 : 0).split('.');
-  let integerPart = parts[0];
-  const decimalPart = parts[1];
+  const roundedAbs = showDecimals
+    ? Number(absAmount.toFixed(2))
+    : Math.round(absAmount);
 
-  // Indian format: last 3 digits, then groups of 2 digits
-  let lastThree = integerPart.substring(integerPart.length - 3);
-  const otherNumbers = integerPart.substring(0, integerPart.length - 3);
-  if (otherNumbers !== '') {
-    lastThree = ',' + lastThree;
-  }
-  const formattedInteger =
-    otherNumbers.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + lastThree;
+  const formattedNumber = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: showDecimals ? 2 : 0,
+    maximumFractionDigits: showDecimals ? 2 : 0,
+  }).format(roundedAbs);
 
-  const finalNumber =
-    showDecimals && decimalPart
-      ? `${formattedInteger}.${decimalPart}`
-      : formattedInteger;
-
-  return `${isNegative ? '-' : ''}${showSymbol ? currencySymbol + ' ' : ''}${finalNumber}`;
+  return `${isNegative ? '-' : ''}${showSymbol ? currencySymbol + ' ' : ''}${formattedNumber}`;
 }
 
 export function formatDate(timestamp: number, format: 'short' | 'medium' | 'long' | 'time' = 'medium'): string {

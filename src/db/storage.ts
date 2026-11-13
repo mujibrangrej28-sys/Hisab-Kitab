@@ -8,17 +8,41 @@ import {
   SyncStatus,
 } from '../types';
 
+const CURRENT_SCHEMA_VERSION = '3';
+
 const STORAGE_KEYS = {
-  WORKSPACES: 'hisab_kitab_workspaces_v1',
-  WALLETS: 'hisab_kitab_wallets_v1',
-  MEMBERS: 'hisab_kitab_members_v1',
-  CATEGORIES: 'hisab_kitab_categories_v1',
-  TRANSACTIONS: 'hisab_kitab_transactions_v1',
-  SUBSCRIPTIONS: 'hisab_kitab_subscriptions_v1',
-  ACTIVE_WORKSPACE_ID: 'hisab_kitab_active_workspace_v1',
-  SYNC_STATUS: 'hisab_kitab_sync_status_v1',
-  SETTINGS: 'hisab_kitab_settings_v1',
+  SCHEMA_VERSION: 'hisab_kitab_schema_version',
+  WORKSPACES: 'hisab_kitab_workspaces_v3',
+  WALLETS: 'hisab_kitab_wallets_v3',
+  MEMBERS: 'hisab_kitab_members_v3',
+  CATEGORIES: 'hisab_kitab_categories_v3',
+  TRANSACTIONS: 'hisab_kitab_transactions_v3',
+  SUBSCRIPTIONS: 'hisab_kitab_subscriptions_v3',
+  ACTIVE_WORKSPACE_ID: 'hisab_kitab_active_workspace_v3',
+  SYNC_STATUS: 'hisab_kitab_sync_status_v3',
+  SETTINGS: 'hisab_kitab_settings_v3',
+  APP_PIN: 'hisab_kitab_app_pin_v3',
+  APP_LOCK_ENABLED: 'hisab_kitab_app_lock_enabled_v3',
 };
+
+const LEGACY_KEYS = [
+  'hisab_kitab_workspaces_v1',
+  'hisab_kitab_wallets_v1',
+  'hisab_kitab_members_v1',
+  'hisab_kitab_categories_v1',
+  'hisab_kitab_transactions_v1',
+  'hisab_kitab_subscriptions_v1',
+  'hisab_kitab_active_workspace_v1',
+  'hisab_kitab_sync_status_v1',
+  'hisab_kitab_settings_v1',
+  'hisab_kitab_workspaces_v2',
+  'hisab_kitab_wallets_v2',
+  'hisab_kitab_members_v2',
+  'hisab_kitab_categories_v2',
+  'hisab_kitab_transactions_v2',
+  'hisab_kitab_subscriptions_v2',
+  'hisab_kitab_active_workspace_v2',
+];
 
 // Memory fallback for Node environments / testing
 const memoryStore = new Map<string, string>();
@@ -57,471 +81,302 @@ const safeStorage = {
   },
 };
 
+export function createDefaultWalletsForWorkspace(workspaceId: string, prefix: string): Wallet[] {
+  const now = Date.now();
+  return [
+    {
+      id: `${prefix}cash`,
+      workspaceId,
+      name: 'Cash / Rokda',
+      type: 'CASH',
+      initialBalance: 0,
+      colorHex: '#10B981',
+      iconName: 'Banknote',
+      isExcludedFromTotal: false,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `${prefix}bank`,
+      workspaceId,
+      name: 'Bank Account',
+      type: 'BANK_ACCOUNT',
+      accountNumberLast4: '4821',
+      initialBalance: 0,
+      colorHex: '#2563EB',
+      iconName: 'Landmark',
+      isExcludedFromTotal: false,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `${prefix}upi`,
+      workspaceId,
+      name: 'UPI / GPay',
+      type: 'UPI',
+      initialBalance: 0,
+      colorHex: '#8B5CF6',
+      iconName: 'Smartphone',
+      isExcludedFromTotal: false,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
 
-// Default seed data
+export function createDefaultMembersForWorkspace(workspaceId: string, prefix: string): Member[] {
+  const now = Date.now();
+  return [
+    {
+      id: `${prefix}self`,
+      workspaceId,
+      name: 'Self (You)',
+      relationship: 'Self',
+      avatarColorHex: '#2563EB',
+      avatarInitials: 'ME',
+      phoneNumber: '',
+      isSelf: true,
+      createdAt: now,
+    },
+    {
+      id: `${prefix}dad`,
+      workspaceId,
+      name: 'Papa (Dad)',
+      relationship: 'Father',
+      avatarColorHex: '#059669',
+      avatarInitials: 'DA',
+      phoneNumber: '',
+      isSelf: false,
+      createdAt: now,
+    },
+    {
+      id: `${prefix}mom`,
+      workspaceId,
+      name: 'Mummy (Mom)',
+      relationship: 'Mother',
+      avatarColorHex: '#D97706',
+      avatarInitials: 'MO',
+      phoneNumber: '',
+      isSelf: false,
+      createdAt: now,
+    },
+    {
+      id: `${prefix}bhaiya`,
+      workspaceId,
+      name: 'Bhaiya (Brother)',
+      relationship: 'Brother',
+      avatarColorHex: '#7C3AED',
+      avatarInitials: 'BH',
+      phoneNumber: '',
+      isSelf: false,
+      createdAt: now,
+    },
+  ];
+}
+
+export function createDefaultCategoriesForWorkspace(workspaceId: string, prefix: string): Category[] {
+  return [
+    {
+      id: `${prefix}groceries`,
+      workspaceId,
+      name: 'Groceries & Vegetables',
+      hindiName: 'सब्जी व राशन',
+      type: 'EXPENSE',
+      iconName: 'ShoppingBag',
+      colorHex: '#10B981',
+      isSystemDefault: true,
+      sortOrder: 1,
+      monthlyBudgetLimit: 15000,
+    },
+    {
+      id: `${prefix}dairy`,
+      workspaceId,
+      name: 'Milk & Dairy',
+      hindiName: 'दूध व डेयरी',
+      type: 'EXPENSE',
+      iconName: 'Milk',
+      colorHex: '#06B6D4',
+      isSystemDefault: true,
+      sortOrder: 2,
+      monthlyBudgetLimit: 4000,
+    },
+    {
+      id: `${prefix}dining`,
+      workspaceId,
+      name: 'Dining & Chai',
+      hindiName: 'चाय व नाश्ता',
+      type: 'EXPENSE',
+      iconName: 'Coffee',
+      colorHex: '#F59E0B',
+      isSystemDefault: true,
+      sortOrder: 3,
+      monthlyBudgetLimit: 5000,
+    },
+    {
+      id: `${prefix}transport`,
+      workspaceId,
+      name: 'Fuel & Transport',
+      hindiName: 'पेट्रोल व वाहन',
+      type: 'EXPENSE',
+      iconName: 'Fuel',
+      colorHex: '#EF4444',
+      isSystemDefault: true,
+      sortOrder: 4,
+      monthlyBudgetLimit: 6000,
+    },
+    {
+      id: `${prefix}bills`,
+      workspaceId,
+      name: 'Utilities & Bills',
+      hindiName: 'बिजली व बिल',
+      type: 'EXPENSE',
+      iconName: 'Zap',
+      colorHex: '#6366F1',
+      isSystemDefault: true,
+      sortOrder: 5,
+      monthlyBudgetLimit: 8000,
+    },
+    {
+      id: `${prefix}medical`,
+      workspaceId,
+      name: 'Medical & Healthcare',
+      hindiName: 'दवाई व डॉक्टर',
+      type: 'EXPENSE',
+      iconName: 'HeartPulse',
+      colorHex: '#EC4899',
+      isSystemDefault: true,
+      sortOrder: 6,
+      monthlyBudgetLimit: 4000,
+    },
+    {
+      id: `${prefix}rent`,
+      workspaceId,
+      name: 'Housing & Rent',
+      hindiName: 'मकान किराया',
+      type: 'EXPENSE',
+      iconName: 'Home',
+      colorHex: '#8B5CF6',
+      isSystemDefault: true,
+      sortOrder: 7,
+      monthlyBudgetLimit: 25000,
+    },
+    {
+      id: `${prefix}salary`,
+      workspaceId,
+      name: 'Salary & Income',
+      hindiName: 'वेतन व आय',
+      type: 'INCOME',
+      iconName: 'TrendingUp',
+      colorHex: '#10B981',
+      isSystemDefault: true,
+      sortOrder: 8,
+    },
+    {
+      id: `${prefix}udhaar`,
+      workspaceId,
+      name: 'Udhaar / Lending',
+      hindiName: 'उधार खाता',
+      type: 'UDHAAR',
+      iconName: 'HandCoins',
+      colorHex: '#F97316',
+      isSystemDefault: true,
+      sortOrder: 9,
+    },
+  ];
+}
+
+// Default seed data: strictly a single "Personal" Space with ₹0 balances
 export const INITIAL_WORKSPACES: Workspace[] = [
   {
-    id: 'ws-family',
-    name: 'Family Home',
-    type: 'FAMILY',
-    currencyCode: 'INR',
-    currencySymbol: '₹',
-    isDefault: true,
-    createdAt: Date.now() - 30 * 86400000,
-    updatedAt: Date.now(),
-  },
-  {
-    id: 'ws-shop',
-    name: 'Sharma General Store',
-    type: 'BUSINESS',
-    currencyCode: 'INR',
-    currencySymbol: '₹',
-    isDefault: false,
-    createdAt: Date.now() - 20 * 86400000,
-    updatedAt: Date.now(),
-  },
-  {
     id: 'ws-personal',
-    name: 'Personal Wallet',
+    name: 'Personal',
     type: 'PERSONAL',
     currencyCode: 'INR',
     currencySymbol: '₹',
-    isDefault: false,
-    createdAt: Date.now() - 10 * 86400000,
+    isDefault: true,
+    createdAt: Date.now(),
     updatedAt: Date.now(),
   },
 ];
 
-export const INITIAL_WALLETS: Wallet[] = [
-  {
-    id: 'w-cash',
-    workspaceId: 'ws-family',
-    name: 'Cash / Rokda',
-    type: 'CASH',
-    initialBalance: 14200,
-    colorHex: '#10B981',
-    iconName: 'Banknote',
-    isExcludedFromTotal: false,
-    isArchived: false,
-    createdAt: Date.now() - 30 * 86400000,
-    updatedAt: Date.now(),
-  },
-  {
-    id: 'w-sbi',
-    workspaceId: 'ws-family',
-    name: 'SBI Savings A/C',
-    type: 'BANK_ACCOUNT',
-    accountNumberLast4: '4821',
-    initialBalance: 68450,
-    colorHex: '#2563EB',
-    iconName: 'Landmark',
-    isExcludedFromTotal: false,
-    isArchived: false,
-    createdAt: Date.now() - 30 * 86400000,
-    updatedAt: Date.now(),
-  },
-  {
-    id: 'w-hdfc',
-    workspaceId: 'ws-family',
-    name: 'HDFC Regalia Card',
-    type: 'CREDIT_CARD',
-    accountNumberLast4: '9012',
-    initialBalance: -12800,
-    colorHex: '#DC2626',
-    iconName: 'CreditCard',
-    isExcludedFromTotal: false,
-    isArchived: false,
-    createdAt: Date.now() - 30 * 86400000,
-    updatedAt: Date.now(),
-  },
-  {
-    id: 'w-gpay',
-    workspaceId: 'ws-family',
-    name: 'UPI / GPay & Paytm',
-    type: 'UPI',
-    initialBalance: 4200,
-    colorHex: '#8B5CF6',
-    iconName: 'Smartphone',
-    isExcludedFromTotal: false,
-    isArchived: false,
-    createdAt: Date.now() - 30 * 86400000,
-    updatedAt: Date.now(),
-  },
-];
+export const INITIAL_WALLETS: Wallet[] = createDefaultWalletsForWorkspace('ws-personal', 'w-');
+export const INITIAL_MEMBERS: Member[] = createDefaultMembersForWorkspace('ws-personal', 'm-');
+export const INITIAL_CATEGORIES: Category[] = createDefaultCategoriesForWorkspace('ws-personal', 'c-');
+export const INITIAL_TRANSACTIONS: Transaction[] = [];
+export const INITIAL_SUBSCRIPTIONS: Subscription[] = [];
 
-export const INITIAL_MEMBERS: Member[] = [
-  {
-    id: 'm-self',
-    workspaceId: 'ws-family',
-    name: 'Self (You)',
-    relationship: 'Self',
-    avatarColorHex: '#2563EB',
-    avatarInitials: 'ME',
-    phoneNumber: '+919876543210',
-    isSelf: true,
-    createdAt: Date.now() - 30 * 86400000,
-  },
-  {
-    id: 'm-dad',
-    workspaceId: 'ws-family',
-    name: 'Papa (Dad)',
-    relationship: 'Father',
-    avatarColorHex: '#059669',
-    avatarInitials: 'DA',
-    phoneNumber: '+919811122233',
-    isSelf: false,
-    createdAt: Date.now() - 30 * 86400000,
-  },
-  {
-    id: 'm-mom',
-    workspaceId: 'ws-family',
-    name: 'Mummy (Mom)',
-    relationship: 'Mother',
-    avatarColorHex: '#D97706',
-    avatarInitials: 'MO',
-    phoneNumber: '+919822233344',
-    isSelf: false,
-    createdAt: Date.now() - 30 * 86400000,
-  },
-  {
-    id: 'm-bhaiya',
-    workspaceId: 'ws-family',
-    name: 'Bhaiya (Brother)',
-    relationship: 'Brother',
-    avatarColorHex: '#7C3AED',
-    avatarInitials: 'BH',
-    phoneNumber: '+919833344455',
-    isSelf: false,
-    createdAt: Date.now() - 30 * 86400000,
-  },
-  {
-    id: 'm-didi',
-    workspaceId: 'ws-family',
-    name: 'Didi (Sister)',
-    relationship: 'Sister',
-    avatarColorHex: '#DB2777',
-    avatarInitials: 'DI',
-    phoneNumber: '+919844455566',
-    isSelf: false,
-    createdAt: Date.now() - 30 * 86400000,
-  },
-];
-
-export const INITIAL_CATEGORIES: Category[] = [
-  {
-    id: 'c-groceries',
-    workspaceId: 'ws-family',
-    name: 'Groceries & Vegetables',
-    hindiName: 'सब्जी व राशन',
-    type: 'EXPENSE',
-    iconName: 'ShoppingBag',
-    colorHex: '#10B981',
-    isSystemDefault: true,
-    sortOrder: 1,
-    monthlyBudgetLimit: 15000,
-  },
-  {
-    id: 'c-dairy',
-    workspaceId: 'ws-family',
-    name: 'Milk & Dairy',
-    hindiName: 'दूध व डेयरी',
-    type: 'EXPENSE',
-    iconName: 'Milk',
-    colorHex: '#06B6D4',
-    isSystemDefault: true,
-    sortOrder: 2,
-    monthlyBudgetLimit: 4000,
-  },
-  {
-    id: 'c-dining',
-    workspaceId: 'ws-family',
-    name: 'Dining & Chai',
-    hindiName: 'चाय व नाश्ता',
-    type: 'EXPENSE',
-    iconName: 'Coffee',
-    colorHex: '#F59E0B',
-    isSystemDefault: true,
-    sortOrder: 3,
-    monthlyBudgetLimit: 5000,
-  },
-  {
-    id: 'c-transport',
-    workspaceId: 'ws-family',
-    name: 'Fuel & Transport',
-    hindiName: 'पेट्रोल व वाहन',
-    type: 'EXPENSE',
-    iconName: 'Fuel',
-    colorHex: '#EF4444',
-    isSystemDefault: true,
-    sortOrder: 4,
-    monthlyBudgetLimit: 6000,
-  },
-  {
-    id: 'c-bills',
-    workspaceId: 'ws-family',
-    name: 'Utilities & Bills',
-    hindiName: 'बिजली व बिल',
-    type: 'EXPENSE',
-    iconName: 'Zap',
-    colorHex: '#6366F1',
-    isSystemDefault: true,
-    sortOrder: 5,
-    monthlyBudgetLimit: 8000,
-  },
-  {
-    id: 'c-medical',
-    workspaceId: 'ws-family',
-    name: 'Medical & Healthcare',
-    hindiName: 'दवाई व डॉक्टर',
-    type: 'EXPENSE',
-    iconName: 'HeartPulse',
-    colorHex: '#EC4899',
-    isSystemDefault: true,
-    sortOrder: 6,
-    monthlyBudgetLimit: 4000,
-  },
-  {
-    id: 'c-rent',
-    workspaceId: 'ws-family',
-    name: 'Housing & Rent',
-    hindiName: 'मकान किराया',
-    type: 'EXPENSE',
-    iconName: 'Home',
-    colorHex: '#8B5CF6',
-    isSystemDefault: true,
-    sortOrder: 7,
-    monthlyBudgetLimit: 25000,
-  },
-  {
-    id: 'c-salary',
-    workspaceId: 'ws-family',
-    name: 'Salary & Income',
-    hindiName: 'वेतन व आय',
-    type: 'INCOME',
-    iconName: 'TrendingUp',
-    colorHex: '#10B981',
-    isSystemDefault: true,
-    sortOrder: 8,
-  },
-  {
-    id: 'c-udhaar',
-    workspaceId: 'ws-family',
-    name: 'Udhaar / Lending',
-    hindiName: 'उधार खाता',
-    type: 'UDHAAR',
-    iconName: 'HandCoins',
-    colorHex: '#F97316',
-    isSystemDefault: true,
-    sortOrder: 9,
-  },
-];
-
-const now = Date.now();
-const day = 86400000;
-
-export const INITIAL_TRANSACTIONS: Transaction[] = [
-  {
-    id: 'tx-1',
-    workspaceId: 'ws-family',
-    amount: 75000,
-    type: 'INCOME',
-    timestamp: now - 11 * day,
-    walletId: 'w-sbi',
-    categoryId: 'c-salary',
-    paidByMemberId: 'm-self',
-    boughtForMemberId: 'm-self',
-    vendor: 'Tech Corp India Ltd',
-    note: 'Monthly salary credited',
-    isVoiceLogged: false,
-    isSmsParsed: true,
-    rawSmsBody: 'SBI: Your A/C 4821 credited with Rs 75,000.00 on 01-Nov-26 via NEFT from TECH CORP',
-    createdAt: now - 11 * day,
-    updatedAt: now - 11 * day,
-  },
-  {
-    id: 'tx-2',
-    workspaceId: 'ws-family',
-    amount: 15000,
-    type: 'EXPENSE',
-    timestamp: now - 10 * day,
-    walletId: 'w-sbi',
-    categoryId: 'c-rent',
-    paidByMemberId: 'm-dad',
-    boughtForMemberId: 'm-self',
-    vendor: 'Gupta Landlord',
-    note: 'House rent for November',
-    isVoiceLogged: false,
-    isSmsParsed: false,
-    createdAt: now - 10 * day,
-    updatedAt: now - 10 * day,
-  },
-  {
-    id: 'tx-3',
-    workspaceId: 'ws-family',
-    amount: 540,
-    type: 'EXPENSE',
-    timestamp: now - 4 * day,
-    walletId: 'w-cash',
-    categoryId: 'c-groceries',
-    paidByMemberId: 'm-dad',
-    boughtForMemberId: 'm-mom',
-    vendor: 'Subzi Mandi Stall 4',
-    note: 'Aloo, Pyaz, Tamatar and green sabzi',
-    isVoiceLogged: true,
-    isSmsParsed: false,
-    createdAt: now - 4 * day,
-    updatedAt: now - 4 * day,
-  },
-  {
-    id: 'tx-4',
-    workspaceId: 'ws-family',
-    amount: 240,
-    type: 'EXPENSE',
-    timestamp: now - 3 * day,
-    walletId: 'w-gpay',
-    categoryId: 'c-dairy',
-    paidByMemberId: 'm-bhaiya',
-    boughtForMemberId: 'm-mom',
-    vendor: 'Amul Milk Booth',
-    note: '4 packets Amul Gold milk',
-    isVoiceLogged: false,
-    isSmsParsed: true,
-    createdAt: now - 3 * day,
-    updatedAt: now - 3 * day,
-  },
-  {
-    id: 'tx-5',
-    workspaceId: 'ws-family',
-    amount: 2200,
-    type: 'EXPENSE',
-    timestamp: now - 2 * day,
-    walletId: 'w-gpay',
-    categoryId: 'c-transport',
-    paidByMemberId: 'm-self',
-    boughtForMemberId: 'm-self',
-    vendor: 'Indian Oil Petrol Pump',
-    note: 'Car full tank petrol',
-    isVoiceLogged: false,
-    isSmsParsed: true,
-    rawSmsBody: 'Rs 2,200.00 spent on UPI from SBI 4821 to INDIAN OIL CORP',
-    createdAt: now - 2 * day,
-    updatedAt: now - 2 * day,
-  },
-  {
-    id: 'tx-6',
-    workspaceId: 'ws-family',
-    amount: 1180,
-    type: 'EXPENSE',
-    timestamp: now - 1 * day,
-    walletId: 'w-hdfc',
-    categoryId: 'c-bills',
-    paidByMemberId: 'm-self',
-    boughtForMemberId: 'm-self',
-    vendor: 'Airtel Broadband',
-    note: 'Fiber 200Mbps bill',
-    isVoiceLogged: false,
-    isSmsParsed: true,
-    createdAt: now - 1 * day,
-    updatedAt: now - 1 * day,
-  },
-  {
-    id: 'tx-7',
-    workspaceId: 'ws-family',
-    amount: 5000,
-    type: 'UDHAAR_GIVEN',
-    timestamp: now - 6 * day,
-    walletId: 'w-sbi',
-    categoryId: 'c-udhaar',
-    paidByMemberId: 'm-dad',
-    vendor: 'Sharma Ji (Neighbor)',
-    note: 'Emergency medical loan to Sharma Ji',
-    isSettled: false,
-    dueDate: now + 14 * day,
-    isVoiceLogged: false,
-    isSmsParsed: false,
-    createdAt: now - 6 * day,
-    updatedAt: now - 6 * day,
-  },
-  {
-    id: 'tx-8',
-    workspaceId: 'ws-family',
-    amount: 1500,
-    type: 'UDHAAR_TAKEN',
-    timestamp: now - 5 * day,
-    walletId: 'w-cash',
-    categoryId: 'c-udhaar',
-    paidByMemberId: 'm-bhaiya',
-    vendor: 'Ramesh Kirana',
-    note: 'Monthly credit tab at grocery store',
-    isSettled: false,
-    dueDate: now + 5 * day,
-    isVoiceLogged: false,
-    isSmsParsed: false,
-    createdAt: now - 5 * day,
-    updatedAt: now - 5 * day,
-  },
-];
-
-export const INITIAL_SUBSCRIPTIONS: Subscription[] = [
-  {
-    id: 'sub-1',
-    workspaceId: 'ws-family',
-    title: 'House Rent (Gupta Ji)',
-    amount: 15000,
-    frequency: 'MONTHLY',
-    billingCycleDay: 1,
-    nextDueDate: now + 18 * day,
-    walletId: 'w-sbi',
-    categoryId: 'c-rent',
-    paidByMemberId: 'm-dad',
-    autoLogEnabled: true,
-    notifyBeforeDays: 2,
-    isActive: true,
-    createdAt: now - 30 * day,
-  },
-  {
-    id: 'sub-2',
-    workspaceId: 'ws-family',
-    title: 'SBI Home Loan EMI',
-    amount: 18450,
-    frequency: 'MONTHLY',
-    billingCycleDay: 5,
-    nextDueDate: now + 22 * day,
-    walletId: 'w-sbi',
-    categoryId: 'c-bills',
-    paidByMemberId: 'm-self',
-    autoLogEnabled: true,
-    notifyBeforeDays: 3,
-    isActive: true,
-    createdAt: now - 30 * day,
-  },
-  {
-    id: 'sub-3',
-    workspaceId: 'ws-family',
-    title: 'Airtel Fiber 200Mbps',
-    amount: 1180,
-    frequency: 'MONTHLY',
-    billingCycleDay: 15,
-    nextDueDate: now + 3 * day,
-    walletId: 'w-hdfc',
-    categoryId: 'c-bills',
-    paidByMemberId: 'm-self',
-    autoLogEnabled: true,
-    notifyBeforeDays: 2,
-    isActive: true,
-    createdAt: now - 30 * day,
-  },
-];
-
-// Helper to access LocalStorage safely
 export class LocalStorageDB {
+  /**
+   * One-time migration to v3 (single default "Personal" space & ₹0 balances)
+   */
+  static ensureMigrated(): boolean {
+    const storedVersion = safeStorage.getItem(STORAGE_KEYS.SCHEMA_VERSION);
+    if (storedVersion === CURRENT_SCHEMA_VERSION) {
+      return false;
+    }
+
+    LEGACY_KEYS.forEach((legacyKey) => {
+      safeStorage.removeItem(legacyKey);
+    });
+
+    this.saveWorkspaces(INITIAL_WORKSPACES);
+    this.saveWallets(INITIAL_WALLETS.map((w) => ({ ...w, initialBalance: 0 })));
+    this.saveMembers(INITIAL_MEMBERS);
+    this.saveCategories(INITIAL_CATEGORIES);
+    this.saveTransactions([]);
+    this.saveSubscriptions([]);
+    safeStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, 'ws-personal');
+    safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+    return true;
+  }
+
+  /**
+   * User-triggered full reset of all balances and transactions back to ₹0
+   * Keeps user's custom spaces and wallets intact while wiping balances & transactions to ₹0
+   */
+  static resetAllDataToZero(): void {
+    const currentWorkspaces = this.getWorkspaces();
+    const workspacesToKeep = currentWorkspaces.length > 0 ? currentWorkspaces : INITIAL_WORKSPACES;
+    this.saveWorkspaces(workspacesToKeep);
+
+    const existingWallets = this.getWallets();
+    if (existingWallets.length > 0) {
+      this.saveWallets(
+        existingWallets.map((w) => ({ ...w, initialBalance: 0, updatedAt: Date.now() }))
+      );
+    } else {
+      this.saveWallets(INITIAL_WALLETS.map((w) => ({ ...w, initialBalance: 0, updatedAt: Date.now() })));
+    }
+
+    this.saveTransactions([]);
+    this.saveSubscriptions([]);
+    safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+
+    const currentSync = this.getSyncStatus();
+    this.saveSyncStatus({
+      ...currentSync,
+      backupSizeBytes: 0,
+      pendingChangesCount: 0,
+      statusMessage: 'All data reset to ₹0',
+    });
+  }
+
   static getWorkspaces(): Workspace[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.WORKSPACES);
     if (!data) {
       this.saveWorkspaces(INITIAL_WORKSPACES);
       return INITIAL_WORKSPACES;
     }
-    return JSON.parse(data);
+    try {
+      const parsed: Workspace[] = JSON.parse(data);
+      return parsed.length > 0 ? parsed : INITIAL_WORKSPACES;
+    } catch {
+      return INITIAL_WORKSPACES;
+    }
   }
 
   static saveWorkspaces(list: Workspace[]) {
@@ -529,30 +384,240 @@ export class LocalStorageDB {
   }
 
   static getActiveWorkspaceId(): string {
+    this.ensureMigrated();
     const id = safeStorage.getItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID);
-    return id || 'ws-family';
+    const ws = this.getWorkspaces();
+    if (id && ws.some((w) => w.id === id)) {
+      return id;
+    }
+    const fallbackId = ws[0]?.id || 'ws-personal';
+    safeStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, fallbackId);
+    return fallbackId;
   }
 
   static setActiveWorkspaceId(id: string) {
     safeStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, id);
   }
 
+  /**
+   * Creates a new customizable Space with isolated default wallets, categories, and members
+   */
+  static addWorkspace(name: string, type: Workspace['type'] = 'PERSONAL'): Workspace {
+    const trimmed = name.trim();
+    const now = Date.now();
+    const id = `ws-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    const prefix = `${id}-`;
+
+    const newWs: Workspace = {
+      id,
+      name: trimmed || 'New Space',
+      type,
+      currencyCode: 'INR',
+      currencySymbol: '₹',
+      isDefault: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const allWs = this.getWorkspaces();
+    allWs.push(newWs);
+    this.saveWorkspaces(allWs);
+
+    // Seed isolated wallets, members, and categories for this new Space
+    const allWallets = this.getWallets();
+    this.saveWallets([...allWallets, ...createDefaultWalletsForWorkspace(id, `w-${prefix}`)]);
+
+    const allMembers = this.getMembers();
+    this.saveMembers([...allMembers, ...createDefaultMembersForWorkspace(id, `m-${prefix}`)]);
+
+    const allCats = this.getCategories();
+    this.saveCategories([...allCats, ...createDefaultCategoriesForWorkspace(id, `c-${prefix}`)]);
+
+    this.setActiveWorkspaceId(id);
+    return newWs;
+  }
+
+  static renameWorkspace(workspaceId: string, newName: string): Workspace[] {
+    const trimmed = newName.trim();
+    if (!trimmed) return this.getWorkspaces();
+    const updated = this.getWorkspaces().map((ws) =>
+      ws.id === workspaceId ? { ...ws, name: trimmed, updatedAt: Date.now() } : ws
+    );
+    this.saveWorkspaces(updated);
+    return updated;
+  }
+
+  /**
+   * Deletes a Space and cascades deletion of its isolated data.
+   * Always preserves at least 1 Space.
+   */
+  static deleteWorkspace(workspaceId: string): {
+    workspaces: Workspace[];
+    activeWorkspaceId: string;
+  } {
+    const allWs = this.getWorkspaces();
+    if (allWs.length <= 1) {
+      return { workspaces: allWs, activeWorkspaceId: allWs[0].id };
+    }
+
+    const remainingWs = allWs.filter((ws) => ws.id !== workspaceId);
+    this.saveWorkspaces(remainingWs);
+
+    // Cascade delete isolated entities for this Space
+    this.saveWallets(this.getWallets().filter((w) => w.workspaceId !== workspaceId));
+    this.saveMembers(this.getMembers().filter((m) => m.workspaceId !== workspaceId));
+    this.saveCategories(this.getCategories().filter((c) => c.workspaceId !== workspaceId));
+    this.saveTransactions(this.getTransactions().filter((t) => t.workspaceId !== workspaceId));
+    this.saveSubscriptions(this.getSubscriptions().filter((s) => s.workspaceId !== workspaceId));
+
+    const currentActive = this.getActiveWorkspaceId();
+    const nextActive =
+      currentActive === workspaceId || !remainingWs.some((w) => w.id === currentActive)
+        ? remainingWs[0].id
+        : currentActive;
+    this.setActiveWorkspaceId(nextActive);
+
+    return { workspaces: remainingWs, activeWorkspaceId: nextActive };
+  }
+
   static getWallets(workspaceId?: string): Wallet[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.WALLETS);
     const list: Wallet[] = data ? JSON.parse(data) : INITIAL_WALLETS;
     if (!data) this.saveWallets(INITIAL_WALLETS);
-    return workspaceId ? list.filter((w) => w.workspaceId === workspaceId) : list;
+    if (!workspaceId) return list;
+
+    const scoped = list.filter((w) => w.workspaceId === workspaceId);
+    // If a custom space somehow has 0 wallets, seed its default wallets automatically
+    if (scoped.length === 0) {
+      const seeded = createDefaultWalletsForWorkspace(workspaceId, `w-${workspaceId}-`);
+      const merged = [...list, ...seeded];
+      this.saveWallets(merged);
+      return seeded;
+    }
+    return scoped;
   }
 
   static saveWallets(list: Wallet[]) {
     safeStorage.setItem(STORAGE_KEYS.WALLETS, JSON.stringify(list));
   }
 
+  static addWallet(wallet: Wallet): Wallet {
+    const all = this.getWallets();
+    all.push(wallet);
+    this.saveWallets(all);
+    return wallet;
+  }
+
+  static renameWallet(walletId: string, newName: string): Wallet[] {
+    const trimmed = newName.trim();
+    if (!trimmed) return this.getWallets();
+    const updated = this.getWallets().map((w) =>
+      w.id === walletId ? { ...w, name: trimmed, updatedAt: Date.now() } : w
+    );
+    this.saveWallets(updated);
+    return updated;
+  }
+
+  static deleteWallet(walletId: string, workspaceId: string): Wallet[] {
+    const all = this.getWallets();
+    const inSpace = all.filter((w) => w.workspaceId === workspaceId);
+    // Always keep at least 1 wallet in the Space
+    if (inSpace.length <= 1) {
+      return all;
+    }
+    const filtered = all.filter((w) => w.id !== walletId);
+    this.saveWallets(filtered);
+    return filtered;
+  }
+
+  static updateWalletBalance(walletId: string, newBalance: number): Wallet[] {
+    const safeVal = Number.isFinite(newBalance) ? Number(newBalance.toFixed(2)) : 0;
+    const all = this.getWallets();
+    const updated = all.map((w) =>
+      w.id === walletId ? { ...w, initialBalance: safeVal, updatedAt: Date.now() } : w
+    );
+    this.saveWallets(updated);
+    return updated;
+  }
+
+  static adjustWalletBalance(walletId: string, delta: number): Wallet[] {
+    if (!Number.isFinite(delta) || delta === 0) return this.getWallets();
+    const all = this.getWallets();
+    const updated = all.map((w) =>
+      w.id === walletId
+        ? {
+            ...w,
+            initialBalance: Number(((w.initialBalance || 0) + delta).toFixed(2)),
+            updatedAt: Date.now(),
+          }
+        : w
+    );
+    this.saveWallets(updated);
+    return updated;
+  }
+
+  /**
+   * Computes wallet balance deltas for a transaction (supports EXPENSE, INCOME, TRANSFER, UDHAAR_GIVEN, UDHAAR_TAKEN).
+   * Note: When an Udhaar transaction is marked `isSettled === true`, the lent/borrowed principal has been returned,
+   * so its net cash impact on the wallet is 0!
+   */
+  static applyTransactionEffect(tx: Transaction, direction: 1 | -1 = 1): void {
+    const amt = Number(tx.amount);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+
+    if (tx.type === 'TRANSFER') {
+      if (tx.walletId) {
+        this.adjustWalletBalance(tx.walletId, -amt * direction);
+      }
+      if (tx.destinationWalletId) {
+        this.adjustWalletBalance(tx.destinationWalletId, amt * direction);
+      }
+      return;
+    }
+
+    if (tx.type === 'EXPENSE') {
+      if (tx.walletId) this.adjustWalletBalance(tx.walletId, -amt * direction);
+      return;
+    }
+
+    if (tx.type === 'INCOME') {
+      if (tx.walletId) this.adjustWalletBalance(tx.walletId, amt * direction);
+      return;
+    }
+
+    if (tx.type === 'UDHAAR_GIVEN') {
+      // If unsettled, money left the wallet (-amt). If settled, money was returned (net 0).
+      if (!tx.isSettled && tx.walletId) {
+        this.adjustWalletBalance(tx.walletId, -amt * direction);
+      }
+      return;
+    }
+
+    if (tx.type === 'UDHAAR_TAKEN') {
+      // If unsettled, borrowed money entered the wallet (+amt). If settled, it was paid back (net 0).
+      if (!tx.isSettled && tx.walletId) {
+        this.adjustWalletBalance(tx.walletId, amt * direction);
+      }
+      return;
+    }
+  }
+
   static getMembers(workspaceId?: string): Member[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.MEMBERS);
     const list: Member[] = data ? JSON.parse(data) : INITIAL_MEMBERS;
     if (!data) this.saveMembers(INITIAL_MEMBERS);
-    return workspaceId ? list.filter((m) => m.workspaceId === workspaceId) : list;
+    if (!workspaceId) return list;
+
+    const scoped = list.filter((m) => m.workspaceId === workspaceId);
+    if (scoped.length === 0) {
+      const seeded = createDefaultMembersForWorkspace(workspaceId, `m-${workspaceId}-`);
+      const merged = [...list, ...seeded];
+      this.saveMembers(merged);
+      return seeded;
+    }
+    return scoped;
   }
 
   static saveMembers(list: Member[]) {
@@ -560,14 +625,31 @@ export class LocalStorageDB {
   }
 
   static getCategories(workspaceId?: string): Category[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.CATEGORIES);
     const list: Category[] = data ? JSON.parse(data) : INITIAL_CATEGORIES;
     if (!data) this.saveCategories(INITIAL_CATEGORIES);
-    return workspaceId ? list.filter((c) => c.workspaceId === workspaceId) : list;
+    if (!workspaceId) return list;
+
+    const scoped = list.filter((c) => c.workspaceId === workspaceId);
+    if (scoped.length === 0) {
+      const seeded = createDefaultCategoriesForWorkspace(workspaceId, `c-${workspaceId}-`);
+      const merged = [...list, ...seeded];
+      this.saveCategories(merged);
+      return seeded;
+    }
+    return scoped;
   }
 
   static saveCategories(list: Category[]) {
     safeStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(list));
+  }
+
+  static addCategory(category: Category): Category {
+    const all = this.getCategories();
+    all.push(category);
+    this.saveCategories(all);
+    return category;
   }
 
   static updateCategory(category: Category) {
@@ -580,8 +662,8 @@ export class LocalStorageDB {
     return category;
   }
 
-
   static getTransactions(workspaceId?: string): Transaction[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
     const list: Transaction[] = data ? JSON.parse(data) : INITIAL_TRANSACTIONS;
     if (!data) this.saveTransactions(INITIAL_TRANSACTIONS);
@@ -616,7 +698,41 @@ export class LocalStorageDB {
     return tx;
   }
 
+  /**
+   * High-integrity transaction mutations that automatically synchronize wallet balances
+   */
+  static addTransactionWithBalance(tx: Transaction): Transaction {
+    this.addTransaction(tx);
+    this.applyTransactionEffect(tx, 1);
+    return tx;
+  }
+
+  static deleteTransactionWithBalance(id: string): Transaction | null {
+    const all = this.getTransactions();
+    const existing = all.find((t) => t.id === id) || null;
+    if (existing) {
+      this.applyTransactionEffect(existing, -1);
+      this.saveTransactions(all.filter((t) => t.id !== id));
+    }
+    return existing;
+  }
+
+  static updateTransactionWithBalance(updatedTx: Transaction): Transaction {
+    const all = this.getTransactions();
+    const index = all.findIndex((t) => t.id === updatedTx.id);
+    if (index >= 0) {
+      const oldTx = all[index];
+      // Reverse old transaction's wallet impact and apply the new one
+      this.applyTransactionEffect(oldTx, -1);
+      all[index] = updatedTx;
+      this.saveTransactions(all);
+      this.applyTransactionEffect(updatedTx, 1);
+    }
+    return updatedTx;
+  }
+
   static getSubscriptions(workspaceId?: string): Subscription[] {
+    this.ensureMigrated();
     const data = safeStorage.getItem(STORAGE_KEYS.SUBSCRIPTIONS);
     const list: Subscription[] = data ? JSON.parse(data) : INITIAL_SUBSCRIPTIONS;
     if (!data) this.saveSubscriptions(INITIAL_SUBSCRIPTIONS);
@@ -627,17 +743,36 @@ export class LocalStorageDB {
     safeStorage.setItem(STORAGE_KEYS.SUBSCRIPTIONS, JSON.stringify(list));
   }
 
+  static getAppPin(): string {
+    const pin = safeStorage.getItem(STORAGE_KEYS.APP_PIN);
+    return pin && /^\d{4}$/.test(pin) ? pin : '1234';
+  }
+
+  static setAppPin(pin: string): void {
+    if (/^\d{4}$/.test(pin)) {
+      safeStorage.setItem(STORAGE_KEYS.APP_PIN, pin);
+    }
+  }
+
+  static getAppLockEnabled(): boolean {
+    return safeStorage.getItem(STORAGE_KEYS.APP_LOCK_ENABLED) === 'true';
+  }
+
+  static setAppLockEnabled(enabled: boolean): void {
+    safeStorage.setItem(STORAGE_KEYS.APP_LOCK_ENABLED, enabled ? 'true' : 'false');
+  }
+
   static getSyncStatus(): SyncStatus {
     const data = safeStorage.getItem(STORAGE_KEYS.SYNC_STATUS);
     if (!data) {
       const initial: SyncStatus = {
-        lastSyncedAt: Date.now() - 3600000,
+        lastSyncedAt: Date.now(),
         lastBackupHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         pendingChangesCount: 0,
         isSyncing: false,
         driveConnected: true,
         driveEmail: 'mujibrangrej28@gmail.com',
-        backupSizeBytes: 42800,
+        backupSizeBytes: 0,
         statusMessage: 'Synced to Google Drive AppData folder',
       };
       this.saveSyncStatus(initial);
@@ -655,7 +790,7 @@ export class LocalStorageDB {
    */
   static generateBackupSnapshot(): string {
     const snapshot = {
-      version: 1,
+      version: 3,
       timestamp: Date.now(),
       workspaces: this.getWorkspaces(),
       wallets: this.getWallets(),
@@ -680,6 +815,7 @@ export class LocalStorageDB {
         if (data.categories) this.saveCategories(data.categories);
         if (data.transactions) this.saveTransactions(data.transactions);
         if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
+        safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
         return true;
       }
       return false;
@@ -690,7 +826,7 @@ export class LocalStorageDB {
 
   static exportDatabaseState() {
     return {
-      version: 1,
+      version: 3,
       timestamp: Date.now(),
       workspaces: this.getWorkspaces(),
       wallets: this.getWallets(),
@@ -709,11 +845,11 @@ export class LocalStorageDB {
       if (data.categories) this.saveCategories(data.categories);
       if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
       this.saveTransactions(data.transactions);
+      safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
       return true;
     }
     return false;
   }
-
 
   /**
    * Exports transactions to CSV string

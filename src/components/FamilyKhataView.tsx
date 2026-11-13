@@ -13,15 +13,18 @@ import {
   MessageCircle,
   ArrowRight,
 } from 'lucide-react';
-import { Member, Transaction, Category, Wallet } from '../types';
+import { Member, Transaction, Category, Wallet, Language } from '../types';
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
 import { calculateFamilySettlements, SettlementSuggestion } from '../utils/settlementCalculator';
+import { getTranslation } from '../utils/i18n';
 
 interface FamilyKhataViewProps {
   members: Member[];
   transactions: Transaction[];
   categories: Category[];
   wallets: Wallet[];
+  activeWorkspaceId: string;
+  lang?: Language;
   onOpenAddMember?: () => void;
   onAddTransaction?: (tx: Transaction) => void;
 }
@@ -31,6 +34,8 @@ export const FamilyKhataView: React.FC<FamilyKhataViewProps> = ({
   transactions,
   categories,
   wallets,
+  activeWorkspaceId,
+  lang = 'en',
   onOpenAddMember,
   onAddTransaction,
 }) => {
@@ -85,7 +90,7 @@ export const FamilyKhataView: React.FC<FamilyKhataViewProps> = ({
 
     const newTx: Transaction = {
       id: `tx-settle-${Date.now()}`,
-      workspaceId: fromMember?.workspaceId || 'ws-family',
+      workspaceId: activeWorkspaceId,
       amount: s.amount,
       type: 'TRANSFER',
       timestamp: Date.now(),
@@ -140,10 +145,10 @@ export const FamilyKhataView: React.FC<FamilyKhataViewProps> = ({
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Family Khata & Member Ledgers
+            {getTranslation(lang, 'familyKhataTitle')}
           </h2>
           <p className="text-xs text-slate-500">
-            Track household spending attribution, individual contributions, and balances
+            {getTranslation(lang, 'familyKhataSub')}
           </p>
         </div>
 
@@ -153,13 +158,13 @@ export const FamilyKhataView: React.FC<FamilyKhataViewProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors shadow-2xs"
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Add Family Member</span>
+            <span>{getTranslation(lang, 'addFamilyMember')}</span>
           </button>
         )}
       </div>
 
       {/* Member Selector Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         <button
           onClick={() => setSelectedMemberId('all')}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
@@ -169,7 +174,7 @@ export const FamilyKhataView: React.FC<FamilyKhataViewProps> = ({
           }`}
         >
           <Users className="w-4 h-4" />
-          <span>All Household</span>
+          <span>{getTranslation(lang, 'allHousehold')}</span>
         </button>
 
         {memberStats.map((member) => (

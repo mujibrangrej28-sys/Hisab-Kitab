@@ -9,6 +9,13 @@ interface CalendarViewProps {
   wallets: Wallet[];
 }
 
+const toLocalDateKey = (dateOrTs: Date | number): string => {
+  const d = typeof dateOrTs === 'number' ? new Date(dateOrTs) : dateOrTs;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+};
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   transactions,
   categories,
@@ -16,7 +23,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDateStr, setSelectedDateStr] = useState<string>(
-    new Date().toISOString().split('T')[0]
+    toLocalDateKey(new Date())
   );
 
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
@@ -28,10 +35,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const firstDayIndex = new Date(year, month, 1).getDay(); // 0 is Sunday
 
-  // Aggregate transactions by date string YYYY-MM-DD
+  // Aggregate transactions by local date string YYYY-MM-DD
   const txByDate = new Map<string, Transaction[]>();
   transactions.forEach((tx) => {
-    const dStr = new Date(tx.timestamp).toISOString().split('T')[0];
+    const dStr = toLocalDateKey(tx.timestamp);
     if (!txByDate.has(dStr)) {
       txByDate.set(dStr, []);
     }

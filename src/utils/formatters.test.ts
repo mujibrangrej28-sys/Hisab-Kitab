@@ -15,6 +15,9 @@ test('formatIndianCurrency correctly formats Indian Lakhs and Thousands', () => 
   // ₹ 1,00,000 (1 Lakh)
   assert.equal(formatIndianCurrency(100000), '₹ 1,00,000');
 
+  // ₹ 1,25,000
+  assert.equal(formatIndianCurrency(125000), '₹ 1,25,000');
+
   // ₹ 12,50,000 (12.5 Lakhs)
   assert.equal(formatIndianCurrency(1250000), '₹ 12,50,000');
 

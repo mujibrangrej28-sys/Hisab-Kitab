@@ -1,15 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   ArrowRightLeft,
   Plus,
-  Landmark,
-  CreditCard,
-  Banknote,
-  Smartphone,
-  CheckCircle2,
 } from 'lucide-react';
-import { Wallet, Transaction } from '../types';
+import { Wallet } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 
 interface WalletTransferModalProps {
@@ -17,6 +12,7 @@ interface WalletTransferModalProps {
   onClose: () => void;
   wallets: Wallet[];
   activeWorkspaceId: string;
+  initialTab?: 'TRANSFER' | 'NEW_WALLET';
   onSaveTransfer: (sourceWalletId: string, destWalletId: string, amount: number, note?: string) => void;
   onAddWallet: (wallet: Wallet) => void;
 }
@@ -26,10 +22,11 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
   onClose,
   wallets,
   activeWorkspaceId,
+  initialTab = 'NEW_WALLET',
   onSaveTransfer,
   onAddWallet,
 }) => {
-  const [activeTab, setActiveTab] = useState<'TRANSFER' | 'NEW_WALLET'>('TRANSFER');
+  const [activeTab, setActiveTab] = useState<'TRANSFER' | 'NEW_WALLET'>(initialTab);
 
   // Transfer states
   const [sourceWalletId, setSourceWalletId] = useState(wallets[0]?.id || '');
@@ -43,6 +40,15 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
   const [newWalletInitialBalance, setNewWalletInitialBalance] = useState<number | ''>(0);
   const [accountLast4, setAccountLast4] = useState('');
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setSourceWalletId(wallets[0]?.id || '');
+      const second = wallets.find((w) => w.id !== wallets[0]?.id);
+      setDestWalletId(second?.id || wallets[0]?.id || '');
+    }
+  }, [isOpen, initialTab, wallets]);
+
   if (!isOpen) return null;
 
   const handleTransferSubmit = (e: React.FormEvent) => {
@@ -51,6 +57,8 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
     if (!amt || amt <= 0 || sourceWalletId === destWalletId) return;
 
     onSaveTransfer(sourceWalletId, destWalletId, amt, transferNote);
+    setTransferAmount('');
+    setTransferNote('');
     onClose();
   };
 
@@ -77,7 +85,7 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
     setNewWalletName('');
     setAccountLast4('');
     setNewWalletInitialBalance(0);
-    setActiveTab('TRANSFER');
+    onClose();
   };
 
   return (
@@ -86,13 +94,17 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/80">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
-              <ArrowRightLeft className="w-4 h-4" />
+            <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+              {activeTab === 'NEW_WALLET' ? (
+                <Plus className="w-4 h-4" />
+              ) : (
+                <ArrowRightLeft className="w-4 h-4" />
+              )}
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">Wallet Management</h3>
               <p className="text-xs text-slate-500">
-                Transfer liquidity or configure multiple accounts
+                Add a new wallet to this Space or transfer funds
               </p>
             </div>
           </div>
@@ -107,6 +119,18 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
         {/* Tab switcher */}
         <div className="flex border-b border-slate-100 bg-slate-50/50 px-6 pt-2">
           <button
+            type="button"
+            onClick={() => setActiveTab('NEW_WALLET')}
+            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors ${
+              activeTab === 'NEW_WALLET'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            + Add New Wallet
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('TRANSFER')}
             className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors ${
               activeTab === 'TRANSFER'
@@ -115,16 +139,6 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
             }`}
           >
             Inter-Wallet Transfer
-          </button>
-          <button
-            onClick={() => setActiveTab('NEW_WALLET')}
-            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors ${
-              activeTab === 'NEW_WALLET'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Add New Wallet
           </button>
         </div>
 
@@ -138,7 +152,14 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
                 </label>
                 <select
                   value={sourceWalletId}
-                  onChange={(e) => setSourceWalletId(e.target.value)}
+                  onChange={(e) => {
+                    const nextSrc = e.target.value;
+                    setSourceWalletId(nextSrc);
+                    if (nextSrc === destWalletId) {
+                      const alt = wallets.find((w) => w.id !== nextSrc);
+                      if (alt) setDestWalletId(alt.id);
+                    }
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
                 >
                   {wallets.map((w) => (
@@ -224,8 +245,9 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
                   required
                   value={newWalletName}
                   onChange={(e) => setNewWalletName(e.target.value)}
-                  placeholder="e.g. ICICI Bank, Axis Savings, Cash"
+                  placeholder="e.g. ICICI Bank, Axis Savings, Petty Cash"
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300"
+                  autoFocus
                 />
               </div>
 
@@ -236,7 +258,7 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
                   </label>
                   <select
                     value={newWalletType}
-                    onChange={(e) => setNewWalletType(e.target.value as any)}
+                    onChange={(e) => setNewWalletType(e.target.value as Wallet['type'])}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
                   >
                     <option value="BANK_ACCOUNT">Bank Account</option>
@@ -288,7 +310,7 @@ export const WalletTransferModal: React.FC<WalletTransferModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs"
+                  className="px-5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs"
                 >
                   Save New Wallet
                 </button>

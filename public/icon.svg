@@ -1,41 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="hk-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#059669" />
-      <stop offset="50%" stop-color="#0d9488" />
-      <stop offset="100%" stop-color="#0284c7" />
+      <stop offset="55%" stop-color="#0d9488" />
+      <stop offset="100%" stop-color="#0f766e" />
     </linearGradient>
-    <linearGradient id="card-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#1e293b" />
-      <stop offset="100%" stop-color="#0f172a" />
+    <linearGradient id="pen-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#d97706" />
     </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.4" />
+    <filter id="shadow" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#064e3b" flood-opacity="0.38" />
     </filter>
   </defs>
 
-  <!-- Background rounded canvas -->
-  <rect width="512" height="512" rx="112" fill="url(#card-grad)" />
+  <!-- Rounded App Icon Canvas -->
+  <rect width="512" height="512" rx="112" fill="url(#bg-grad)" />
+  <rect x="20" y="20" width="472" height="472" rx="94" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="6" />
 
-  <!-- Inner glowing border -->
-  <rect x="16" y="16" width="480" height="480" rx="96" fill="none" stroke="url(#hk-grad)" stroke-width="6" opacity="0.4" />
-
-  <!-- Ledger Emblem / Rupee Motif -->
+  <!-- Open Ledger Book & Pen Motif -->
   <g filter="url(#shadow)">
-    <!-- Ledger Notebook Background -->
-    <rect x="116" y="96" width="280" height="320" rx="32" fill="#1e293b" stroke="#334155" stroke-width="4" />
-    <!-- Binding rings -->
-    <rect x="96" y="140" width="40" height="12" rx="6" fill="#10b981" />
-    <rect x="96" y="200" width="40" height="12" rx="6" fill="#10b981" />
-    <rect x="96" y="260" width="40" height="12" rx="6" fill="#10b981" />
-    <rect x="96" y="320" width="40" height="12" rx="6" fill="#10b981" />
+    <!-- Book Base / Hardcover -->
+    <path d="M 72 152 C 72 134 86 120 104 120 L 240 120 C 248 120 256 126 256 134 C 256 126 264 120 272 120 L 408 120 C 426 120 440 134 440 152 L 440 364 C 440 382 426 396 408 396 L 278 396 C 266 396 256 404 256 414 C 256 404 246 396 234 396 L 104 396 C 86 396 72 382 72 364 Z"
+          fill="#064e3b" opacity="0.55" transform="translate(0, 14)" />
 
-    <!-- Rupee Sign Glowing in Emerald/Teal -->
-    <path d="M 210 160 L 310 160 M 210 196 L 290 196 M 210 160 L 210 260 C 265 260 280 230 280 196 M 238 250 L 310 340" 
-          stroke="url(#hk-grad)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    <!-- Left Page -->
+    <path d="M 88 128 C 88 114 99 104 112 104 L 228 104 C 244 104 256 116 256 132 L 256 382 C 256 368 244 358 228 358 L 112 358 C 99 358 88 347 88 334 Z"
+          fill="#ffffff" />
+
+    <!-- Right Page -->
+    <path d="M 424 128 C 424 114 413 104 400 104 L 284 104 C 268 104 256 116 256 132 L 256 382 C 256 368 268 358 284 358 L 400 358 C 413 358 424 347 424 334 Z"
+          fill="#ecfdf5" />
+
+    <!-- Center Spine Divider -->
+    <line x1="256" y1="128" x2="256" y2="380" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" />
+
+    <!-- Ledger Ruled Lines (Left Page) -->
+    <line x1="122" y1="164" x2="220" y2="164" stroke="#059669" stroke-width="14" stroke-linecap="round" />
+    <line x1="122" y1="210" x2="220" y2="210" stroke="#10b981" stroke-width="12" stroke-linecap="round" opacity="0.75" />
+    <line x1="122" y1="256" x2="206" y2="256" stroke="#10b981" stroke-width="12" stroke-linecap="round" opacity="0.75" />
+    <line x1="122" y1="302" x2="192" y2="302" stroke="#10b981" stroke-width="12" stroke-linecap="round" opacity="0.75" />
+
+    <!-- Ledger Ruled Lines (Right Page) -->
+    <line x1="292" y1="164" x2="378" y2="164" stroke="#0d9488" stroke-width="12" stroke-linecap="round" opacity="0.55" />
+    <line x1="292" y1="210" x2="352" y2="210" stroke="#0d9488" stroke-width="12" stroke-linecap="round" opacity="0.55" />
+
+    <!-- Bookmark Ribbon -->
+    <path d="M 136 358 L 136 418 L 160 398 L 184 418 L 184 358 Z" fill="#f59e0b" />
+
+    <!-- Writing Pen angled across Right Page -->
+    <g transform="translate(340, 180) rotate(32)">
+      <!-- Pen Cap -->
+      <rect x="-24" y="-110" width="48" height="36" rx="10" fill="#fde68a" />
+      <!-- Pen Barrel -->
+      <rect x="-26" y="-76" width="52" height="176" rx="14" fill="url(#pen-grad)" stroke="#064e3b" stroke-width="8" />
+      <!-- Pen Collar -->
+      <rect x="-26" y="84" width="52" height="18" fill="#fef3c7" />
+      <!-- Pen Nib -->
+      <path d="M -22 102 L 0 156 L 22 102 Z" fill="#064e3b" />
+      <circle cx="0" cy="122" r="4" fill="#fbbf24" />
+    </g>
   </g>
-
-  <!-- Sparkle indicator for AI -->
-  <path d="M 370 120 Q 370 145 395 145 Q 370 145 370 170 Q 370 145 345 145 Q 370 145 370 120 Z" fill="#38bdf8" />
-  <circle cx="395" cy="185" r="5" fill="#34d399" />
 </svg>

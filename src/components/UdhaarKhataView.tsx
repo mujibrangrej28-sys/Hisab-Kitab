@@ -9,14 +9,16 @@ import {
   MessageCircle,
   ExternalLink,
 } from 'lucide-react';
-import { Transaction, Wallet, Category } from '../types';
+import { Transaction, Wallet, Category, Language } from '../types';
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
+import { getTranslation } from '../utils/i18n';
 
 interface UdhaarKhataViewProps {
   transactions: Transaction[];
   wallets: Wallet[];
   categories: Category[];
   activeWorkspaceId: string;
+  lang?: Language;
   onUpdateTransaction: (tx: Transaction) => void;
   onAddTransaction: (tx: Transaction) => void;
 }
@@ -26,6 +28,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
   wallets,
   categories,
   activeWorkspaceId,
+  lang = 'en',
   onUpdateTransaction,
   onAddTransaction,
 }) => {
@@ -115,10 +118,10 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Udhaar Khata (Lending & Borrowing Ledger)
+            {getTranslation(lang, 'udhaarKhataTitle')}
           </h2>
           <p className="text-xs text-slate-500">
-            Keep track of outside debt with 1-tap WhatsApp reminder links
+            {getTranslation(lang, 'udhaarKhataSub')}
           </p>
         </div>
 
@@ -127,7 +130,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
           className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 transition-colors shadow-xs"
         >
           <Plus className="w-4 h-4" />
-          <span>New Udhaar Entry</span>
+          <span>{getTranslation(lang, 'newUdhaarEntry')}</span>
         </button>
       </div>
 
@@ -135,7 +138,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
           <span className="text-xs font-medium text-slate-500 block mb-1">
-            You Lent (Lene Baki / You Will Receive)
+            {getTranslation(lang, 'youLent')}
           </span>
           <div className="text-2xl font-bold font-mono text-emerald-600 tabular-nums">
             {formatIndianCurrency(totalGiven)}
@@ -147,7 +150,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
           <span className="text-xs font-medium text-slate-500 block mb-1">
-            You Borrowed (Dene Baki / You Have to Pay)
+            {getTranslation(lang, 'youBorrowed')}
           </span>
           <div className="text-2xl font-bold font-mono text-rose-600 tabular-nums">
             {formatIndianCurrency(totalTaken)}

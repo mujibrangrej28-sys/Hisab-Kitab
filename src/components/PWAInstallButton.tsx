@@ -90,11 +90,12 @@ export const PWAInstallButton: React.FC = () => {
       onClick={() => {
         alert("To install Hisab Kitab: Tap your browser's menu (⋮ or Share) and select 'Add to Home Screen' or 'Install App'.");
       }}
-      className="hidden md:flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-800/80 text-slate-400 border border-slate-700 hover:text-slate-200 hover:bg-slate-700/80 transition-colors"
+      className="hidden md:flex items-center gap-1 p-1.5 2xl:px-2.5 2xl:py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 border border-slate-200 transition-colors whitespace-nowrap"
       title="Install PWA"
+      aria-label="Install PWA"
     >
-      <Download className="w-3.5 h-3.5" />
-      <span>Install PWA</span>
+      <Download className="w-4 h-4 text-slate-600" />
+      <span className="hidden 2xl:inline">Install PWA</span>
     </button>
   );
 };

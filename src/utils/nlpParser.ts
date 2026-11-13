@@ -5,66 +5,80 @@ import { ParsedHinglishResult, TransactionType } from '../types';
  * 100% Client-side. Zero external API calls.
  */
 
-// Category keyword mappings for English and Hinglish
+// Category keyword mappings for English and Hinglish/Hindi
 const CATEGORY_KEYWORDS: Record<string, string[]> = {
   'Groceries & Vegetables': [
     'sabzi', 'tarkari', 'bhaji', 'vegetable', 'vegetables', 'ration', 'kirana',
-    'aata', 'chawal', 'daal', 'oil', 'masala', 'grocery', 'groceries', 'bazaar'
+    'aata', 'chawal', 'daal', 'oil', 'masala', 'grocery', 'groceries', 'bazaar',
+    'सब्जी', 'राशन', 'किराना', 'आटा', 'चावल', 'दाल', 'तेल'
   ],
   'Milk & Dairy': [
-    'doodh', 'milk', 'dahi', 'curd', 'paneer', 'butter', 'ghee', 'dairy', 'amul', 'mother dairy'
+    'doodh', 'milk', 'dahi', 'curd', 'paneer', 'butter', 'ghee', 'dairy', 'amul', 'mother dairy',
+    'दूध', 'दही', 'पनीर', 'घी', 'मक्खन'
   ],
   'Dining & Chai': [
     'chai', 'tea', 'coffee', 'samosa', 'nashta', 'breakfast', 'lunch', 'dinner',
-    'khana', 'restaurant', 'dhaba', 'cafe', 'swiggy', 'zomato', 'pizza', 'burger', 'snacks'
+    'khana', 'restaurant', 'dhaba', 'cafe', 'swiggy', 'zomato', 'pizza', 'burger', 'snacks',
+    'चाय', 'नाश्ता', 'खाना', 'कॉफी', 'समोसा'
   ],
   'Fuel & Transport': [
     'petrol', 'diesel', 'cng', 'fuel', 'auto', 'rickshaw', 'cab', 'uber', 'ola',
-    'metro', 'bus', 'train', 'ticket', 'toll', 'parking'
+    'metro', 'bus', 'train', 'ticket', 'toll', 'parking',
+    'पेट्रोल', 'डीजल', 'ऑटो', 'किराया', 'बस', 'ट्रेन'
   ],
   'Utilities & Bills': [
     'bijli', 'electricity', 'light bill', 'water', 'paani', 'wifi', 'broadband',
-    'internet', 'mobile recharge', 'recharge', 'cylinder', 'gas', 'lpg'
+    'internet', 'mobile recharge', 'recharge', 'cylinder', 'gas', 'lpg',
+    'बिजली', 'बिल', 'पानी', 'गैस', 'सिलेंडर', 'रिचार्ज'
   ],
   'Medical & Healthcare': [
     'medicine', 'dawai', 'doctor', 'clinic', 'hospital', 'medical', 'chemist',
-    'pharmacy', 'test', 'blood test', 'tablet'
+    'pharmacy', 'test', 'blood test', 'tablet',
+    'दवाई', 'दवा', 'डॉक्टर', 'अस्पताल', 'मेडिकल'
   ],
   'Housing & Rent': [
-    'rent', 'kiraya', 'makaan', 'society maintenance', 'maid', 'kamwali', 'bai'
+    'rent', 'kiraya', 'makaan', 'society maintenance', 'maid', 'kamwali', 'bai',
+    'किराया', 'मकान', 'रेंट'
   ],
   'Education': [
-    'fees', 'fee', 'school', 'college', 'tuition', 'coaching', 'books', 'stationery'
+    'fees', 'fee', 'school', 'college', 'tuition', 'coaching', 'books', 'stationery',
+    'फीस', 'स्कूल', 'किताब'
   ],
   'Shopping & Lifestyle': [
-    'clothes', 'kapde', 'shoes', 'amazon', 'flipkart', 'myntra', 'meesho', 'shopping'
+    'clothes', 'kapde', 'shoes', 'amazon', 'flipkart', 'myntra', 'meesho', 'shopping',
+    'कपड़े', 'जूते', 'शॉपिंग'
   ],
   'Salary & Income': [
-    'salary', 'tankhwah', 'income', 'bonus', 'freelance', 'payment received', 'interest'
+    'salary', 'tankhwah', 'income', 'bonus', 'freelance', 'payment received', 'interest',
+    'सैलरी', 'तनख्वाह', 'आमदनी', 'वेतन'
   ]
 };
 
 // Wallet keywords mapping
 const WALLET_KEYWORDS: Record<string, string[]> = {
-  'Cash': ['cash', 'rokda', 'nagad', 'hath me'],
-  'SBI Savings': ['sbi', 'state bank'],
-  'HDFC Bank': ['hdfc'],
+  'Cash': ['cash', 'rokda', 'nagad', 'hath me', 'कैश', 'नकद', 'रोकड़ा'],
+  'SBI Savings': ['sbi', 'state bank', 'एसबीआई'],
+  'HDFC': ['hdfc', 'एचडीएफसी'],
   'ICICI Bank': ['icici'],
-  'UPI / GPay': ['gpay', 'google pay', 'phonepe', 'paytm', 'upi', 'bhim', 'scan'],
-  'Credit Card': ['credit card', 'cc', 'card']
+  'UPI / GPay': ['gpay', 'google pay', 'phonepe', 'paytm', 'upi', 'bhim', 'scan', 'जीपे', 'गूगल पे', 'पेटीएम', 'फोनपे', 'यूपीआई'],
+  'Credit Card': ['credit card', 'cc', 'card', 'कार्ड']
 };
 
 // Common family member tags
 const MEMBER_KEYWORDS: Record<string, string[]> = {
-  'Dad': ['papa', 'pitaji', 'dad', 'father', 'bauji', 'daddy'],
-  'Mom': ['mummy', 'mataji', 'mom', 'mother', 'ammi', 'maa'],
-  'Bhaiya': ['bhaiya', 'bhai', 'brother', 'bro'],
-  'Didi': ['didi', 'behan', 'sister', 'sis'],
-  'Self': ['maine', 'mera', 'self', 'me', 'myself']
+  'Dad': ['papa', 'pitaji', 'dad', 'father', 'bauji', 'daddy', 'पापा', 'पिताजी'],
+  'Mom': ['mummy', 'mataji', 'mom', 'mother', 'ammi', 'maa', 'मम्मी', 'माँ'],
+  'Bhaiya': ['bhaiya', 'bhai', 'brother', 'bro', 'भैया', 'भाई'],
+  'Didi': ['didi', 'behan', 'sister', 'sis', 'दीदी', 'बहन'],
+  'Self': ['maine', 'mera', 'self', 'me', 'myself', 'मैंने', 'मेरा']
 };
 
+function normalizeDevanagariDigits(str: string): string {
+  return str.replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)));
+}
+
 export function parseHinglishText(input: string): ParsedHinglishResult {
-  const text = input.trim();
+  const text = normalizeDevanagariDigits(input.trim());
   const lower = text.toLowerCase();
 
   let amount: number | null = null;

@@ -1,46 +1,80 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   Cloud,
-  CheckCircle2,
   Download,
   Upload,
   ShieldCheck,
-  HardDrive,
   FileSpreadsheet,
-  AlertCircle,
   RefreshCw,
   Archive,
   FolderArchive,
+  Settings,
+  RotateCcw,
+  AlertTriangle,
+  KeyRound,
+  Lock,
+  MessageSquare,
+  CheckCircle2,
 } from 'lucide-react';
 import { SyncStatus, Transaction } from '../types';
 import { LocalStorageDB } from '../db/storage';
 import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
 
-
 interface SyncBackupModalProps {
   isOpen: boolean;
+  initialTab?: 'SYNC' | 'SETTINGS';
   onClose: () => void;
   syncStatus: SyncStatus;
   onTriggerSync: () => void;
   onDataRestored: () => void;
+  onResetAllToZero: () => void;
   activeWorkspaceId: string;
+  smsParserEnabled: boolean;
+  onToggleSmsParser: (enabled: boolean) => void;
+  onLockNow: () => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   isOpen,
+  initialTab = 'SETTINGS',
   onClose,
   syncStatus,
   onTriggerSync,
   onDataRestored,
+  onResetAllToZero,
   activeWorkspaceId,
+  smsParserEnabled,
+  onToggleSmsParser,
+  onLockNow,
 }) => {
+  const [activeTab, setActiveTab] = useState<'SYNC' | 'SETTINGS'>(initialTab);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState(false);
+
+  // Reset confirmation (no window.confirm)
+  const [confirmResetStep, setConfirmResetStep] = useState(false);
+
+  // Settings: PIN & Startup Lock
+  const [appLockOnStart, setAppLockOnStart] = useState(() => LocalStorageDB.getAppLockEnabled());
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinMsg, setPinMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setConfirmResetStep(false);
+      setPinMsg(null);
+      setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
+    }
+  }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
 
@@ -56,7 +90,9 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setImportStatus(`Created ${fileName} (${(blob.size / 1024).toFixed(1)} KB, ${manifest.receiptsCount} receipt photos archived)`);
+      setImportStatus(
+        `Created ${fileName} (${(blob.size / 1024).toFixed(1)} KB, ${manifest.receiptsCount} receipt photos archived)`
+      );
     } catch (err) {
       console.error(err);
       setImportStatus('Failed to generate Zip archive');
@@ -75,13 +111,12 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       if (res.success) {
         onDataRestored();
       }
-    } catch (err) {
+    } catch {
       setImportStatus('Error restoring from Zip archive.');
     } finally {
       setIsZipping(false);
     }
   };
-
 
   const handleDownloadBak = () => {
     const jsonStr = LocalStorageDB.generateBackupSnapshot();
@@ -146,9 +181,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
         }
 
         let importedCount = 0;
-        const existing = LocalStorageDB.getTransactions();
-        const categories = LocalStorageDB.getCategories();
-        const wallets = LocalStorageDB.getWallets();
+        const categories = LocalStorageDB.getCategories(activeWorkspaceId);
+        const wallets = LocalStorageDB.getWallets(activeWorkspaceId);
 
         for (let i = 1; i < lines.length; i++) {
           const parts = lines[i].split(',').map((p) => p.replace(/^"|"$/g, '').trim());
@@ -156,7 +190,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
             const dateStr = parts[0];
             const typeStr = parts[1] as any;
             const amt = parseFloat(parts[2]);
-            if (!isNaN(amt)) {
+            if (!isNaN(amt) && amt > 0) {
               const newTx: Transaction = {
                 id: `tx-csv-${Date.now()}-${i}`,
                 workspaceId: activeWorkspaceId,
@@ -174,201 +208,478 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 createdAt: Date.now(),
                 updatedAt: Date.now(),
               };
-              existing.unshift(newTx);
+              LocalStorageDB.addTransactionWithBalance(newTx);
               importedCount++;
             }
           }
         }
 
-        LocalStorageDB.saveTransactions(existing);
         setImportStatus(`Successfully migrated and imported ${importedCount} transactions from CSV!`);
         onDataRestored();
-      } catch (err) {
+      } catch {
         setImportStatus('Error importing CSV file.');
       }
     };
     reader.readAsText(file);
   };
 
+  const handleConfirmResetAll = () => {
+    onResetAllToZero();
+    setConfirmResetStep(false);
+    setImportStatus('All wallets and transactions cleanly reset to ₹0.');
+  };
+
+  const handleToggleAppLockOnStart = () => {
+    const next = !appLockOnStart;
+    setAppLockOnStart(next);
+    LocalStorageDB.setAppLockEnabled(next);
+  };
+
+  const handleChangePin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const activePin = LocalStorageDB.getAppPin();
+    if (currentPin !== activePin) {
+      setPinMsg({ type: 'error', text: 'Current PIN does not match.' });
+      return;
+    }
+    if (!/^\d{4}$/.test(newPin)) {
+      setPinMsg({ type: 'error', text: 'New PIN must be 4 digits.' });
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinMsg({ type: 'error', text: 'PIN confirmation does not match.' });
+      return;
+    }
+    LocalStorageDB.setAppPin(newPin);
+    setCurrentPin('');
+    setNewPin('');
+    setConfirmPin('');
+    setPinMsg({ type: 'success', text: '4-Digit PIN updated successfully.' });
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden my-6">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/80">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
+        {/* Sticky Header */}
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/90">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-              <Cloud className="w-4 h-4" />
+              {activeTab === 'SYNC' ? (
+                <Cloud className="w-4 h-4" />
+              ) : (
+                <Settings className="w-4 h-4" />
+              )}
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Google Drive Sync & Data Portability
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                {activeTab === 'SYNC'
+                  ? 'Google Drive Sync & Data Portability'
+                  : 'App Settings, Security & Reset'}
               </h3>
-              <p className="text-xs text-slate-500">
-                Zero-Firebase, WhatsApp-style hidden AppData storage
+              <p className="text-[11px] text-slate-500">
+                {activeTab === 'SYNC'
+                  ? 'Zero-Firebase, WhatsApp-style hidden AppData storage'
+                  : 'Manage PIN lock, SMS parser, and ₹0 ledger reset'}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
+            aria-label="Close modal"
             className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="p-6 space-y-5">
-          {/* Status Box */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Google Drive AppData Sync</span>
-              </div>
-              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
-                Active & Encrypted
-              </span>
-            </div>
+        {/* Tab Bar */}
+        <div className="shrink-0 flex border-b border-slate-100 bg-slate-50/50 px-5 pt-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('SETTINGS')}
+            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
+              activeTab === 'SETTINGS'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Settings &amp; Security</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('SYNC')}
+            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
+              activeTab === 'SYNC'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>Backup &amp; Drive Sync</span>
+          </button>
+        </div>
 
-            <div className="text-xs text-slate-600 space-y-1 pt-1">
-              <div className="flex justify-between">
-                <span>Account:</span>
-                <span className="font-mono text-slate-800 font-medium">
-                  {syncStatus.driveEmail || 'mujibrangrej28@gmail.com'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Last Synced:</span>
-                <span className="text-slate-700">
-                  {syncStatus.lastSyncedAt ? formatDate(syncStatus.lastSyncedAt, 'long') : 'Just now'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Encrypted Snapshot Size:</span>
-                <span className="font-mono text-slate-700">
-                  {(syncStatus.backupSizeBytes / 1024).toFixed(1)} KB
-                </span>
-              </div>
-            </div>
-
-            <button
-              onClick={onTriggerSync}
-              disabled={syncStatus.isSyncing}
-              className="w-full mt-2 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.isSyncing ? 'animate-spin' : ''}`} />
-              <span>{syncStatus.isSyncing ? 'Syncing to Drive AppData...' : 'Sync Now (WhatsApp-Style)'}</span>
-            </button>
-          </div>
-
-          {/* Anti-Corruption Notice */}
-          <div className="text-xs text-slate-500 bg-emerald-50/50 p-3 rounded-lg border border-emerald-100">
-            <strong>Anti-Corruption Guarantee:</strong> Before any cloud upload or sync, a local
-            atomic <code className="font-mono text-slate-700">.bak</code> snapshot is preserved.
-            Even if battery managers kill the task mid-sync, your local ledger remains untampered.
-          </div>
-
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {importStatus && (
             <div className="p-3 bg-emerald-600 text-white text-xs font-semibold rounded-lg text-center">
               {importStatus}
             </div>
           )}
 
-          {/* Backup & Portability Options */}
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            {/* WhatsApp-Style Zip Archive (DB + Receipts) */}
-            <button
-              onClick={handleDownloadZip}
-              disabled={isZipping}
-              className="p-3 rounded-xl border border-emerald-300 bg-emerald-50/50 hover:bg-emerald-100/60 text-left transition-colors flex flex-col gap-1 col-span-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-emerald-800">
-                  <Archive className="w-4 h-4 text-emerald-700" />
-                  <span className="text-xs font-bold">Download WhatsApp .zip Archive</span>
+          {activeTab === 'SYNC' ? (
+            <>
+              {/* Status Box */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <span>Google Drive AppData Sync</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
+                    Active &amp; Encrypted
+                  </span>
                 </div>
-                <span className="text-[10px] font-semibold text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
-                  DB + Receipts Folder
-                </span>
-              </div>
-              <span className="text-[11px] text-slate-500">
-                Creates complete portable .zip with database.json + compressed receipt images
-              </span>
-            </button>
 
-            <label className="p-3 rounded-xl border border-emerald-300 bg-emerald-50/30 hover:bg-emerald-100/40 text-left transition-colors flex flex-col gap-1 col-span-2 cursor-pointer">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-emerald-800">
-                  <FolderArchive className="w-4 h-4 text-emerald-700" />
-                  <span className="text-xs font-bold">Restore from .zip Archive</span>
+                <div className="text-xs text-slate-600 space-y-1 pt-1">
+                  <div className="flex justify-between">
+                    <span>Account:</span>
+                    <span className="font-mono text-slate-800 font-medium">
+                      {syncStatus.driveEmail || 'mujibrangrej28@gmail.com'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Last Synced:</span>
+                    <span className="text-slate-700">
+                      {syncStatus.lastSyncedAt
+                        ? formatDate(syncStatus.lastSyncedAt, 'long')
+                        : 'Just now'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Encrypted Snapshot Size:</span>
+                    <span className="font-mono text-slate-700">
+                      {(syncStatus.backupSizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
                 </div>
-                <span className="text-[10px] text-slate-400">Select Zip</span>
+
+                <button
+                  onClick={onTriggerSync}
+                  disabled={syncStatus.isSyncing}
+                  className="w-full mt-2 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.isSyncing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {syncStatus.isSyncing
+                      ? 'Syncing to Drive AppData...'
+                      : 'Sync Now (WhatsApp-Style)'}
+                  </span>
+                </button>
               </div>
-              <span className="text-[11px] text-slate-500">
-                Upload HisabKitab_DriveSync.zip to restore transactions and receipts
-              </span>
-              <input
-                ref={zipInputRef}
-                type="file"
-                accept=".zip"
-                onChange={handleZipFileUpload}
-                className="hidden"
-              />
-            </label>
 
-            <button
-              onClick={handleDownloadBak}
-              className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
-            >
-              <Download className="w-4 h-4 text-slate-600" />
-              <span className="text-xs font-bold text-slate-800">Download .bak</span>
-              <span className="text-[11px] text-slate-400">Encrypted DB snapshot</span>
-            </button>
+              {/* Anti-Corruption Notice */}
+              <div className="text-xs text-slate-500 bg-emerald-50/50 p-3 rounded-lg border border-emerald-100">
+                <strong>Anti-Corruption Guarantee:</strong> Before any cloud upload or sync, a local
+                atomic <code className="font-mono text-slate-700">.bak</code> snapshot is preserved.
+                Even if battery managers kill the task mid-sync, your local ledger remains untampered.
+              </div>
 
-            <label className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer">
-              <Upload className="w-4 h-4 text-slate-600" />
-              <span className="text-xs font-bold text-slate-800">Restore .bak</span>
-              <span className="text-[11px] text-slate-400">Upload and restore snapshot</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".bak,.json"
-                onChange={handleBakFileUpload}
-                className="hidden"
-              />
-            </label>
+              {/* Backup & Portability Options */}
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  onClick={handleDownloadZip}
+                  disabled={isZipping}
+                  className="p-3 rounded-xl border border-emerald-300 bg-emerald-50/50 hover:bg-emerald-100/60 text-left transition-colors flex flex-col gap-1 col-span-2 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-emerald-800">
+                      <Archive className="w-4 h-4 text-emerald-700" />
+                      <span className="text-xs font-bold">Download WhatsApp .zip Archive</span>
+                    </div>
+                    <span className="text-[10px] font-semibold text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
+                      DB + Receipts Folder
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Creates complete portable .zip with database.json + compressed receipt images
+                  </span>
+                </button>
 
-            <button
-              onClick={handleDownloadCsv}
-              className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-              <span className="text-xs font-bold text-slate-800">Export CSV</span>
-              <span className="text-[11px] text-slate-400">Open in Excel or Google Sheets</span>
-            </button>
+                <label className="p-3 rounded-xl border border-emerald-300 bg-emerald-50/30 hover:bg-emerald-100/40 text-left transition-colors flex flex-col gap-1 col-span-2 cursor-pointer">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-emerald-800">
+                      <FolderArchive className="w-4 h-4 text-emerald-700" />
+                      <span className="text-xs font-bold">Restore from .zip Archive</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">Select Zip</span>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Upload HisabKitab_DriveSync.zip to restore transactions and receipts
+                  </span>
+                  <input
+                    ref={zipInputRef}
+                    type="file"
+                    accept=".zip"
+                    onChange={handleZipFileUpload}
+                    className="hidden"
+                  />
+                </label>
 
-            <label className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer">
-              <Upload className="w-4 h-4 text-emerald-600" />
-              <span className="text-xs font-bold text-slate-800">Import CSV</span>
-              <span className="text-[11px] text-slate-400">Migrate from old bank or apps</span>
-              <input
-                ref={csvInputRef}
-                type="file"
-                accept=".csv"
-                onChange={handleCsvFileUpload}
-                className="hidden"
-              />
-            </label>
-          </div>
+                <button
+                  onClick={handleDownloadBak}
+                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
+                >
+                  <Download className="w-4 h-4 text-slate-600" />
+                  <span className="text-xs font-bold text-slate-800">Download .bak</span>
+                  <span className="text-[11px] text-slate-400">Encrypted DB snapshot</span>
+                </button>
 
-          <div className="flex justify-end pt-2 border-t border-slate-100">
-            <button
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800"
-            >
-              Close
-            </button>
-          </div>
+                <label className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer">
+                  <Upload className="w-4 h-4 text-slate-600" />
+                  <span className="text-xs font-bold text-slate-800">Restore .bak</span>
+                  <span className="text-[11px] text-slate-400">Upload and restore snapshot</span>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".bak,.json"
+                    onChange={handleBakFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  onClick={handleDownloadCsv}
+                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  <span className="text-xs font-bold text-slate-800">Export CSV</span>
+                  <span className="text-[11px] text-slate-400">Open in Excel or Sheets</span>
+                </button>
+
+                <label className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer">
+                  <Upload className="w-4 h-4 text-emerald-600" />
+                  <span className="text-xs font-bold text-slate-800">Import CSV</span>
+                  <span className="text-[11px] text-slate-400">Migrate old records</span>
+                  <input
+                    ref={csvInputRef}
+                    type="file"
+                    accept=".csv"
+                    onChange={handleCsvFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              {/* Reset All Data to ₹0 */}
+              <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  <span>Reset Ledger &amp; Cached Balances</span>
+                </div>
+                <p className="text-xs text-rose-800/80">
+                  Wipes all local transactions, recurring reminders, and sets every wallet and Total
+                  Household Balance cleanly back to <strong>₹0</strong>.
+                </p>
+
+                {!confirmResetStep ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetStep(true)}
+                    className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors shadow-xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset All Data to ₹0</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleConfirmResetAll}
+                      className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-lg transition-colors"
+                    >
+                      Confirm Wipe to ₹0
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetStep(false)}
+                      className="px-4 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Security & Lock Settings */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">App Security Lock</div>
+                      <div className="text-[11px] text-slate-500">
+                        Lock immediately with Fingerprint / Face / 4-digit PIN
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onLockNow();
+                    }}
+                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    Lock App Now
+                  </button>
+                </div>
+
+                <div className="h-px bg-slate-200" />
+
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Biometric / PIN Lock on Startup
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Require fingerprint or 4-digit PIN when opening the app
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleAppLockOnStart}
+                    className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
+                      appLockOnStart
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {appLockOnStart ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="h-px bg-slate-200" />
+
+                <form onSubmit={handleChangePin} className="space-y-2.5">
+                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Change 4-Digit Security PIN</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={currentPin}
+                      onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Current PIN"
+                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={newPin}
+                      onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="New PIN"
+                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={confirmPin}
+                      onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Confirm PIN"
+                      className="px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                  </div>
+                  {pinMsg && (
+                    <p
+                      className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 ${
+                        pinMsg.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {pinMsg.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{pinMsg.text}</span>
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    Update 4-Digit PIN
+                  </button>
+                </form>
+              </div>
+
+              {/* SMS Parser Setting */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-blue-600" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">Bank SMS Auto-Parser</div>
+                    <div className="text-[11px] text-slate-500">
+                      Parse Indian Bank &amp; UPI alerts locally
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleSmsParser(!smsParserEnabled)}
+                  className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
+                    smsParserEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {smsParserEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              {/* Shortcut to Backup & Restore inside Settings */}
+              <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-emerald-950">
+                      Backup, Restore &amp; Drive Sync
+                    </div>
+                    <div className="text-[11px] text-emerald-800/80">
+                      WhatsApp-style .zip archives, .bak snapshots &amp; Drive AppData
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('SYNC')}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Open Backup
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Sticky Footer */}
+        <div className="shrink-0 flex justify-end px-5 py-3 border-t border-slate-100 bg-white">
+          <button
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100"
+          >
+            Close
+          </button>
         </div>
       </div>
     </div>

@@ -3,42 +3,67 @@ import {
   Search,
   Filter,
   Trash2,
-  Edit2,
+  Pencil,
   ArrowUpRight,
   ArrowDownLeft,
-  Sparkles,
-  MessageSquare,
-  Receipt,
+  ArrowRightLeft,
   RotateCcw,
   Paperclip,
   X,
   Minimize2,
+  Receipt,
+  Download,
+  Upload,
+  Printer,
 } from 'lucide-react';
-import { Transaction, Category, Wallet, Member, ReceiptFileRecord } from '../types';
+import { Transaction, Category, Wallet, Member, ReceiptFileRecord, Language } from '../types';
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
 import { ImageCompressor } from '../utils/imageCompressor';
-
+import { getTranslation } from '../utils/i18n';
 
 interface TransactionListViewProps {
   transactions: Transaction[];
   categories: Category[];
   wallets: Wallet[];
   members: Member[];
+  lang?: Language;
+  onEditTransaction?: (tx: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
   onUndoDelete: () => void;
   canUndo: boolean;
   deletedTxTitle?: string;
+  onExportCsv?: () => void;
+  onImportCsv?: () => void;
+  onOpenReport?: () => void;
 }
+
+const FALLBACK_RECEIPT_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="440" viewBox="0 0 360 440">
+      <rect width="360" height="440" rx="16" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+      <rect x="28" y="28" width="304" height="48" rx="8" fill="#ecfdf5"/>
+      <text x="180" y="57" font-family="monospace" font-size="15" font-weight="bold" fill="#047857" text-anchor="middle">HISAB KITAB DIGITAL RECEIPT</text>
+      <line x1="28" y1="96" x2="332" y2="96" stroke="#cbd5e1" stroke-dasharray="4 4"/>
+      <text x="36" y="130" font-family="monospace" font-size="12" fill="#475569">Offline Scanned Bill Record</text>
+      <text x="36" y="160" font-family="monospace" font-size="12" fill="#64748b">Stored in Local Receipt Vault</text>
+    </svg>`
+  );
 
 export const TransactionListView: React.FC<TransactionListViewProps> = ({
   transactions,
   categories,
   wallets,
   members,
+  lang = 'en',
+  onEditTransaction,
   onDeleteTransaction,
   onUndoDelete,
   canUndo,
   deletedTxTitle,
+  onExportCsv,
+  onImportCsv,
+  onOpenReport,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('ALL');
@@ -56,7 +81,9 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
   const walletMap = new Map(wallets.map((w) => [w.id, w]));
   const memberMap = new Map(members.map((m) => [m.id, m]));
 
-  const filtered = transactions.filter((tx) => {
+  const sortedTransactions = [...transactions].sort((a, b) => b.timestamp - a.timestamp);
+
+  const filtered = sortedTransactions.filter((tx) => {
     if (selectedCategoryFilter !== 'ALL' && tx.categoryId !== selectedCategoryFilter) {
       return false;
     }
@@ -89,22 +116,67 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
     return true;
   });
 
-
   const totalPages = Math.ceil(filtered.length / pageSize) || 1;
   const paginatedList = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
     <div className="space-y-4">
+      {/* Ledger Export & Statement Bar */}
+      {(onExportCsv || onImportCsv || onOpenReport) && (
+        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              {getTranslation(lang, 'spaceLedgerTitle')}
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              {getTranslation(lang, 'spaceLedgerSub')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {onExportCsv && (
+              <button
+                type="button"
+                onClick={onExportCsv}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'exportCsv')}</span>
+              </button>
+            )}
+            {onImportCsv && (
+              <button
+                type="button"
+                onClick={onImportCsv}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'importCsv')}</span>
+              </button>
+            )}
+            {onOpenReport && (
+              <button
+                type="button"
+                onClick={onOpenReport}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors shadow-2xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'exportPdf')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Undo Notification Snackbar */}
       {canUndo && (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs animate-in fade-in slide-in-from-bottom-2">
+        <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs">
           <span>Deleted {deletedTxTitle || 'transaction'}.</span>
           <button
             onClick={onUndoDelete}
             className="flex items-center gap-1.5 font-bold text-emerald-400 hover:text-emerald-300 transition-colors uppercase tracking-wider text-[11px]"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Undo</span>
+            <span>{getTranslation(lang, 'undo')}</span>
           </button>
         </div>
       )}
@@ -118,7 +190,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by vendor, grocery item, note..."
+              placeholder={getTranslation(lang, 'searchPlaceholder')}
               className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
           </div>
@@ -130,10 +202,10 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
               onChange={(e) => setSelectedCategoryFilter(e.target.value)}
               className="w-full sm:w-auto px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
             >
-              <option value="ALL">All Categories</option>
+              <option value="ALL">{getTranslation(lang, 'allCategories')}</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {lang === 'hi' && c.hindiName ? `${c.name} (${c.hindiName})` : c.name}
                 </option>
               ))}
             </select>
@@ -144,9 +216,10 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
               onChange={(e) => setSelectedTypeFilter(e.target.value)}
               className="w-full sm:w-auto px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
             >
-              <option value="ALL">All Types</option>
-              <option value="EXPENSE">Expense</option>
-              <option value="INCOME">Income</option>
+              <option value="ALL">{getTranslation(lang, 'allTypes')}</option>
+              <option value="EXPENSE">{getTranslation(lang, 'expenseTab')}</option>
+              <option value="INCOME">{getTranslation(lang, 'incomeTab')}</option>
+              <option value="TRANSFER">{getTranslation(lang, 'transferTab')}</option>
               <option value="UDHAAR_GIVEN">Udhaar Given</option>
               <option value="UDHAAR_TAKEN">Udhaar Taken</option>
             </select>
@@ -162,7 +235,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
-              <span>Filter</span>
+              <span>{getTranslation(lang, 'filter')}</span>
             </button>
           </div>
         </div>
@@ -249,36 +322,48 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
         <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
           <span>
-            Showing <strong>{filtered.length}</strong> transactions
+            {getTranslation(lang, 'showingTransactions')} <strong>{filtered.length}</strong>
           </span>
-          <span>Page {currentPage} of {totalPages}</span>
+          <span>
+            Page {currentPage} of {totalPages}
+          </span>
         </div>
 
         {paginatedList.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
-            No transactions match the selected filters.
+            {getTranslation(lang, 'noTransactionsMatch')}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
             {paginatedList.map((tx) => {
               const cat = categoryMap.get(tx.categoryId);
               const wallet = walletMap.get(tx.walletId);
+              const destWallet = tx.destinationWalletId
+                ? walletMap.get(tx.destinationWalletId)
+                : undefined;
               const payer = memberMap.get(tx.paidByMemberId || '');
               const beneficiary = memberMap.get(tx.boughtForMemberId || '');
-              const isIncome = tx.type === 'INCOME';
+              const isIncome = tx.type === 'INCOME' || tx.type === 'UDHAAR_TAKEN';
+              const isTransfer = tx.type === 'TRANSFER';
 
               return (
                 <div
                   key={tx.id}
-                  className="px-5 py-3.5 flex items-center justify-between hover:bg-slate-50/70 transition-colors gap-3"
+                  className="px-4 sm:px-5 py-3.5 flex items-center justify-between hover:bg-slate-50/70 transition-colors gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isIncome ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'
+                        isTransfer
+                          ? 'bg-blue-100 text-blue-700'
+                          : isIncome
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {isIncome ? (
+                      {isTransfer ? (
+                        <ArrowRightLeft className="w-4 h-4 text-blue-600" />
+                      ) : isIncome ? (
                         <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
                       ) : (
                         <ArrowUpRight className="w-4 h-4 text-rose-600" />
@@ -286,9 +371,9 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                     </div>
 
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-bold text-slate-900 truncate">
-                          {tx.vendor || cat?.name || 'Expense'}
+                          {tx.vendor || cat?.name || (isTransfer ? 'Wallet Transfer' : 'Expense')}
                         </span>
                         {tx.isVoiceLogged && (
                           <span className="text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.2 rounded-md font-medium">
@@ -310,12 +395,12 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                               } else {
                                 setViewingReceipt({
                                   id: tx.id,
-                                  fileName: 'scanned_receipt.jpg',
-                                  compressedSizeBytes: 138000,
-                                  originalSizeBytes: 2400000,
-                                  compressionRatio: 94.25,
-                                  mimeType: 'image/jpeg',
-                                  dataUrl: 'https://images.unsplash.com/photo-1554415707-9e4466b88738?w=600&auto=format&fit=crop&q=80',
+                                  fileName: 'scanned_receipt.svg',
+                                  compressedSizeBytes: 12000,
+                                  originalSizeBytes: 120000,
+                                  compressionRatio: 90,
+                                  mimeType: 'image/svg+xml',
+                                  dataUrl: FALLBACK_RECEIPT_SVG,
                                   uploadedAt: tx.timestamp,
                                 });
                               }
@@ -332,9 +417,11 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                       <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 truncate">
                         <span>{formatDate(tx.timestamp, 'short')}</span>
                         <span>·</span>
-                        <span>{cat?.name || 'Category'}</span>
-                        <span>·</span>
-                        <span>{wallet?.name || 'Cash'}</span>
+                        <span>
+                          {isTransfer
+                            ? `${wallet?.name || 'Source'} → ${destWallet?.name || 'Destination'}`
+                            : `${cat?.name || 'Category'} · ${wallet?.name || 'Cash'}`}
+                        </span>
                         {payer && (
                           <>
                             <span>·</span>
@@ -351,27 +438,42 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right">
                       <span
                         className={`text-sm font-bold font-mono tabular-nums ${
-                          isIncome ? 'text-emerald-600' : 'text-slate-900'
+                          isTransfer
+                            ? 'text-blue-600'
+                            : isIncome
+                            ? 'text-emerald-600'
+                            : 'text-slate-900'
                         }`}
                       >
-                        {isIncome ? '+' : '-'} {formatIndianCurrency(tx.amount)}
+                        {isTransfer ? '⇄' : isIncome ? '+' : '-'} {formatIndianCurrency(tx.amount)}
                       </span>
                       {tx.note && (
-                        <span className="block text-[11px] text-slate-400 max-w-[150px] truncate">
+                        <span className="block text-[11px] text-slate-400 max-w-[140px] truncate">
                           {tx.note}
                         </span>
                       )}
                     </div>
 
-                    {/* Delete action */}
+                    {onEditTransaction && (
+                      <button
+                        type="button"
+                        onClick={() => onEditTransaction(tx)}
+                        title={getTranslation(lang, 'edit')}
+                        className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
                     <button
+                      type="button"
                       onClick={() => onDeleteTransaction(tx.id)}
-                      title="Delete entry"
-                      className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                      title={getTranslation(lang, 'delete')}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -453,7 +555,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                   onClick={() => setViewingReceipt(null)}
                   className="px-4 py-1.5 bg-slate-800 text-white rounded-lg hover:bg-slate-700 font-medium"
                 >
-                  Close
+                  {getTranslation(lang, 'close')}
                 </button>
               </div>
             </div>

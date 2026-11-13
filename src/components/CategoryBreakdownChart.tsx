@@ -1,23 +1,26 @@
 import React, { useState } from 'react';
-import { Edit2, AlertTriangle, CheckCircle2, TrendingUp, X, Sparkles } from 'lucide-react';
-import { Category, Transaction } from '../types';
+import { Edit2, AlertTriangle, X } from 'lucide-react';
+import { Category, Transaction, Language } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
+import { getTranslation } from '../utils/i18n';
 
 interface CategoryBreakdownChartProps {
   transactions: Transaction[];
   categories: Category[];
+  lang?: Language;
   onUpdateCategory?: (category: Category) => void;
 }
 
 export const CategoryBreakdownChart: React.FC<CategoryBreakdownChartProps> = ({
   transactions,
   categories,
+  lang = 'en',
   onUpdateCategory,
 }) => {
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [newBudgetInput, setNewBudgetInput] = useState<string>('');
 
-  // Filter for expenses in current month
+  // Filter for expenses in the selected period's transactions
   const expenses = transactions.filter((t) => t.type === 'EXPENSE');
   const totalExpense = expenses.reduce((acc, t) => acc + t.amount, 0);
 
@@ -65,25 +68,31 @@ export const CategoryBreakdownChart: React.FC<CategoryBreakdownChartProps> = ({
   if (activeCategories.length === 0) {
     return (
       <div className="p-6 text-center text-xs text-slate-500 bg-white rounded-xl border border-slate-200">
-        No expense records logged for category breakdown.
+        {getTranslation(lang, 'noExpenseRecordsForCategory')}
       </div>
     );
   }
 
   return (
     <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-2xs space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-bold text-slate-900">Spending by Category & Monthly Budgets</h3>
-            <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-              Smart Alerts
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center flex-wrap gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              {getTranslation(lang, 'categoryBreakdownTitle')}
+            </h3>
+            <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap">
+              {getTranslation(lang, 'smartAlerts')}
             </span>
           </div>
-          <p className="text-xs text-slate-500">Live household expenditures vs allocated spending caps</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {getTranslation(lang, 'categoryBreakdownSub')}
+          </p>
         </div>
-        <div className="text-right">
-          <span className="text-xs text-slate-400 block">Total Spent</span>
+        <div className="text-right shrink-0 whitespace-nowrap">
+          <span className="text-xs text-slate-400 block">
+            {getTranslation(lang, 'totalSpent')}
+          </span>
           <span className="text-sm font-bold font-mono text-slate-900 tabular-nums">
             {formatIndianCurrency(totalExpense)}
           </span>
@@ -124,28 +133,34 @@ export const CategoryBreakdownChart: React.FC<CategoryBreakdownChartProps> = ({
                   : 'border-slate-100 bg-slate-50/40 hover:bg-slate-50/80'
               }`}
             >
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                   <span
                     className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{ backgroundColor: item.colorHex }}
                   />
-                  <span className="font-semibold text-slate-800">{item.name}</span>
-                  <span className="text-slate-400 hidden sm:inline text-[11px]">({item.hindiName})</span>
+                  <span className="font-semibold text-slate-800">
+                    {lang === 'hi' && item.hindiName ? item.hindiName : item.name}
+                  </span>
+                  {lang !== 'hi' && item.hindiName && (
+                    <span className="text-slate-400 hidden sm:inline text-[11px]">
+                      ({item.hindiName})
+                    </span>
+                  )}
                   {isOverBudget && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">
-                      <AlertTriangle className="w-2.5 h-2.5" />
-                      Exceeded Limit
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded whitespace-nowrap">
+                      <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                      {getTranslation(lang, 'exceededLimit')}
                     </span>
                   )}
                   {isNearLimit && (
-                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
-                      Warning (80%+)
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded whitespace-nowrap">
+                      {getTranslation(lang, 'warningLimit')}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
                   <div className="text-right">
                     <span className="font-mono font-bold text-slate-900 tabular-nums">
                       {formatIndianCurrency(item.spent)}
@@ -181,12 +196,12 @@ export const CategoryBreakdownChart: React.FC<CategoryBreakdownChartProps> = ({
                 </div>
               ) : (
                 <div className="flex justify-between items-center text-[10px] text-slate-400">
-                  <span>{item.percentageOfTotal.toFixed(1)}% of total household expense</span>
+                  <span>{item.percentageOfTotal.toFixed(1)}%</span>
                   <button
                     onClick={() => handleOpenEdit(item)}
                     className="text-emerald-700 hover:underline cursor-pointer"
                   >
-                    + Set Monthly Budget
+                    {getTranslation(lang, 'setMonthlyBudget')}
                   </button>
                 </div>
               )}
@@ -246,13 +261,13 @@ export const CategoryBreakdownChart: React.FC<CategoryBreakdownChartProps> = ({
                   onClick={() => setEditingCategory(null)}
                   className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-800"
                 >
-                  Cancel
+                  {getTranslation(lang, 'cancel')}
                 </button>
                 <button
                   type="submit"
                   className="px-4 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 shadow-xs"
                 >
-                  Save Budget
+                  {getTranslation(lang, 'save')}
                 </button>
               </div>
             </form>

@@ -1,18 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   LayoutDashboard,
   ReceiptText,
   Users,
   HandCoins,
-  Repeat,
-  Calendar as CalendarIcon,
   Sparkles,
   CloudCheck,
-  ShieldCheck,
-  ArrowUpRight,
-  TrendingDown,
-  TrendingUp,
-  RotateCcw,
+  Mic,
 } from 'lucide-react';
 import {
   Workspace,
@@ -20,20 +14,24 @@ import {
   Member,
   Category,
   Transaction,
+  TransactionType,
   Subscription,
   SyncStatus,
   Language,
 } from './types';
 import { LocalStorageDB } from './db/storage';
 import { Header } from './components/Header';
-import { WalletBar } from './components/WalletBar';
+import { WalletBar, MonthYearFilter } from './components/WalletBar';
 import { CategoryBreakdownChart } from './components/CategoryBreakdownChart';
 import { FamilyKhataView } from './components/FamilyKhataView';
 import { UdhaarKhataView } from './components/UdhaarKhataView';
 import { RecurringView } from './components/RecurringView';
 import { CalendarView } from './components/CalendarView';
 import { TransactionListView } from './components/TransactionListView';
-import { QuickAddModal } from './components/QuickAddModal';
+import { QuickAddModal, ManualEntryPrefill } from './components/QuickAddModal';
+import { VoiceAiOverlay } from './components/VoiceAiOverlay';
+import { AskAiChatModal } from './components/AskAiChatModal';
+import { ManageSpacesModal } from './components/ManageSpacesModal';
 import { BankSmsModal } from './components/BankSmsModal';
 import { OcrReceiptModal } from './components/OcrReceiptModal';
 import { SyncBackupModal } from './components/SyncBackupModal';
@@ -43,40 +41,58 @@ import { ReportModal } from './components/ReportModal';
 import { WalletTransferModal } from './components/WalletTransferModal';
 import { AddMemberModal } from './components/AddMemberModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { formatIndianCurrency, formatDate } from './utils/formatters';
+import { RecentTransactionsPreview } from './components/RecentTransactionsPreview';
+import { formatDate } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 
 export default function App() {
   // Navigation & Localization
-  const [currentTab, setCurrentTab] = useState<'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'>('dashboard');
+  const [currentTab, setCurrentTab] = useState<
+    'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'
+  >('dashboard');
   const [lang, setLang] = useState<Language>('en');
   const [hideBalance, setHideBalance] = useState(false);
 
-  // Core Data States
+  // Selected Month/Year filter for Dashboard stats
+  const [selectedPeriod, setSelectedPeriod] = useState<MonthYearFilter>(() => {
+    const now = new Date();
+    return { month: now.getMonth(), year: now.getFullYear() };
+  });
+
+  // Core Data States (initialized via v3 migration check at ₹0, Personal Space)
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('ws-family');
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('ws-personal');
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
-    lastSyncedAt: Date.now() - 3600000,
+    lastSyncedAt: Date.now(),
     isSyncing: false,
     driveConnected: true,
     driveEmail: 'mujibrangrej28@gmail.com',
-    backupSizeBytes: 42800,
+    backupSizeBytes: 0,
     statusMessage: 'Synced to Google Drive AppData',
     pendingChangesCount: 0,
   });
 
   // Settings & Modals
   const [smsParserEnabled, setSmsParserEnabled] = useState(true);
-  const [isLocked, setIsLocked] = useState(false);
+  const [isLocked, setIsLocked] = useState(() => LocalStorageDB.getAppLockEnabled());
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [manualEntryPrefill, setManualEntryPrefill] = useState<ManualEntryPrefill | null>(null);
+
+  // Dedicated Google-Style Voice AI Overlay & Ask AI Chat & Manage Spaces
+  const [isVoiceOverlayOpen, setIsVoiceOverlayOpen] = useState(false);
+  const [isAskAiOpen, setIsAskAiOpen] = useState(false);
+  const [isManageSpacesOpen, setIsManageSpacesOpen] = useState(false);
+
   const [isSmsModalOpen, setIsSmsModalOpen] = useState(false);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [syncModalTab, setSyncModalTab] = useState<'SYNC' | 'SETTINGS'>('SETTINGS');
   const [isWidgetModalOpen, setIsWidgetModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -87,6 +103,7 @@ export default function App() {
 
   // Load initial data
   const loadData = () => {
+    LocalStorageDB.ensureMigrated();
     const ws = LocalStorageDB.getWorkspaces();
     const activeId = LocalStorageDB.getActiveWorkspaceId();
     setWorkspaces(ws);
@@ -106,10 +123,8 @@ export default function App() {
     // Anti-kill lifecycle sync hook: listen for visibility changes (onPause/onResume)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        // App backgrounded (onPause) - create local backup snapshot
         LocalStorageDB.generateBackupSnapshot();
       } else if (document.visibilityState === 'visible') {
-        // App foregrounded (onResume) - refresh status
         setSyncStatus(LocalStorageDB.getSyncStatus());
       }
     };
@@ -130,31 +145,56 @@ export default function App() {
     setSubscriptions(LocalStorageDB.getSubscriptions(id));
   };
 
+  // Customizable Space CRUD Handlers
+  const handleAddWorkspace = (name: string) => {
+    const created = LocalStorageDB.addWorkspace(name);
+    handleSelectWorkspace(created.id);
+    setWorkspaces(LocalStorageDB.getWorkspaces());
+  };
+
+  const handleRenameWorkspace = (id: string, newName: string) => {
+    LocalStorageDB.renameWorkspace(id, newName);
+    loadData();
+  };
+
+  const handleDeleteWorkspace = (id: string) => {
+    LocalStorageDB.deleteWorkspace(id);
+    loadData();
+  };
+
+  // Transaction CRUD with atomic wallet balance recalculation
   const handleSaveTransaction = (tx: Transaction) => {
-    LocalStorageDB.addTransaction(tx);
+    const scopedTx: Transaction = {
+      ...tx,
+      workspaceId: tx.workspaceId || activeWorkspaceId,
+    };
+    LocalStorageDB.addTransactionWithBalance(scopedTx);
+    loadData();
+  };
+
+  const handleUpdateTransaction = (tx: Transaction) => {
+    const scopedTx: Transaction = {
+      ...tx,
+      workspaceId: tx.workspaceId || activeWorkspaceId,
+    };
+    LocalStorageDB.updateTransactionWithBalance(scopedTx);
     loadData();
   };
 
   const handleDeleteTransaction = (id: string) => {
-    const target = transactions.find((t) => t.id === id);
-    if (target) {
-      setRecentlyDeletedTx(target);
-      LocalStorageDB.deleteTransaction(id);
+    const deleted = LocalStorageDB.deleteTransactionWithBalance(id);
+    if (deleted) {
+      setRecentlyDeletedTx(deleted);
       loadData();
     }
   };
 
   const handleUndoDelete = () => {
     if (recentlyDeletedTx) {
-      LocalStorageDB.addTransaction(recentlyDeletedTx);
+      LocalStorageDB.addTransactionWithBalance(recentlyDeletedTx);
       setRecentlyDeletedTx(null);
       loadData();
     }
-  };
-
-  const handleUpdateTransaction = (tx: Transaction) => {
-    LocalStorageDB.updateTransaction(tx);
-    loadData();
   };
 
   const handleUpdateCategory = (category: Category) => {
@@ -162,6 +202,68 @@ export default function App() {
     loadData();
   };
 
+  const handleUpdateWalletBalance = (walletId: string, newBalance: number) => {
+    LocalStorageDB.updateWalletBalance(walletId, newBalance);
+    loadData();
+  };
+
+  const handleRenameWallet = (walletId: string, newName: string) => {
+    LocalStorageDB.renameWallet(walletId, newName);
+    loadData();
+  };
+
+  const handleDeleteWallet = (walletId: string) => {
+    LocalStorageDB.deleteWallet(walletId, activeWorkspaceId);
+    loadData();
+  };
+
+  const handleCreateCustomWallet = (name: string): Wallet => {
+    const newWallet: Wallet = {
+      id: `w-custom-${Date.now()}`,
+      workspaceId: activeWorkspaceId,
+      name,
+      type: 'CASH',
+      initialBalance: 0,
+      colorHex: '#059669',
+      iconName: 'Wallet',
+      isExcludedFromTotal: false,
+      isArchived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    LocalStorageDB.addWallet(newWallet);
+    loadData();
+    return newWallet;
+  };
+
+  const handleCreateCustomCategory = (name: string, txType: TransactionType): Category => {
+    const catType: Category['type'] =
+      txType === 'INCOME'
+        ? 'INCOME'
+        : txType === 'UDHAAR_GIVEN' || txType === 'UDHAAR_TAKEN'
+        ? 'UDHAAR'
+        : 'EXPENSE';
+    const newCat: Category = {
+      id: `c-custom-${Date.now()}`,
+      workspaceId: activeWorkspaceId,
+      name,
+      hindiName: name,
+      type: catType,
+      iconName: 'Tag',
+      colorHex: '#0D9488',
+      isSystemDefault: false,
+      sortOrder: categories.length + 1,
+    };
+    LocalStorageDB.addCategory(newCat);
+    loadData();
+    return newCat;
+  };
+
+  const handleResetAllToZero = () => {
+    LocalStorageDB.resetAllDataToZero();
+    setRecentlyDeletedTx(null);
+    loadData();
+  };
 
   const handleSaveTransfer = (
     sourceWalletId: string,
@@ -169,12 +271,9 @@ export default function App() {
     amount: number,
     note?: string
   ) => {
-    const allWallets = LocalStorageDB.getWallets();
+    const allWallets = LocalStorageDB.getWallets(activeWorkspaceId);
     const src = allWallets.find((w) => w.id === sourceWalletId);
     const dst = allWallets.find((w) => w.id === destWalletId);
-    if (src) src.initialBalance -= amount;
-    if (dst) dst.initialBalance += amount;
-    LocalStorageDB.saveWallets(allWallets);
 
     const newTx: Transaction = {
       id: `tx-xfer-${Date.now()}`,
@@ -185,21 +284,19 @@ export default function App() {
       walletId: sourceWalletId,
       destinationWalletId: destWalletId,
       categoryId: categories[0]?.id || 'c-bills',
-      vendor: `Transfer to ${dst?.name || 'Wallet'}`,
+      vendor: `Transfer: ${src?.name || 'Source'} → ${dst?.name || 'Destination'}`,
       note: note || `Transferred from ${src?.name} to ${dst?.name}`,
       isVoiceLogged: false,
       isSmsParsed: false,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    LocalStorageDB.addTransaction(newTx);
+    LocalStorageDB.addTransactionWithBalance(newTx);
     loadData();
   };
 
   const handleAddWallet = (wallet: Wallet) => {
-    const allWallets = LocalStorageDB.getWallets();
-    allWallets.push(wallet);
-    LocalStorageDB.saveWallets(allWallets);
+    LocalStorageDB.addWallet(wallet);
     loadData();
   };
 
@@ -213,80 +310,206 @@ export default function App() {
   const handleTriggerSync = () => {
     setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
     setTimeout(() => {
+      const snapshotBytes = new Blob([LocalStorageDB.generateBackupSnapshot()]).size;
       const updated: SyncStatus = {
         ...syncStatus,
         isSyncing: false,
         lastSyncedAt: Date.now(),
-        backupSizeBytes: 44200,
+        backupSizeBytes: snapshotBytes,
         statusMessage: 'All records synced to hidden Google Drive AppData folder',
       };
       LocalStorageDB.saveSyncStatus(updated);
       setSyncStatus(updated);
-    }, 1200);
+    }, 800);
   };
 
-  // Financial calculations
-  const totalBalance = wallets
+  const openManualAddModal = () => {
+    setEditingTransaction(null);
+    setManualEntryPrefill(null);
+    setIsQuickAddOpen(true);
+  };
+
+  const openEditTransactionModal = (tx: Transaction) => {
+    setEditingTransaction(tx);
+    setManualEntryPrefill(null);
+    setIsQuickAddOpen(true);
+  };
+
+  const handleExportCsvDirect = () => {
+    const csvStr = LocalStorageDB.exportTransactionsToCsv(activeWorkspaceId);
+    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hisab_kitab_${activeWorkspaceId}_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Strict Space-scoped state (never mixes data across Spaces)
+  const scopedWallets = wallets.filter((w) => w.workspaceId === activeWorkspaceId);
+  const scopedMembers = members.filter((m) => m.workspaceId === activeWorkspaceId);
+  const scopedCategories = categories.filter((c) => c.workspaceId === activeWorkspaceId);
+  const scopedTransactions = transactions.filter((t) => t.workspaceId === activeWorkspaceId);
+  const scopedSubscriptions = subscriptions.filter((s) => s.workspaceId === activeWorkspaceId);
+
+  const activeWorkspace: Workspace =
+    workspaces.find((w) => w.id === activeWorkspaceId) ||
+    workspaces[0] || {
+      id: 'ws-personal',
+      name: 'Personal',
+      type: 'PERSONAL',
+      currency: 'INR',
+      createdAt: Date.now(),
+    };
+
+  // Build available Month/Year options (last 6 months + any months present in transactions + All Time)
+  const availablePeriods = useMemo<{ label: string; month: number; year: number }[]>(() => {
+    const monthNamesShort = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    const seen = new Set<string>();
+    const list: { label: string; month: number; year: number }[] = [];
+    const now = new Date();
+
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${d.getMonth()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({
+          label: `${monthNamesShort[d.getMonth()]} ${d.getFullYear()}`,
+          month: d.getMonth(),
+          year: d.getFullYear(),
+        });
+      }
+    }
+
+    scopedTransactions.forEach((tx) => {
+      const d = new Date(tx.timestamp);
+      const key = `${d.getFullYear()}-${d.getMonth()}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({
+          label: `${monthNamesShort[d.getMonth()]} ${d.getFullYear()}`,
+          month: d.getMonth(),
+          year: d.getFullYear(),
+        });
+      }
+    });
+
+    list.sort((a, b) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
+    list.push({
+      label: lang === 'hi' ? 'सभी महीने (All Time)' : 'All Time',
+      month: -1,
+      year: now.getFullYear(),
+    });
+    return list;
+  }, [scopedTransactions, lang]);
+
+  // Financial calculations scoped strictly to active Space & selected period
+  const totalBalance = scopedWallets
     .filter((w) => !w.isExcludedFromTotal)
     .reduce((acc, w) => acc + w.initialBalance, 0);
 
-  const monthlyExpense = transactions
+  const periodTransactions = useMemo(() => {
+    if (selectedPeriod.month === -1) return scopedTransactions;
+    return scopedTransactions.filter((t) => {
+      const d = new Date(t.timestamp);
+      return d.getMonth() === selectedPeriod.month && d.getFullYear() === selectedPeriod.year;
+    });
+  }, [scopedTransactions, selectedPeriod]);
+
+  const monthlyExpense = periodTransactions
     .filter((t) => t.type === 'EXPENSE')
     .reduce((acc, t) => acc + t.amount, 0);
 
-  const monthlyIncome = transactions
+  const monthlyIncome = periodTransactions
     .filter((t) => t.type === 'INCOME')
     .reduce((acc, t) => acc + t.amount, 0);
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-24 lg:pb-8 antialiased selection:bg-emerald-500 selection:text-white">
-      {/* Top Header */}
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-28 antialiased selection:bg-emerald-500 selection:text-white">
+      {/* Top Header (No duplicate tab bar, no mic icon, no shield icon) */}
       <Header
-        currentTab={currentTab}
-        onTabChange={(t) => setCurrentTab(t as any)}
         lang={lang}
         onToggleLang={() => setLang((l) => (l === 'en' ? 'hi' : 'en'))}
-        syncStatus={syncStatus}
-        onOpenSync={() => setIsSyncModalOpen(true)}
-        onOpenQuickAdd={() => setIsQuickAddOpen(true)}
-        onOpenSmsParser={() => setIsSmsModalOpen(true)}
-        onOpenOcr={() => setIsOcrModalOpen(true)}
-        onOpenReport={() => setIsReportModalOpen(true)}
+        onOpenSettings={() => {
+          setSyncModalTab('SETTINGS');
+          setIsSyncModalOpen(true);
+        }}
         onOpenWidget={() => setIsWidgetModalOpen(true)}
-        isLocked={isLocked}
-        onToggleLock={() => setIsLocked((prev) => !prev)}
       />
 
-      {/* Wallet Bar & Workspace Selector */}
+      {/* Wallet Bar & Customizable Space Selector */}
       <WalletBar
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         onSelectWorkspace={handleSelectWorkspace}
-        wallets={wallets}
+        onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
+        wallets={scopedWallets}
         totalBalance={totalBalance}
         monthlyExpense={monthlyExpense}
         monthlyIncome={monthlyIncome}
         hideBalance={hideBalance}
         onToggleHideBalance={() => setHideBalance((h) => !h)}
         lang={lang}
+        selectedPeriod={selectedPeriod}
+        availablePeriods={availablePeriods}
+        onSelectPeriod={setSelectedPeriod}
+        onOpenManualAdd={openManualAddModal}
         onOpenSmsParser={() => setIsSmsModalOpen(true)}
         onOpenOcr={() => setIsOcrModalOpen(true)}
-        onExportCsv={() => setIsSyncModalOpen(true)}
-        onImportCsv={() => setIsSyncModalOpen(true)}
         onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
+        onUpdateWalletBalance={handleUpdateWalletBalance}
+        onRenameWallet={handleRenameWallet}
+        onDeleteWallet={handleDeleteWallet}
       />
 
       {/* Main Viewport Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5">
         {/* Tab 1: Dashboard Overview */}
         {currentTab === 'dashboard' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-              {/* Left Column: Spending Breakdown Donut / Bars */}
+          <div className="space-y-5">
+            {recentlyDeletedTx && recentlyDeletedTx.workspaceId === activeWorkspaceId && (
+              <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs">
+                <span>
+                  Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.note || 'transaction'}.
+                </span>
+                <button
+                  onClick={handleUndoDelete}
+                  className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px]"
+                >
+                  {getTranslation(lang, 'undo')}
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+              {/* Primary Dashboard Flow: Recent Transactions (Last 4 Entries) directly below summary cards */}
+              <div className="lg:col-span-2 space-y-4">
+                <RecentTransactionsPreview
+                  transactions={scopedTransactions}
+                  categories={scopedCategories}
+                  wallets={scopedWallets}
+                  members={scopedMembers}
+                  lang={lang}
+                  onViewAll={() => setCurrentTab('transactions')}
+                  onAddManualEntry={openManualAddModal}
+                  onEditTransaction={openEditTransactionModal}
+                  onDeleteTransaction={handleDeleteTransaction}
+                />
+              </div>
+
+              {/* Secondary Column: Category Breakdown & Drive AppData Status */}
               <div className="lg:col-span-1 space-y-4">
                 <CategoryBreakdownChart
-                  transactions={transactions}
-                  categories={categories}
+                  transactions={periodTransactions}
+                  categories={scopedCategories}
+                  lang={lang}
                   onUpdateCategory={handleUpdateCategory}
                 />
 
@@ -295,37 +518,24 @@ export default function App() {
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                       <CloudCheck className="w-4 h-4 text-emerald-600" />
-                      <span>Drive AppData Sync</span>
+                      <span>{getTranslation(lang, 'driveSync')}</span>
                     </span>
                     <button
                       onClick={handleTriggerSync}
                       disabled={syncStatus.isSyncing}
                       className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 disabled:opacity-50"
                     >
-                      {syncStatus.isSyncing ? 'Syncing...' : 'Sync Now'}
+                      {syncStatus.isSyncing ? 'Syncing...' : getTranslation(lang, 'syncNow')}
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Local database checkpointed to encrypted snapshot. Survives aggressive OEM battery killers.
+                    {getTranslation(lang, 'driveSyncSub')}
                   </p>
                   <div className="text-[10px] text-slate-400 font-mono">
-                    Last backup: {syncStatus.lastSyncedAt ? formatDate(syncStatus.lastSyncedAt, 'time') : 'Recent'}
+                    {getTranslation(lang, 'lastBackup')}:{' '}
+                    {syncStatus.lastSyncedAt ? formatDate(syncStatus.lastSyncedAt, 'time') : 'Recent'}
                   </div>
                 </div>
-              </div>
-
-              {/* Right 2 Columns: Recent Transactions & Quick Ledger Actions */}
-              <div className="lg:col-span-2 space-y-4">
-                <TransactionListView
-                  transactions={transactions}
-                  categories={categories}
-                  wallets={wallets}
-                  members={members}
-                  onDeleteTransaction={handleDeleteTransaction}
-                  onUndoDelete={handleUndoDelete}
-                  canUndo={Boolean(recentlyDeletedTx)}
-                  deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
-                />
               </div>
             </div>
           </div>
@@ -334,24 +544,36 @@ export default function App() {
         {/* Tab 2: Full Transactions Ledger */}
         {currentTab === 'transactions' && (
           <TransactionListView
-            transactions={transactions}
-            categories={categories}
-            wallets={wallets}
-            members={members}
+            key={activeWorkspaceId}
+            transactions={scopedTransactions}
+            categories={scopedCategories}
+            wallets={scopedWallets}
+            members={scopedMembers}
+            lang={lang}
+            onEditTransaction={openEditTransactionModal}
             onDeleteTransaction={handleDeleteTransaction}
             onUndoDelete={handleUndoDelete}
             canUndo={Boolean(recentlyDeletedTx)}
             deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
+            onExportCsv={handleExportCsvDirect}
+            onImportCsv={() => {
+              setSyncModalTab('SYNC');
+              setIsSyncModalOpen(true);
+            }}
+            onOpenReport={() => setIsReportModalOpen(true)}
           />
         )}
 
         {/* Tab 3: Family Khata (Member-wise Isolation) */}
         {currentTab === 'family' && (
           <FamilyKhataView
-            members={members}
-            transactions={transactions}
-            categories={categories}
-            wallets={wallets}
+            key={activeWorkspaceId}
+            members={scopedMembers}
+            transactions={scopedTransactions}
+            categories={scopedCategories}
+            wallets={scopedWallets}
+            activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
             onOpenAddMember={() => setIsAddMemberModalOpen(true)}
             onAddTransaction={handleSaveTransaction}
           />
@@ -360,10 +582,12 @@ export default function App() {
         {/* Tab 4: Udhaar Khata (Lending & Borrowing Ledger) */}
         {currentTab === 'udhaar' && (
           <UdhaarKhataView
-            transactions={transactions}
-            wallets={wallets}
-            categories={categories}
+            key={activeWorkspaceId}
+            transactions={scopedTransactions}
+            wallets={scopedWallets}
+            categories={scopedCategories}
             activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
             onUpdateTransaction={handleUpdateTransaction}
             onAddTransaction={handleSaveTransaction}
           />
@@ -372,10 +596,11 @@ export default function App() {
         {/* Tab 5: Recurring EMIs & Rent */}
         {currentTab === 'recurring' && (
           <RecurringView
-            subscriptions={subscriptions}
-            wallets={wallets}
-            categories={categories}
-            members={members}
+            key={activeWorkspaceId}
+            subscriptions={scopedSubscriptions}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            members={scopedMembers}
             activeWorkspaceId={activeWorkspaceId}
             onUpdateSubscription={(sub) => {
               const all = LocalStorageDB.getSubscriptions();
@@ -397,154 +622,252 @@ export default function App() {
         {/* Tab 6: Calendar View */}
         {currentTab === 'calendar' && (
           <CalendarView
-            transactions={transactions}
-            categories={categories}
-            wallets={wallets}
+            key={activeWorkspaceId}
+            transactions={scopedTransactions}
+            categories={scopedCategories}
+            wallets={scopedWallets}
           />
         )}
       </main>
 
-      {/* Floating Bottom Quick Action for Mobile Ergonomics */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] flex items-center justify-around">
+      {/* ONE Floating Circular Voice AI Button (FAB) at Bottom-Right above Bottom Navigation Bar */}
+      {!isLocked && (
         <button
-          onClick={() => setCurrentTab('dashboard')}
-          className={`flex flex-col items-center gap-0.5 ${
-            currentTab === 'dashboard' ? 'text-emerald-700 font-bold' : 'text-slate-500'
-          }`}
+          type="button"
+          onClick={() => setIsVoiceOverlayOpen(true)}
+          title={getTranslation(lang, 'voiceAiTitle')}
+          aria-label={getTranslation(lang, 'voiceAiTitle')}
+          className="fixed bottom-20 right-4 sm:right-6 z-40 w-14 h-14 rounded-full bg-slate-900 hover:bg-slate-800 text-emerald-400 flex items-center justify-center shadow-xl border-2 border-emerald-500/40 active:scale-95 transition-all cursor-pointer"
         >
-          <LayoutDashboard className="w-5 h-5" />
-          <span className="text-[10px]">Dashboard</span>
+          <Mic className="w-6 h-6" />
         </button>
+      )}
 
-        <button
-          onClick={() => setCurrentTab('transactions')}
-          className={`flex flex-col items-center gap-0.5 ${
-            currentTab === 'transactions' ? 'text-emerald-700 font-bold' : 'text-slate-500'
-          }`}
+      {/* Sole Bottom Navigation Bar (Dashboard, Ledger, Center Ask AI Sparkle, Family, Udhaar) */}
+      {!isLocked && (
+        <nav
+          aria-label="Primary Bottom Navigation"
+          className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]"
         >
-          <ReceiptText className="w-5 h-5" />
-          <span className="text-[10px]">Ledger</span>
-        </button>
+          <div className="max-w-lg mx-auto flex items-center justify-around">
+            <button
+              type="button"
+              onClick={() => setCurrentTab('dashboard')}
+              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                currentTab === 'dashboard' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <LayoutDashboard className="w-5 h-5" />
+              <span className="text-[10px]">{getTranslation(lang, 'dashboard')}</span>
+            </button>
 
-        {/* Center Quick Add Action */}
-        <button
-          onClick={() => setIsQuickAddOpen(true)}
-          className="w-12 h-12 -mt-5 bg-emerald-600 text-white rounded-full flex items-center justify-center shadow-lg active:scale-95 transition-transform"
-        >
-          <Sparkles className="w-6 h-6" />
-        </button>
+            <button
+              type="button"
+              onClick={() => setCurrentTab('transactions')}
+              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                currentTab === 'transactions' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <ReceiptText className="w-5 h-5" />
+              <span className="text-[10px]">{getTranslation(lang, 'ledger')}</span>
+            </button>
 
-        <button
-          onClick={() => setCurrentTab('family')}
-          className={`flex flex-col items-center gap-0.5 ${
-            currentTab === 'family' ? 'text-emerald-700 font-bold' : 'text-slate-500'
-          }`}
-        >
-          <Users className="w-5 h-5" />
-          <span className="text-[10px]">Family</span>
-        </button>
+            {/* Center Green Sparkle Button strictly for Ask AI Chat */}
+            <div className="flex flex-col items-center -mt-5">
+              <button
+                type="button"
+                onClick={() => setIsAskAiOpen(true)}
+                title={getTranslation(lang, 'askAiTitle')}
+                aria-label={getTranslation(lang, 'askAiTitle')}
+                className="w-12 h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full flex items-center justify-center shadow-lg border-2 border-white active:scale-95 transition-transform cursor-pointer"
+              >
+                <Sparkles className="w-5 h-5" />
+              </button>
+              <span className="text-[9px] font-semibold text-emerald-700 mt-0.5">
+                {getTranslation(lang, 'askAi')}
+              </span>
+            </div>
 
-        <button
-          onClick={() => setCurrentTab('udhaar')}
-          className={`flex flex-col items-center gap-0.5 ${
-            currentTab === 'udhaar' ? 'text-emerald-700 font-bold' : 'text-slate-500'
-          }`}
-        >
-          <HandCoins className="w-5 h-5" />
-          <span className="text-[10px]">Udhaar</span>
-        </button>
-      </div>
+            <button
+              type="button"
+              onClick={() => setCurrentTab('family')}
+              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                currentTab === 'family' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Users className="w-5 h-5" />
+              <span className="text-[10px]">{getTranslation(lang, 'family')}</span>
+            </button>
 
-      {/* Modals & Dialogs */}
-      <QuickAddModal
-        isOpen={isQuickAddOpen}
-        onClose={() => setIsQuickAddOpen(false)}
-        wallets={wallets}
-        members={members}
-        categories={categories}
-        activeWorkspaceId={activeWorkspaceId}
-        onSaveTransaction={handleSaveTransaction}
-      />
+            <button
+              type="button"
+              onClick={() => setCurrentTab('udhaar')}
+              className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
+                currentTab === 'udhaar' ? 'text-emerald-700 font-bold' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <HandCoins className="w-5 h-5" />
+              <span className="text-[10px]">{getTranslation(lang, 'udhaar')}</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
-      <BankSmsModal
-        isOpen={isSmsModalOpen}
-        onClose={() => setIsSmsModalOpen(false)}
-        wallets={wallets}
-        categories={categories}
-        activeWorkspaceId={activeWorkspaceId}
-        smsParserEnabled={smsParserEnabled}
-        onToggleSmsParser={setSmsParserEnabled}
-        onSaveTransaction={handleSaveTransaction}
-      />
+      {/* Modals & Overlays (suppressed while locked) */}
+      {!isLocked && (
+        <>
+          {/* Separate Manual Entry & Edit Transaction Modal (No Voice AI inside) */}
+          <QuickAddModal
+            key={`qa-${activeWorkspaceId}`}
+            isOpen={isQuickAddOpen}
+            onClose={() => {
+              setIsQuickAddOpen(false);
+              setEditingTransaction(null);
+              setManualEntryPrefill(null);
+            }}
+            wallets={scopedWallets}
+            members={scopedMembers}
+            categories={scopedCategories}
+            activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
+            editingTransaction={editingTransaction}
+            initialPrefill={manualEntryPrefill}
+            onSaveTransaction={handleSaveTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
+            onCreateCustomWallet={handleCreateCustomWallet}
+            onCreateCustomCategory={handleCreateCustomCategory}
+          />
 
-      <OcrReceiptModal
-        isOpen={isOcrModalOpen}
-        onClose={() => setIsOcrModalOpen(false)}
-        wallets={wallets}
-        categories={categories}
-        activeWorkspaceId={activeWorkspaceId}
-        onSaveTransaction={handleSaveTransaction}
-      />
+          {/* Google-Style Voice AI Bottom Overlay */}
+          <VoiceAiOverlay
+            isOpen={isVoiceOverlayOpen}
+            onClose={() => setIsVoiceOverlayOpen(false)}
+            wallets={scopedWallets}
+            members={scopedMembers}
+            categories={scopedCategories}
+            activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
+            onConfirmSave={handleSaveTransaction}
+            onEditInManualForm={(prefill) => {
+              setIsVoiceOverlayOpen(false);
+              setEditingTransaction(null);
+              setManualEntryPrefill(prefill);
+              setIsQuickAddOpen(true);
+            }}
+          />
 
-      <SyncBackupModal
-        isOpen={isSyncModalOpen}
-        onClose={() => setIsSyncModalOpen(false)}
-        syncStatus={syncStatus}
-        onTriggerSync={handleTriggerSync}
-        onDataRestored={loadData}
-        activeWorkspaceId={activeWorkspaceId}
-      />
+          {/* Ask AI Financial Assistant Modal (Center Green Sparkle Button) */}
+          <AskAiChatModal
+            isOpen={isAskAiOpen}
+            onClose={() => setIsAskAiOpen(false)}
+            workspace={activeWorkspace}
+            totalBalance={totalBalance}
+            monthlyExpense={monthlyExpense}
+            monthlyIncome={monthlyIncome}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            transactions={scopedTransactions}
+            lang={lang}
+          />
 
-      {/* Phase 2: Home Screen Quick Add Widget Modal */}
-      <AppWidgetModal
-        isOpen={isWidgetModalOpen}
-        onClose={() => setIsWidgetModalOpen(false)}
-        wallets={wallets}
-        categories={categories}
-        members={members}
-        activeWorkspaceId={activeWorkspaceId}
-        totalBalance={totalBalance}
-        monthlyExpense={monthlyExpense}
-        onSaveTransaction={handleSaveTransaction}
-      />
+          {/* Manage Spaces Modal */}
+          <ManageSpacesModal
+            isOpen={isManageSpacesOpen}
+            onClose={() => setIsManageSpacesOpen(false)}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
+            onSelectWorkspace={handleSelectWorkspace}
+            onAddWorkspace={handleAddWorkspace}
+            onRenameWorkspace={handleRenameWorkspace}
+            onDeleteWorkspace={handleDeleteWorkspace}
+          />
 
-      {/* Phase 2: Printable PDF Statement & Excel Export Modal */}
-      <ReportModal
-        isOpen={isReportModalOpen}
-        onClose={() => setIsReportModalOpen(false)}
-        workspace={workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0]}
-        transactions={transactions}
-        categories={categories}
-        wallets={wallets}
-        members={members}
-      />
+          <BankSmsModal
+            key={`sms-${activeWorkspaceId}`}
+            isOpen={isSmsModalOpen}
+            onClose={() => setIsSmsModalOpen(false)}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            activeWorkspaceId={activeWorkspaceId}
+            smsParserEnabled={smsParserEnabled}
+            onToggleSmsParser={setSmsParserEnabled}
+            onSaveTransaction={handleSaveTransaction}
+          />
 
-      {/* Phase 2: Inter-Wallet Transfer & Add Wallet Modal */}
-      <WalletTransferModal
-        isOpen={isTransferModalOpen}
-        onClose={() => setIsTransferModalOpen(false)}
-        wallets={wallets}
-        activeWorkspaceId={activeWorkspaceId}
-        onSaveTransfer={handleSaveTransfer}
-        onAddWallet={handleAddWallet}
-      />
+          <OcrReceiptModal
+            key={`ocr-${activeWorkspaceId}`}
+            isOpen={isOcrModalOpen}
+            onClose={() => setIsOcrModalOpen(false)}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            activeWorkspaceId={activeWorkspaceId}
+            onSaveTransaction={handleSaveTransaction}
+          />
 
-      {/* Phase 2: Add Family Member Modal */}
-      <AddMemberModal
-        isOpen={isAddMemberModalOpen}
-        onClose={() => setIsAddMemberModalOpen(false)}
-        activeWorkspaceId={activeWorkspaceId}
-        onAddMember={handleAddMember}
-      />
+          <SyncBackupModal
+            isOpen={isSyncModalOpen}
+            initialTab={syncModalTab}
+            onClose={() => setIsSyncModalOpen(false)}
+            syncStatus={syncStatus}
+            onTriggerSync={handleTriggerSync}
+            onDataRestored={loadData}
+            onResetAllToZero={handleResetAllToZero}
+            activeWorkspaceId={activeWorkspaceId}
+            smsParserEnabled={smsParserEnabled}
+            onToggleSmsParser={setSmsParserEnabled}
+            onLockNow={() => setIsLocked(true)}
+          />
 
-      {/* Offline Status Toast */}
-      <OfflineIndicator />
+          <AppWidgetModal
+            key={`widget-${activeWorkspaceId}`}
+            isOpen={isWidgetModalOpen}
+            onClose={() => setIsWidgetModalOpen(false)}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            members={scopedMembers}
+            activeWorkspaceId={activeWorkspaceId}
+            totalBalance={totalBalance}
+            monthlyExpense={monthlyExpense}
+            onSaveTransaction={handleSaveTransaction}
+          />
 
-      {/* Biometric Lock Guard */}
-      <BiometricModal
-        isOpen={isLocked}
-        onUnlock={() => setIsLocked(false)}
-      />
+          <ReportModal
+            key={`report-${activeWorkspaceId}`}
+            isOpen={isReportModalOpen}
+            onClose={() => setIsReportModalOpen(false)}
+            workspace={activeWorkspace}
+            transactions={scopedTransactions}
+            categories={scopedCategories}
+            wallets={scopedWallets}
+            members={scopedMembers}
+          />
+
+          <WalletTransferModal
+            key={`xfer-${activeWorkspaceId}`}
+            isOpen={isTransferModalOpen}
+            onClose={() => setIsTransferModalOpen(false)}
+            wallets={scopedWallets}
+            activeWorkspaceId={activeWorkspaceId}
+            initialTab="NEW_WALLET"
+            onSaveTransfer={handleSaveTransfer}
+            onAddWallet={handleAddWallet}
+          />
+
+          <AddMemberModal
+            key={`member-${activeWorkspaceId}`}
+            isOpen={isAddMemberModalOpen}
+            onClose={() => setIsAddMemberModalOpen(false)}
+            activeWorkspaceId={activeWorkspaceId}
+            onAddMember={handleAddMember}
+          />
+
+          <OfflineIndicator />
+        </>
+      )}
+
+      {/* Biometric Lock Guard (highest z-index, cannot be bypassed) */}
+      <BiometricModal isOpen={isLocked} onUnlock={() => setIsLocked(false)} />
     </div>
   );
 }

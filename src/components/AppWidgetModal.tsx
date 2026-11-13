@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Wallet, Category, Transaction, Member } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
+import { BrandLogo } from './BrandLogo';
 
 interface AppWidgetModalProps {
   isOpen: boolean;
@@ -152,9 +153,7 @@ export const AppWidgetModal: React.FC<AppWidgetModalProps> = ({
             {/* Widget Top Bar */}
             <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
-                <div className="w-6 h-6 rounded-md bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
-                  HK
-                </div>
+                <BrandLogo size="sm" />
                 <span className="text-xs font-bold text-slate-200 tracking-tight">
                   Hisab Kitab Widget
                 </span>
