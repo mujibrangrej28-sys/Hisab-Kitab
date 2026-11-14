@@ -715,7 +715,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-10">
+    <div className="space-y-3 pb-28">
       <input
         ref={formPhotoInputRef}
         type="file"
@@ -930,17 +930,17 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
            ===================================================================== */
         <>
           {/* 1. Balance Card (Total, Cash/Bank Editable Pills, Income/Expense, Udhaar Strip) */}
-          <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-3.5">
-            <div className="text-center pb-3 border-b border-slate-100">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+          <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-xs space-y-2.5">
+            <div className="text-center pb-2.5 border-b border-slate-100">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 {isHi ? 'कुल बैलेंस' : 'Total Balance'}
               </p>
-              <p className="text-3xl font-black text-slate-900 mt-1 tracking-tight font-mono tabular-nums">
+              <p className="text-2xl sm:text-3xl font-black text-slate-900 mt-0.5 tracking-tight font-mono tabular-nums">
                 {formatIndianCurrency(totalBalance)}
               </p>
 
               {/* Cash vs Bank/UPI Interactive Edit Pills */}
-              <div className="grid grid-cols-2 gap-2 mt-3">
+              <div className="grid grid-cols-2 gap-2 mt-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -948,7 +948,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                     setWalletBalanceInput(String(cashBalance));
                   }}
                   aria-label="Edit Cash Balance"
-                  className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-slate-50 hover:bg-emerald-50/60 border border-slate-200 text-left transition-colors cursor-pointer"
+                  className="flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-emerald-50/60 border border-slate-200 text-left transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <span className="text-[10px] font-bold text-slate-500 block">
@@ -968,7 +968,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                     setWalletBalanceInput(String(onlineBalance));
                   }}
                   aria-label="Edit Bank UPI Balance"
-                  className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-slate-50 hover:bg-blue-50/60 border border-slate-200 text-left transition-colors cursor-pointer"
+                  className="flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-blue-50/60 border border-slate-200 text-left transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <span className="text-[10px] font-bold text-slate-500 block">
@@ -1025,56 +1025,56 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             </div>
 
             {/* Income & Expense Row */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-emerald-50/80 border border-emerald-100 rounded-2xl p-3 text-center">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="bg-emerald-50/80 border border-emerald-100 rounded-2xl py-2 px-3 text-center">
                 <p className="text-[11px] font-bold text-emerald-800">
                   {isHi ? 'कुल आया' : 'Money In'}
                 </p>
-                <p className="text-lg font-black text-emerald-700 mt-0.5 font-mono tabular-nums">
+                <p className="text-base sm:text-lg font-black text-emerald-700 mt-0.5 font-mono tabular-nums">
                   {formatIndianCurrency(totalIncome)}
                 </p>
               </div>
-              <div className="bg-rose-50/80 border border-rose-100 rounded-2xl p-3 text-center">
+              <div className="bg-rose-50/80 border border-rose-100 rounded-2xl py-2 px-3 text-center">
                 <p className="text-[11px] font-bold text-rose-800">
                   {isHi ? 'कुल गया' : 'Money Out'}
                 </p>
-                <p className="text-lg font-black text-rose-700 mt-0.5 font-mono tabular-nums">
+                <p className="text-base sm:text-lg font-black text-rose-700 mt-0.5 font-mono tabular-nums">
                   {formatIndianCurrency(totalExpense)}
                 </p>
               </div>
             </div>
 
-            {/* Third Summary Strip: 🤝 उधार बाकी: लेना ₹0 | देना ₹0 */}
+            {/* Single-line Non-Wrapping Strip: 🤝 उधार बाकी: लेना ₹0 | देना ₹0 */}
             <button
               type="button"
               onClick={() => onChangeSubTab('UDHAAR')}
-              className="w-full py-2.5 px-3.5 rounded-2xl bg-amber-50/90 hover:bg-amber-100/80 border border-amber-200/90 flex items-center justify-between text-xs font-bold text-amber-950 transition-colors cursor-pointer"
+              className="w-full py-2 px-3 rounded-2xl bg-amber-50/90 hover:bg-amber-100/80 border border-amber-200/90 flex items-center justify-between whitespace-nowrap text-xs font-bold text-amber-950 transition-colors cursor-pointer gap-2"
             >
-              <span className="flex items-center gap-1.5">
+              <span className="flex items-center gap-1 shrink-0">
                 <span>🤝</span>
                 <span>{isHi ? 'उधार बाकी:' : 'Pending Udhaar:'}</span>
               </span>
-              <span className="font-mono font-black tabular-nums">
+              <span className="font-mono font-black tabular-nums whitespace-nowrap">
                 {isHi ? 'लेना' : 'Receive'} {formatIndianCurrency(pendingUdhaarToReceive)}{' '}
-                <span className="text-amber-400 mx-1">|</span> {isHi ? 'देना' : 'Pay'}{' '}
+                <span className="text-amber-400 mx-0.5">|</span> {isHi ? 'देना' : 'Pay'}{' '}
                 {formatIndianCurrency(pendingUdhaarToPay)}
               </span>
             </button>
           </div>
 
           {/* 2. Clean 2x2 Action Buttons Grid */}
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => openEntryBox('INCOME')}
-              className={`flex flex-col items-center justify-center py-4 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
+              className={`flex flex-col items-center justify-center py-3 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
                 activeForm === 'INCOME'
                   ? 'bg-emerald-700 text-white border-emerald-900 ring-2 ring-emerald-300'
                   : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
               }`}
             >
-              <Plus className="w-6 h-6 mb-1 stroke-[2.8]" />
-              <span className="text-sm font-black whitespace-nowrap">
+              <Plus className="w-5 h-5 mb-0.5 stroke-[2.8]" />
+              <span className="text-xs sm:text-sm font-black whitespace-nowrap">
                 {isHi ? 'पैसा आया' : 'Money In'}
               </span>
             </button>
@@ -1082,14 +1082,14 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             <button
               type="button"
               onClick={() => openEntryBox('EXPENSE')}
-              className={`flex flex-col items-center justify-center py-4 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
+              className={`flex flex-col items-center justify-center py-3 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
                 activeForm === 'EXPENSE'
                   ? 'bg-rose-700 text-white border-rose-900 ring-2 ring-rose-300'
                   : 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700'
               }`}
             >
-              <Minus className="w-6 h-6 mb-1 stroke-[2.8]" />
-              <span className="text-sm font-black whitespace-nowrap">
+              <Minus className="w-5 h-5 mb-0.5 stroke-[2.8]" />
+              <span className="text-xs sm:text-sm font-black whitespace-nowrap">
                 {isHi ? 'पैसा गया' : 'Money Out'}
               </span>
             </button>
@@ -1097,14 +1097,14 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             <button
               type="button"
               onClick={() => openEntryBox('UDHAAR')}
-              className={`flex flex-col items-center justify-center py-4 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
+              className={`flex flex-col items-center justify-center py-3 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 cursor-pointer ${
                 activeForm === 'UDHAAR'
                   ? 'bg-amber-600 text-white border-amber-800 ring-2 ring-amber-300'
                   : 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
               }`}
             >
-              <HandCoins className="w-6 h-6 mb-1 stroke-[2.3]" />
-              <span className="text-sm font-black whitespace-nowrap">
+              <HandCoins className="w-5 h-5 mb-0.5 stroke-[2.3]" />
+              <span className="text-xs sm:text-sm font-black whitespace-nowrap">
                 {isHi ? 'उधार लिखें' : 'Udhaar / Credit'}
               </span>
             </button>
@@ -1118,10 +1118,10 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                   openEntryBox('EXPENSE');
                 }
               }}
-              className="flex flex-col items-center justify-center py-4 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 bg-teal-600 hover:bg-teal-700 text-white border-teal-700 cursor-pointer"
+              className="flex flex-col items-center justify-center py-3 px-3 rounded-2xl font-bold shadow-xs transition-all active:scale-95 border-2 bg-teal-600 hover:bg-teal-700 text-white border-teal-700 cursor-pointer"
             >
-              <Camera className="w-6 h-6 mb-1 stroke-[2.3]" />
-              <span className="text-sm font-black whitespace-nowrap">
+              <Camera className="w-5 h-5 mb-0.5 stroke-[2.3]" />
+              <span className="text-xs sm:text-sm font-black whitespace-nowrap">
                 {isHi ? 'बिल स्कैन' : 'Scan Bill'}
               </span>
             </button>

@@ -37,43 +37,15 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-2xs">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 min-h-14 flex items-center justify-between gap-2">
-        {/* Zone 1: Brand Wordmark + Active Khata Pill (stacked cleanly in Simple Mode so it never clips on 390px screens) */}
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Row 1: Brand Logo + Hisab Kitab + Language Toggle + PDF / Share (or Settings) */}
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 min-h-13 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <BrandLogo size="md" />
-          <div className="flex flex-col min-w-0">
-            <span className="text-sm sm:text-base font-black tracking-tight text-slate-900 leading-tight truncate">
-              {lang === 'hi' ? 'हिसाब किताब' : 'Hisab Kitab'}
-            </span>
-
-            {appMode === 'SIMPLE' && onOpenManageSpaces && (
-              <button
-                type="button"
-                onClick={onOpenManageSpaces}
-                title={lang === 'hi' ? 'खाता बदलें या नया जोड़ें' : 'Switch or Add Khata Space'}
-                aria-label="Switch Khata Space"
-                className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-950 transition-colors w-fit max-w-[180px] cursor-pointer"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    isSynced ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
-                  title={
-                    isSynced
-                      ? lang === 'hi'
-                        ? 'क्लाउड बैकअप सुरक्षित'
-                        : 'Cloud Backup Synced'
-                      : 'Sync Pending'
-                  }
-                />
-                <span className="truncate">📒 {displayKhataName}</span>
-                <ChevronDown className="w-3 h-3 text-emerald-700 shrink-0" />
-              </button>
-            )}
-          </div>
+          <span className="text-sm sm:text-base font-black tracking-tight text-slate-900 leading-tight whitespace-nowrap">
+            {lang === 'hi' ? 'हिसाब किताब' : 'Hisab Kitab'}
+          </span>
         </div>
 
-        {/* Zone 2: Utilities */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {appMode === 'PROFESSIONAL' && (
             <button
@@ -102,7 +74,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {appMode === 'SIMPLE' ? (
-            /* Simple Mode: Replace duplicate Settings button with PDF / WhatsApp Share button */
+            /* Simple Mode: PDF / Share button on Row 1 */
             <button
               type="button"
               onClick={onOpenShareReport}
@@ -130,6 +102,41 @@ export const Header: React.FC<HeaderProps> = ({
           <PWAInstallButton />
         </div>
       </div>
+
+      {/* Sub-Row (Row 2 in Simple Mode): Active Khata Switcher Pill + Green Cloud Sync Status Dot (Zero Clipping) */}
+      {appMode === 'SIMPLE' && onOpenManageSpaces && (
+        <div className="bg-slate-50/90 border-t border-slate-100 px-3 sm:px-6 py-1.5">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onOpenManageSpaces}
+              title={lang === 'hi' ? 'खाता बदलें या नया जोड़ें' : 'Switch or Add Khata Space'}
+              aria-label="Switch Khata Space"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-black text-emerald-950 transition-colors cursor-pointer"
+            >
+              <span>📒 {displayKhataName}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            </button>
+
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 whitespace-nowrap">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  isSynced ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              <span>
+                {isSynced
+                  ? lang === 'hi'
+                    ? 'क्लाउड सुरक्षित'
+                    : 'Cloud Synced'
+                  : lang === 'hi'
+                  ? 'सिंक जारी'
+                  : 'Syncing'}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

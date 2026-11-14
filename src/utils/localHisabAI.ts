@@ -48,6 +48,157 @@ export function normalizeDevanagariDigits(str: string): string {
   return str.replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)));
 }
 
+/**
+ * Converts Hindi & Hinglish spoken number words and fractional idioms into digits before parsing:
+ * - "पाव भर" / "एक पाव" / "pao bhar" -> "250 gm"
+ * - "आधा किलो" / "aadha kilo" / "adha kilo" -> "0.5 kg"
+ * - "डेढ़ किलो" / "dedh kilo" -> "1.5 kg"
+ * - "ढाई किलो" / "dhai kilo" -> "2.5 kg"
+ * - "सवा सौ" -> "125", "डेढ़ सौ" -> "150", "ढाई सौ" -> "250", "पांच सौ" -> "500", "हजार" -> "1000"
+ * - "एक"=1 ... "सौ"=100
+ */
+export function convertHindiSpokenNumbersToDigits(input: string): string {
+  let s = normalizeDevanagariDigits(input);
+
+  // 1. Fractional weight/volume idioms (must run before standalone number words)
+  const fractionalIdioms: [RegExp, string][] = [
+    [/(?:एक\s+पाव|पाव\s+भर|ek\s+pao|pao\s+bhar|pav\s+bhar)/gi, '250 gm'],
+    [/(?:आधा\s+किलो|aadha\s+kilo|adha\s+kilo|aadha\s+kg|adha\s+kg)/gi, '0.5 kg'],
+    [/(?:आधा\s+लीटर|aadha\s+lit(?:er|re)|adha\s+lit(?:er|re)|aadha\s+ltr)/gi, '0.5 ltr'],
+    [/(?:सवा\s+किलो|sawa\s+kilo|sava\s+kilo|sawa\s+kg)/gi, '1.25 kg'],
+    [/(?:डेढ़\s+किलो|dedh\s+kilo|dedh\s+kg)/gi, '1.5 kg'],
+    [/(?:डेढ़\s+लीटर|dedh\s+lit(?:er|re)|dedh\s+ltr)/gi, '1.5 ltr'],
+    [/(?:ढाई\s+किलो|dhai\s+kilo|dhaai\s+kilo|dhai\s+kg)/gi, '2.5 kg'],
+    [/(?:ढाई\s+लीटर|dhai\s+lit(?:er|re)|dhai\s+ltr)/gi, '2.5 ltr'],
+    [/(?:साढ़े\s+तीन\s+किलो|sadhe\s+teen\s+kilo)/gi, '3.5 kg'],
+  ];
+
+  for (const [pattern, replacement] of fractionalIdioms) {
+    s = s.replace(pattern, replacement);
+  }
+
+  // 2. Compound rupee / hundred / thousand idioms
+  const compoundAmounts: [RegExp, string][] = [
+    [/(?:सवा\s+सौ|sawa\s+sau|sava\s+sau)/gi, '125'],
+    [/(?:डेढ़\s+सौ|dedh\s+sau)/gi, '150'],
+    [/(?:ढाई\s+सौ|dhai\s+sau|dhaai\s+sau)/gi, '250'],
+    [/(?:साढ़े\s+तीन\s+सौ|sadhe\s+teen\s+sau)/gi, '350'],
+    [/(?:साढ़े\s+चार\s+सौ|sadhe\s+char\s+sau)/gi, '450'],
+    [/(?:डेढ़\s+हजार|डेढ़\s+हज़ार|dedh\s+hazar|dedh\s+hazaar)/gi, '1500'],
+    [/(?:ढाई\s+हजार|ढाई\s+हज़ार|dhai\s+hazar|dhai\s+hazaar)/gi, '2500'],
+  ];
+
+  for (const [pattern, replacement] of compoundAmounts) {
+    s = s.replace(pattern, replacement);
+  }
+
+  // 3. Map single Hindi/Hinglish number words to numeric values
+  const wordToNum: Record<string, number> = {
+    एक: 1,
+    ek: 1,
+    दो: 2,
+    do: 2,
+    तीन: 3,
+    teen: 3,
+    चार: 4,
+    char: 4,
+    chaar: 4,
+    पांच: 5,
+    पाँच: 5,
+    panch: 5,
+    paanch: 5,
+    छह: 6,
+    छः: 6,
+    chhah: 6,
+    cheh: 6,
+    सात: 7,
+    saat: 7,
+    sat: 7,
+    आठ: 8,
+    aath: 8,
+    नौ: 9,
+    nau: 9,
+    दस: 10,
+    das: 10,
+    dus: 10,
+    ग्यारह: 11,
+    gyarah: 11,
+    बारह: 12,
+    barah: 12,
+    तेरह: 13,
+    terah: 13,
+    चौदह: 14,
+    chaudah: 14,
+    पंद्रह: 15,
+    पन्द्रह: 15,
+    pandrah: 15,
+    सोलह: 16,
+    solah: 16,
+    सत्रह: 17,
+    satrah: 17,
+    अठारह: 18,
+    atharah: 18,
+    उन्नीस: 19,
+    unnis: 19,
+    बीस: 20,
+    bees: 20,
+    इक्कीस: 21,
+    बाईस: 22,
+    तेईस: 23,
+    चौबीस: 24,
+    पच्चीस: 25,
+    pachchis: 25,
+    pachees: 25,
+    तीस: 30,
+    tees: 30,
+    पैंतीस: 35,
+    चालीस: 40,
+    chalis: 40,
+    chaalees: 40,
+    पैंतालीस: 45,
+    पचास: 50,
+    pachas: 50,
+    pachaas: 50,
+    साठ: 60,
+    saath: 60,
+    सत्तर: 70,
+    sattar: 70,
+    अस्सी: 80,
+    assi: 80,
+    नब्बे: 90,
+    nabbe: 90,
+  };
+
+  // Replace individual number words token-by-token
+  const tokens = s.split(/(\s+)/);
+  const mappedTokens = tokens.map((tok) => {
+    const cleanTok = tok.replace(/[.,;:!?]/g, '').toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(wordToNum, cleanTok)) {
+      return String(wordToNum[cleanTok]);
+    }
+    return tok;
+  });
+  s = mappedTokens.join('');
+
+  // Combine "<number> सौ / sau" -> number * 100 (e.g., "5 सौ" -> "500", "18 सौ" -> "1800")
+  s = s.replace(
+    /(\d+)\s*(?:सौ|sau)(?=\s|[.,;!?]|$)/gi,
+    (_, d) => String(parseInt(d, 10) * 100)
+  );
+
+  // Combine "<number> हजार / hazar" -> number * 1000 (e.g., "2 हजार" -> "2000")
+  s = s.replace(
+    /(\d+)\s*(?:हजार|हज़ार|hazar|hazaar)(?=\s|[.,;!?]|$)/gi,
+    (_, d) => String(parseInt(d, 10) * 1000)
+  );
+
+  // Standalone "सौ" / "sau" or "हजार" / "hazar"
+  s = s.replace(/(?:^|\s)(?:सौ|sau)(?=\s|[.,;!?]|$)/gi, ' 100');
+  s = s.replace(/(?:^|\s)(?:हजार|हज़ार|hazar|hazaar)(?=\s|[.,;!?]|$)/gi, ' 1000');
+
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 const UNIT_PATTERNS: { unit: ItemUnit; regex: RegExp }[] = [
   {
     unit: 'kg',
@@ -430,14 +581,11 @@ const PAYMENT_WORDS = new Set([
  * Parses a natural Hindi, Hinglish, or English voice/text phrase into structured
  * Item Name, Quantity, Unit, Rate, Total Amount, Shop Name, Payment Mode, and Transaction Type.
  *
- * Example:
- * - "Sharma dukan se 20 kilo shakkar 880 rupaye me cash laye"
- *   -> shopName: "Sharma dukan", itemName: "shakkar", quantity: 20, unit: "kg", rate: 44, amount: 880, paymentMode: "CASH"
- * - "शर्मा दुकान से 20 किलो शक्कर 880 में"
- *   -> shopName: "शर्मा दुकान", itemName: "शक्कर", quantity: 20, unit: "kg", rate: 44, amount: 880
+ * Strictly separates Quantity+Unit numbers from Rupee Amounts so "10 kilo shakkar"
+ * sets quantity=10, unit='kg', and NEVER puts 10 into amount!
  */
 export function parseLocalHisabText(input: string): ParsedHinglishResult {
-  const normalized = normalizeDevanagariDigits(input.trim());
+  const normalized = convertHindiSpokenNumbersToDigits(input.trim());
   const lower = normalized.toLowerCase();
 
   let type: TransactionType = 'EXPENSE';
@@ -515,14 +663,12 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
   }
 
   // 3. Extract Shop Name / Source before "se" or "से"
-  // e.g., "Sharma dukan se 20 kilo shakkar..." or "शर्मा दुकान से 20 किलो शक्कर..."
   const seMatch = normalized.match(/^(.+?)\s+(?:se|से)\s+(.+)$/i);
   let remainderAfterShop = normalized;
 
   if (seMatch && seMatch[1] && seMatch[2]) {
     const candidateShop = seMatch[1].trim();
     const candidateLower = candidateShop.toLowerCase();
-    // Ensure the phrase before "se" is not purely a payment method ("GPay se", "Cash se") or member ("Papa se")
     const isPaymentPrefix =
       PAYMENT_WORDS.has(candidateLower) ||
       Object.values(WALLET_KEYWORDS).some((kws) =>
@@ -542,7 +688,6 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     }
   }
 
-  // Also check if shop is mentioned via "at <Shop>" or "<Shop> dukan/store/mart/mandi se" anywhere
   if (!shopName) {
     const shopPattern = normalized.match(
       /([A-Za-z\u0900-\u097F0-9\s]{2,25}?(?:dukan|dookan|store|mart|mandi|dairy|bakery|medical|kirana|दुकान|स्टोर|मंडी|डेयरी|किराना))\s*(?:se|par|pe|में|से|पर)?/i
@@ -553,17 +698,33 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     }
   }
 
-  // 4. Extract Quantity + Unit + Item Name
-  // Match patterns like "20 kilo shakkar", "20 किलो शक्कर", "2.5 kg aata", "5 packet doodh"
+  // 4. Extract Spoken Rate first (e.g. "44 rupaye kilo", "44 ke bhav se", "@ 44", "44 रुपये किलो")
   const unitRegexStr =
     '(?:kilo|kilogram|kg|kgs|gram|grams|gm|gms|liter|litre|liters|litres|ltr|ltrs|packet|packets|pkt|pkts|nag|piece|pieces|pcs|pc|pouch|bottle|box|bori|katta|bag|bags|dozen|darjan|peti|किलो|किग्रा|केजी|कीलो|ग्राम|पाव|लीटर|लिटर|नग|पैकेट|पीस|बोतल|डिब्बा|पाउच|बोरी|कट्टा|दर्जन|पेटी)';
 
+  const ratePattern = new RegExp(
+    `(?:@\\s*(\\d+(?:\\.\\d+)?)|(\\d+(?:\\.\\d+)?)\\s*(?:rs\\.?|rupaye|rupee(?:s)?|₹|रुपये|रुपए|रु)\\s*(?:prati\\s*|per\\s*)?(?:${unitRegexStr}|ke\\s+bhav|bhav|rate|के\\s+भाव|भाव|प्रति)|(\\d+(?:\\.\\d+)?)\\s*(?:ke\\s+bhav|के\\s+भाव|bhav\\s+se|भाव\\s+से))`,
+    'i'
+  );
+
+  let textAfterRateRemoved = remainderAfterShop;
+  const rateMatch = remainderAfterShop.match(ratePattern);
+  if (rateMatch) {
+    const rVal = parseFloat(rateMatch[1] || rateMatch[2] || rateMatch[3]);
+    if (!isNaN(rVal) && rVal > 0) {
+      rate = rVal;
+      textAfterRateRemoved = remainderAfterShop.replace(rateMatch[0], ' ');
+    }
+  }
+
+  // 5. Extract Quantity + Unit + Item Name (Strictly never allowing Quantity+Unit to become Rupee Amount!)
   const qtyUnitRegex = new RegExp(
     `(\\d+(?:\\.\\d+)?)\\s*(${unitRegexStr})(?:\\s+([A-Za-z\\u0900-\\u097F]+(?:\\s+[A-Za-z\\u0900-\\u097F]+)?))?`,
     'i'
   );
 
-  const qtyMatch = remainderAfterShop.match(qtyUnitRegex);
+  let textWithoutQtyAndRate = textAfterRateRemoved;
+  const qtyMatch = textAfterRateRemoved.match(qtyUnitRegex);
   if (qtyMatch) {
     const parsedQty = parseFloat(qtyMatch[1]);
     const matchedUnit = matchUnitToken(qtyMatch[2]);
@@ -572,8 +733,13 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
       unit = matchedUnit;
       confidence += 0.15;
 
+      // Remove "<qty> <unit>" from textWithoutQtyAndRate so it can NEVER be parsed as rupee amount
+      textWithoutQtyAndRate = textAfterRateRemoved.replace(
+        new RegExp(`\\b${String(qtyMatch[1]).replace('.', '\\.')}\\s*${qtyMatch[2]}`, 'i'),
+        ' '
+      );
+
       if (qtyMatch[3]) {
-        // Clean candidate item words (stop before numbers, "rupaye", "me", "cash", "ke bhav", etc.)
         const words = qtyMatch[3]
           .split(/\s+/)
           .filter((w) => !STOP_WORDS.has(w.toLowerCase()) && !/^\d+$/.test(w));
@@ -584,7 +750,6 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     }
   }
 
-  // What if Item Name came BEFORE Quantity + Unit? e.g. "shakkar 20 kilo 880 me" or "शक्कर 20 किलो 880"
   if (quantity && unit && !itemName) {
     const beforeQtyRegex = new RegExp(
       `([A-Za-z\\u0900-\\u097F]+)\\s+${quantity}\\s*${unitRegexStr}`,
@@ -596,73 +761,44 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     }
   }
 
-  // 5. Extract Rate vs Total Amount
-  // Check for explicit rate pattern: e.g. "44 ke bhav se", "44 rupaye kilo", "@ 44", "44 के भाव से"
-  const rateMatch = remainderAfterShop.match(
-    /(?:@\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs\.?|rupaye|₹|रुपये|रु)?\s*(?:ke\s+bhav|bhav|rate|per\s+\w+|के\s+भाव|भाव|प्रति))/i
-  );
-  if (rateMatch) {
-    const rVal = parseFloat(rateMatch[1] || rateMatch[2]);
-    if (!isNaN(rVal) && rVal > 0) {
-      rate = rVal;
-    }
-  }
-
-  // Find all numbers in the text to determine Total Amount
-  // First remove the matched quantity number from consideration so "20 kilo ... 880" picks 880 as amount
-  const textWithoutQty =
-    quantity !== null
-      ? remainderAfterShop.replace(
-          new RegExp(`\\b${String(quantity).replace('.', '\\.')}\\s*${unitRegexStr}`, 'i'),
-          ' '
-        )
-      : remainderAfterShop;
-
-  const explicitCurrencyMatch = textWithoutQty.match(
-    /(?:(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|रुपये|रुपए|रु)\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)|(\d+(?:,\d+)*(?:\.\d{1,2})?)\s*(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|\/-|रुपये|रुपए|रु|में|me|mein|का|के))/i
+  // 6. Extract Rupee Amount strictly from textWithoutQtyAndRate
+  const explicitCurrencyMatch = textWithoutQtyAndRate.match(
+    /(?:(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|रुपये|रुपए|रु)\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)|(\d+(?:,\d+)*(?:\.\d{1,2})?)\s*(?:rs\.?|inr|₹|rupaye|rupee(?:s)?|\/-|रुपये|रुपए|रु|में|me|mein|का|की|के))/i
   );
 
   if (explicitCurrencyMatch) {
     const numStr = (explicitCurrencyMatch[1] || explicitCurrencyMatch[2]).replace(/,/g, '');
     const parsedAmt = parseFloat(numStr);
     if (!isNaN(parsedAmt) && parsedAmt > 0) {
-      // If this number was actually the rate (e.g. "44 rupaye ke bhav se") and there's no other total, calculate qty * rate
-      if (rate !== null && parsedAmt === rate && quantity !== null) {
-        amount = Number((quantity * rate).toFixed(2));
-      } else {
-        amount = parsedAmt;
-      }
+      amount = parsedAmt;
       confidence += 0.15;
     }
   }
 
   if (amount === null) {
-    // Look for remaining standalone numbers in textWithoutQty
-    const allNums = Array.from(textWithoutQty.matchAll(/(\d+(?:,\d+)*(?:\.\d{1,2})?)/g))
+    // Look for remaining standalone numbers in textWithoutQtyAndRate (excluding quantity and rate!)
+    const allNums = Array.from(textWithoutQtyAndRate.matchAll(/(\d+(?:,\d+)*(?:\.\d{1,2})?)/g))
       .map((m) => parseFloat(m[1].replace(/,/g, '')))
       .filter((n) => !isNaN(n) && n > 0 && n !== 2026 && n !== 2025);
 
     if (allNums.length > 0) {
-      const candidate = allNums[allNums.length - 1];
-      if (rate !== null && candidate === rate && quantity !== null) {
-        amount = Number((quantity * rate).toFixed(2));
-      } else {
-        amount = candidate;
-      }
+      amount = allNums[allNums.length - 1];
       confidence += 0.1;
     } else if (rate !== null && quantity !== null) {
+      // e.g. "20 kilo shakkar 44 rupaye kilo" -> auto-calculate 20 * 44 = 880
       amount = Number((quantity * rate).toFixed(2));
+      confidence += 0.15;
     }
   }
 
-  // Compute Rate if we have Quantity and Total Amount
+  // Compute Rate if we have Quantity and Total Amount, or compute Total Amount if we have Quantity and Rate
   if (quantity && quantity > 0 && amount && amount > 0 && !rate) {
     rate = Number((amount / quantity).toFixed(2));
   } else if (quantity && quantity > 0 && rate && rate > 0 && !amount) {
     amount = Number((quantity * rate).toFixed(2));
   }
 
-  // 6. Extract Family Member / Payer / Beneficiary
+  // 7. Extract Family Member / Payer / Beneficiary
   for (const [memberName, keywords] of Object.entries(MEMBER_KEYWORDS)) {
     for (const kw of keywords) {
       const payerRegex = new RegExp(`(?:^|\\s)${kw}\\s*(?:ne|se|dwara|paid|gave|ने|से)?(?:\\s|$)`, 'i');
@@ -683,7 +819,7 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     }
   }
 
-  // 7. Extract Category
+  // 8. Extract Category
   for (const [catName, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
     for (const kw of keywords) {
       const catRegex = new RegExp(`(?:^|\\s|[.,])${kw}(?:\\s|[.,]|$)`, 'i');
@@ -699,7 +835,7 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
     if (categorySuggestion) break;
   }
 
-  // 8. Fallback Item Name or Vendor extraction when no unit was given
+  // 9. Fallback Item Name or Vendor extraction when no unit was given
   if (!vendor && (type === 'UDHAAR_GIVEN' || type === 'UDHAAR_TAKEN')) {
     const udhaarPersonMatch = normalized.match(
       /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F0-9\s.&]{1,24}?)\s+(?:ko|ne|se|को|ने|से)\s+/i
@@ -710,8 +846,7 @@ export function parseLocalHisabText(input: string): ParsedHinglishResult {
   }
 
   if (!itemName && type === 'EXPENSE') {
-    // Extract meaningful noun tokens from remainderAfterShop
-    const cleanedTokens = remainderAfterShop
+    const cleanedTokens = textWithoutQtyAndRate
       .replace(/(\d+(?:,\d+)*(?:\.\d+)?)/g, ' ')
       .split(/\s+/)
       .map((t) => t.replace(/[.,;:!?'"()]/g, '').trim())
@@ -788,6 +923,7 @@ export interface ScannedReceiptReviewData {
 /**
  * Parses raw multilingual receipt lines (Hindi Devanagari, Hinglish, or English)
  * into structured Shop Name, Date, and editable ItemizedLineItem rows.
+ * Explicitly ignores 10-digit phone numbers, GSTIN numbers, pin codes, and dates.
  */
 export function parseMultilingualReceiptText(rawReceiptText: string): ScannedReceiptReviewData {
   const normalized = normalizeDevanagariDigits(rawReceiptText.trim());
@@ -801,15 +937,27 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
   let paymentMode: 'CASH' | 'UPI' = 'CASH';
   let categoryName = 'Groceries & Vegetables';
   const items: ItemizedLineItem[] = [];
+  let explicitFooterTotal: number | null = null;
 
   if (/\b(upi|gpay|phonepe|paytm|online|यूपीआई|ऑनलाइन)\b/i.test(normalized)) {
     paymentMode = 'UPI';
   }
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    // Strip 10-digit mobile numbers and GSTIN patterns from line before item matching
+    const rawLine = lines[i];
+    if (/\b(?:gst|gstin|mob|mobile|ph|phone|tel|मोबाइल|फोन)\b/i.test(rawLine) && !/\b(?:kg|gm|ltr|pcs|किलो|ग्राम)\b/i.test(rawLine)) {
+      continue;
+    }
 
-    // Check first 2 lines for shop header if no price digits at end
+    const line = rawLine
+      .replace(/\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}\b/gi, '')
+      .replace(/(?:\+91[\-\s]?)?\b[6-9]\d{9}\b/g, '')
+      .trim();
+
+    if (!line) continue;
+
+    // Check first line for shop header if no price digits at end
     if (i === 0 && !/\d+\s*(?:\/-|₹|rs)?$/i.test(line)) {
       shopName = line.replace(/^(?:bill|receipt|store|दुकान|बिल)\s*[:\-]?\s*/i, '').trim() || shopName;
       continue;
@@ -824,7 +972,18 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
       continue;
     }
 
-    // Skip total/footer summary lines
+    // Capture footer total if present, then skip adding it as a line item
+    const totalMatch = line.match(
+      /^(?:total|grand\s*total|net\s*total|sub\s*total|कुल|योग|टोटल|कुल\s*रकम)\s*[:\-=]?\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)/i
+    );
+    if (totalMatch) {
+      const parsedTotal = parseFloat(totalMatch[1].replace(/,/g, ''));
+      if (!isNaN(parsedTotal) && parsedTotal > 0) {
+        explicitFooterTotal = parsedTotal;
+      }
+      continue;
+    }
+
     if (/^(?:total|grand total|sub\s*total|कुल|योग|टोटल)\b/i.test(line)) {
       continue;
     }
@@ -848,7 +1007,7 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
           ? Number((amt / qty).toFixed(2))
           : amt;
 
-      if (rawName && amt > 0) {
+      if (rawName && amt > 0 && amt < 1000000) {
         items.push({
           id: `ocr-item-${items.length + 1}-${Date.now()}`,
           itemName: rawName,
@@ -868,8 +1027,11 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
     if (simpleMatch) {
       const namePart = simpleMatch[1].trim();
       const amt = parseFloat(simpleMatch[2].replace(/,/g, '')) || 0;
-      if (amt > 0 && !/^(?:total|कुल|योग|gst|tax|discount|छूट)$/i.test(namePart)) {
-        // Check if namePart contains embedded quantity like "Atta 5kg" or "दूध 2 लीटर"
+      if (
+        amt > 0 &&
+        amt < 1000000 &&
+        !/^(?:total|कुल|योग|gst|tax|discount|छूट|bill\s*no|invoice)$/i.test(namePart)
+      ) {
         const embeddedQty = namePart.match(
           /^(.+?)\s+(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|ltr|litre|pcs|pkt|packet|nag|bag|bori|किलो|ग्राम|लीटर|नग|पैकेट|बोरी)$/i
         );
@@ -899,7 +1061,8 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
     }
   }
 
-  const totalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  const itemsSum = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+  const totalAmount = itemsSum > 0 ? itemsSum : explicitFooterTotal || 0;
 
   if (/med|pharma|apollo|chemist|दवाई|मेडिकल/i.test(shopName)) {
     categoryName = 'Medical & Healthcare';

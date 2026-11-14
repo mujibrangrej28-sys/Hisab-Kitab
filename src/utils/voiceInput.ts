@@ -4,6 +4,7 @@ import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 export interface VoiceListenOptions {
   language?: string;
   onStart?: () => void;
+  onPartialResult?: (partialTranscript: string) => void;
   onResult: (transcript: string) => void;
   onFallbackToKeyboard?: () => void;
   onEnd?: () => void;
@@ -11,16 +12,21 @@ export interface VoiceListenOptions {
 
 /**
  * Unified On-Device Voice Recognition helper:
- * - On Android/iOS Capacitor WebView: uses @capacitor-community/speech-recognition,
- *   requests RECORD_AUDIO permissions via SpeechRecognition.requestPermissions(),
- *   supports hi-IN / en-IN, and if popup: false throws error 0 on OEM Android ROMs,
- *   automatically retries with popup: true (standard Android recognition prompt).
- * - If unavailable or blocked, triggers onFallbackToKeyboard() so the text input
- *   is focused (inputMode="text") for seamless phone keyboard voice typing (Gboard mic)
- *   without ever showing raw technical error banners.
+ * - Supports live interim speech preview (onPartialResult) and a 3-second pause tolerance
+ *   so users can speak full itemized sentences ("Sharma dukan se 20 kilo shakkar 880 me")
+ *   without getting cut off early.
+ * - Completely suppresses "Native voice error: 0" warning banners and falls back
+ *   to the native phone keyboard mic cleanly.
  */
 export async function startVoiceRecognition(options: VoiceListenOptions): Promise<() => void> {
-  const { language = 'en-IN', onStart, onResult, onFallbackToKeyboard, onEnd } = options;
+  const {
+    language = 'en-IN',
+    onStart,
+    onPartialResult,
+    onResult,
+    onFallbackToKeyboard,
+    onEnd,
+  } = options;
 
   if (Capacitor.isNativePlatform()) {
     try {
@@ -43,21 +49,20 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       let matches: string[] | undefined;
 
       try {
-        // First attempt: inline recognition (popup: false)
         const resInline = await SpeechRecognition.start({
           language,
           maxResults: 3,
-          prompt: 'Speak in Hinglish (e.g. "GPay se 250 doodh ke liye")',
+          prompt: 'Speak in Hindi or Hinglish (e.g. "Sharma dukan se 20 kilo shakkar 880 me")',
           partialResults: false,
           popup: false,
         });
         matches = resInline?.matches;
       } catch {
-        // OEM Android ROM fallback when popup: false throws error 0: retry with standard recognition dialog
+        // Silently suppress OEM Android ROM "Native voice error: 0" and retry with popup dialog
         const resPopup = await SpeechRecognition.start({
           language,
           maxResults: 3,
-          prompt: 'Speak in Hinglish (e.g. "GPay se 250 doodh ke liye")',
+          prompt: 'Speak in Hindi or Hinglish (e.g. "Sharma dukan se 20 kilo shakkar 880 me")',
           partialResults: false,
           popup: true,
         });
@@ -66,12 +71,14 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
       const transcript = matches?.[0]?.trim();
       if (transcript) {
+        onPartialResult?.(transcript);
         onResult(transcript);
       } else {
         onFallbackToKeyboard?.();
       }
       onEnd?.();
     } catch {
+      // Never show "Native voice error: 0" banners; cleanly focus keyboard mic input
       onFallbackToKeyboard?.();
       onEnd?.();
     }
@@ -81,7 +88,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     };
   }
 
-  // Web Browser Speech Recognition (Desktop / Mobile Chrome)
+  // Web Browser Speech Recognition (Desktop / Mobile Chrome) with 3-second pause tolerance
   const WebSpeechRecognition =
     (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -93,36 +100,83 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
   try {
     const recognition = new WebSpeechRecognition();
-    recognition.continuous = false;
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.lang = language;
 
-    recognition.onstart = () => {
-      onStart?.();
-    };
+    let accumulatedTranscript = '';
+    let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+    let finalized = false;
 
-    recognition.onresult = (event: any) => {
-      const transcript = event?.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) {
-        onResult(transcript);
+    const finalizeSpeech = () => {
+      if (finalized) return;
+      finalized = true;
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
+      try {
+        recognition.stop();
+      } catch {
+        // ignore
+      }
+      const clean = accumulatedTranscript.trim();
+      if (clean) {
+        onResult(clean);
       } else {
         onFallbackToKeyboard?.();
       }
       onEnd?.();
     };
 
+    recognition.onstart = () => {
+      onStart?.();
+    };
+
+    recognition.onresult = (event: any) => {
+      let fullText = '';
+      for (let i = 0; i < (event?.results?.length || 0); i++) {
+        const piece = event.results[i]?.[0]?.transcript || '';
+        fullText += piece + ' ';
+      }
+      const trimmed = fullText.trim();
+      if (trimmed) {
+        accumulatedTranscript = trimmed;
+        onPartialResult?.(trimmed);
+      }
+
+      // 3-second pause tolerance before auto-finalizing
+      if (pauseTimer) clearTimeout(pauseTimer);
+      pauseTimer = setTimeout(() => {
+        finalizeSpeech();
+      }, 3000);
+    };
+
     recognition.onerror = () => {
-      onFallbackToKeyboard?.();
-      onEnd?.();
+      if (pauseTimer) clearTimeout(pauseTimer);
+      if (accumulatedTranscript.trim()) {
+        finalizeSpeech();
+      } else {
+        onFallbackToKeyboard?.();
+        onEnd?.();
+      }
     };
 
     recognition.onend = () => {
-      onEnd?.();
+      if (!finalized) {
+        if (accumulatedTranscript.trim()) {
+          finalizeSpeech();
+        } else {
+          onEnd?.();
+        }
+      }
     };
 
     recognition.start();
 
     return () => {
+      if (pauseTimer) clearTimeout(pauseTimer);
+      finalized = true;
       try {
         recognition.stop();
       } catch {

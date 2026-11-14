@@ -88,6 +88,59 @@ export class ImageCompressor {
     };
   }
 
+  /**
+   * Produces a 1600px contrast-enhanced JPEG data URL specifically for Vision / OCR scanning
+   * while keeping the stored transaction thumbnail lightweight.
+   */
+  static async prepareHighResScanImage(
+    file: File | Blob,
+    maxDimension = 1600,
+    quality = 0.86
+  ): Promise<{ dataUrl: string; base64Data: string; mimeType: string }> {
+    const rawDataUrl = await this.readAsDataURL(file);
+    const img = await this.loadImage(rawDataUrl);
+
+    let { width, height } = img;
+    if (width > maxDimension || height > maxDimension) {
+      if (width > height) {
+        height = Math.round((height * maxDimension) / width);
+        width = maxDimension;
+      } else {
+        width = Math.round((width * maxDimension) / height);
+        height = maxDimension;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      const prefix = 'data:image/jpeg;base64,';
+      return {
+        dataUrl: rawDataUrl,
+        base64Data: rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : rawDataUrl.replace(prefix, ''),
+        mimeType: 'image/jpeg',
+      };
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    if ('filter' in ctx) {
+      ctx.filter = 'contrast(1.22) brightness(1.03)';
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const enhancedDataUrl = canvas.toDataURL('image/jpeg', quality);
+    const base64Data = enhancedDataUrl.split(',')[1] || '';
+
+    return {
+      dataUrl: enhancedDataUrl,
+      base64Data,
+      mimeType: 'image/jpeg',
+    };
+  }
+
   static saveReceiptRecord(record: ReceiptFileRecord): void {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {

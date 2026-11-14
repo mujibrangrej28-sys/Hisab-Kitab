@@ -3,6 +3,8 @@ import { X, Sparkles, Send, Bot, User } from 'lucide-react';
 import { Wallet, Category, Transaction, Workspace, Language } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
+import { formatUnitShort } from '../utils/localHisabAI';
+import { askGeminiHisabAssistant } from '../utils/geminiClient';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -121,6 +123,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         generalCat;
 
       const entryNote =
+        parsed.itemName ||
         parsed.vendor ||
         parsed.categorySuggestion ||
         trimmed
@@ -138,6 +141,12 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           walletId: matchedWallet?.id || 'w-cash',
           categoryId: matchedCat?.id || 'c-general',
           vendor: entryNote,
+          shopName: parsed.shopName || undefined,
+          itemName: parsed.itemName || undefined,
+          quantity: parsed.quantity ?? undefined,
+          unit: parsed.unit ?? undefined,
+          rate: parsed.rate ?? undefined,
+          items: parsed.items,
           note: trimmed,
           isVoiceLogged: false,
           isSmsParsed: false,
@@ -151,23 +160,29 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         const typeLabel =
           parsed.type === 'INCOME'
             ? lang === 'hi'
-              ? 'आमदनी (Income)'
+              ? 'पैसा आया'
               : 'Income'
             : parsed.type === 'UDHAAR_GIVEN'
             ? lang === 'hi'
-              ? 'उधार दिया (Lent)'
+              ? 'उधार दिया'
               : 'Udhaar Given'
             : parsed.type === 'UDHAAR_TAKEN'
             ? lang === 'hi'
-              ? 'उधार लिया (Borrowed)'
+              ? 'उधार लिया'
               : 'Udhaar Taken'
             : lang === 'hi'
-            ? 'खर्च (Expense)'
+            ? 'खर्च'
             : 'Expense';
 
+        const qtyBadge =
+          parsed.quantity && parsed.unit
+            ? ` (${parsed.quantity} ${formatUnitShort(parsed.unit, lang)})`
+            : '';
+        const shopBadge = parsed.shopName ? ` · 🏪 ${parsed.shopName}` : '';
+
         return lang === 'hi'
-          ? `✅ "${workspace.name}" में ${formatIndianCurrency(parsed.amount)} (${typeLabel}) — "${entryNote}" [${matchedWallet?.name || 'Cash'}] सफलतापूर्वक दर्ज कर लिया गया है!`
-          : `✅ Added ${formatIndianCurrency(parsed.amount)} (${typeLabel}) for "${entryNote}" via ${matchedWallet?.name || 'Cash'} in "${workspace.name}"!`;
+          ? `✅ "${workspace.name}" में ${formatIndianCurrency(parsed.amount)} (${typeLabel}) — "${entryNote}${qtyBadge}"${shopBadge} [${matchedWallet?.name || 'नकद'}] सफलतापूर्वक दर्ज कर लिया गया है!`
+          : `✅ Added ${formatIndianCurrency(parsed.amount)} (${typeLabel}) for "${entryNote}${qtyBadge}"${shopBadge} via ${matchedWallet?.name || 'Cash'} in "${workspace.name}"!`;
       }
     }
 
@@ -270,7 +285,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)}. (Tip: Type "200 chai ke likho" to log an expense directly!)`;
   };
 
-  const handleAsk = (textToAsk: string) => {
+  const handleAsk = async (textToAsk: string) => {
     const clean = textToAsk.trim();
     if (!clean) return;
     const userMsg: ChatMessage = {
@@ -278,13 +293,23 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       sender: 'user',
       text: clean,
     };
-    const aiMsg: ChatMessage = {
-      id: `a-${Date.now() + 1}`,
-      sender: 'ai',
-      text: generateSmartAnswer(clean),
-    };
-    setMessages((prev) => [...prev, userMsg, aiMsg]);
+
+    // First run local intent engine (greetings, direct entry commands, instant analytics)
+    const localReply = generateSmartAnswer(clean);
+    const aiMsgId = `a-${Date.now() + 1}`;
+    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, sender: 'ai', text: localReply }]);
     setQuestion('');
+
+    // If question is open-ended analytics and Gemini key is configured, enrich via Gemini 2.5 Flash
+    if (!localReply.startsWith('✅') && !localReply.startsWith('नमस्ते!') && !localReply.startsWith('Hello!')) {
+      const contextSummary = `Space: ${workspace.name}, Total Balance: ₹${totalBalance}, Monthly Expense: ₹${monthlyExpense}, Monthly Income: ₹${monthlyIncome}, Entries: ${transactions.length}`;
+      const onlineAnswer = await askGeminiHisabAssistant(clean, contextSummary, lang);
+      if (onlineAnswer) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === aiMsgId ? { ...m, text: onlineAnswer } : m))
+        );
+      }
+    }
   };
 
   const suggestions =

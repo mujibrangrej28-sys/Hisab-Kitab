@@ -213,8 +213,12 @@ export function parseHinglishText(input: string): ParsedHinglishResult {
   }
 
   // Enrich with itemized quantity/unit/rate/shop extraction from localHisabAI
+  // CRITICAL: When quantity + unit is present (e.g. "10 kilo shakkar"), strictly use itemized.amount
+  // so the quantity number (10) is NEVER mistaken for the rupee amount!
   const itemized = parseLocalHisabText(input);
-  if (itemized.quantity && itemized.unit && itemized.amount && itemized.amount > 0) {
+  if (itemized.quantity && itemized.unit) {
+    amount = itemized.amount;
+  } else if (itemized.amount && itemized.amount > 0) {
     amount = itemized.amount;
   }
 
@@ -222,9 +226,9 @@ export function parseHinglishText(input: string): ParsedHinglishResult {
   confidence = Math.min(Math.max(confidence, 0.2), 0.98);
 
   return {
-    rawText: text,
-    amount: amount ?? itemized.amount,
-    type,
+    rawText: itemized.rawText || text,
+    amount,
+    type: itemized.type || type,
     payerName: payerName || itemized.payerName,
     beneficiaryName: beneficiaryName || itemized.beneficiaryName,
     vendor: vendor || itemized.vendor,

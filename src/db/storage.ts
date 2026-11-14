@@ -10,7 +10,7 @@ import {
   Language,
 } from '../types';
 
-const CURRENT_SCHEMA_VERSION = '4';
+const CURRENT_SCHEMA_VERSION = '5';
 
 const STORAGE_KEYS = {
   SCHEMA_VERSION: 'hisab_kitab_schema_version',

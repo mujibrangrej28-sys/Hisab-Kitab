@@ -201,6 +201,9 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       onStart: () => {
         setIsListening(true);
       },
+      onPartialResult: (partialText) => {
+        setTranscript(partialText);
+      },
       onResult: (heardText) => {
         setIsListening(false);
         processTranscriptToReview(heardText);
@@ -344,6 +347,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       const matchedWallet = findBestWallet(parsed.walletSuggestion);
       const matchedCat = findBestCategory(parsed.categorySuggestion, parsed.type);
       const entryNote =
+        parsed.itemName ||
         parsed.vendor ||
         parsed.categorySuggestion ||
         trimmed.replace(/\b(likho|likh|add|karo|jodo|save|entry|rs\.?|inr|₹|\d+)\b/gi, '').trim() ||
@@ -358,6 +362,12 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
         walletId: matchedWallet?.id || 'w-cash',
         categoryId: matchedCat?.id || 'c-general',
         vendor: entryNote,
+        shopName: parsed.shopName || undefined,
+        itemName: parsed.itemName || undefined,
+        quantity: parsed.quantity ?? undefined,
+        unit: parsed.unit ?? undefined,
+        rate: parsed.rate ?? undefined,
+        items: parsed.items,
         note: trimmed,
         isVoiceLogged: false,
         isSmsParsed: false,
@@ -368,9 +378,15 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       };
       onConfirmSave(newTx);
 
+      const qtyBadge =
+        parsed.quantity && parsed.unit
+          ? ` (${parsed.quantity} ${formatUnitShort(parsed.unit, lang)})`
+          : '';
+      const shopBadge = parsed.shopName ? ` · 🏪 ${parsed.shopName}` : '';
+
       return lang === 'hi'
-        ? `✅ "${wsName}" में ${formatIndianCurrency(parsed.amount)} — "${entryNote}" (${matchedWallet?.name || 'Cash'}) दर्ज कर लिया गया है!`
-        : `✅ Logged ${formatIndianCurrency(parsed.amount)} for "${entryNote}" via ${matchedWallet?.name || 'Cash'} in "${wsName}"!`;
+        ? `✅ "${wsName}" में ${formatIndianCurrency(parsed.amount)} — "${entryNote}${qtyBadge}"${shopBadge} (${matchedWallet?.name || 'नकद'}) दर्ज कर लिया गया है!`
+        : `✅ Logged ${formatIndianCurrency(parsed.amount)} for "${entryNote}${qtyBadge}"${shopBadge} via ${matchedWallet?.name || 'Cash'} in "${wsName}"!`;
     }
 
     if (
