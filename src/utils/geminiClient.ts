@@ -1,12 +1,16 @@
 /**
- * Real Live Gemini Vision & Chat Caller (`callGeminiVisionAndChat`) for Hisab Kitab
- * - Performs ONLY real live vision & text API calls (zero hardcoded items or mock data).
- * - Supports user Gemini API keys (`localStorage.getItem('hisab_gemini_api_key')` or
- *   `import.meta.env.VITE_GEMINI_API_KEY`) via:
- *   1) Google OpenAI-compatible endpoint (`/v1beta/openai/chat/completions` with `Authorization: Bearer`)
- *   2) Google SSE Streaming (`/v1beta/models/{model}:streamGenerateContent?alt=sse`)
- *   3) Google REST (`/v1beta/models/{model}:generateContent`)
- * - Also supports server-proxied `/api/gemini/stream` and `/api/gemini/generate` routes.
+ * Smart Multi-Endpoint Gemini 3.8 Flash Vision & Chat Caller (`callGeminiVisionAndChat`)
+ * - Primary Model: `gemini-3.8-flash`
+ * - Smart Automatic Fallback Chain:
+ *   1. Standard REST `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`
+ *      (works natively inside the installed Capacitor Android APK without CORS or proxy issues).
+ *   2. If `PROXY_GENERATION_DISABLED` occurs in web preview, falls back to
+ *      `POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` (`model: "gemini-3.8-flash"`)
+ *      and SSE streaming (`:streamGenerateContent?alt=sse`).
+ *   3. If a model error occurs, queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+ *      picks the first available `gemini-*-flash*` model supporting `generateContent`, and retries automatically.
+ *   4. In web preview environments without a local `AIza...` key, also supports `/api/gemini/generate` & `/api/gemini/stream`.
+ * - Reports exact diagnostic errors (`Key Detected: ... | Status: HTTP ... - ...`).
  */
 
 import { ItemizedLineItem, ItemUnit, Language } from '../types';
@@ -35,23 +39,23 @@ export const GEMINI_MODEL_STORAGE_KEY = 'hisab_gemini_model';
 export const GEMINI_KEY_STORAGE_KEY = 'hisab_gemini_api_key';
 
 export type SupportedGeminiModel =
+  | 'gemini-3.8-flash'
+  | 'gemini-3.1-flash-lite'
   | 'gemini-2.5-flash'
-  | 'gemini-2.0-flash'
-  | 'gemini-3-flash-preview'
-  | 'gemini-4-hydrogen';
+  | 'gemini-2.0-flash';
 
 export const GEMINI_MODEL_OPTIONS: SupportedGeminiModel[] = [
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
-  'gemini-3-flash-preview',
-  'gemini-4-hydrogen',
 ];
 
 export const FALLBACK_MODELS: SupportedGeminiModel[] = [
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
-  'gemini-3-flash-preview',
-  'gemini-4-hydrogen',
 ];
 
 export function getPreferredGeminiModel(): string {
@@ -61,7 +65,7 @@ export function getPreferredGeminiModel(): string {
       if (
         saved &&
         saved.length > 0 &&
-        !['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-pro', 'gemini-3.8-flash'].includes(
+        !['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-pro', 'gemini-2.5-flash'].includes(
           saved
         )
       ) {
@@ -71,13 +75,13 @@ export function getPreferredGeminiModel(): string {
   } catch {
     // ignore storage errors
   }
-  return 'gemini-2.5-flash';
+  return 'gemini-3.8-flash';
 }
 
 export function setPreferredGeminiModel(model: string): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const clean = model.trim() || 'gemini-2.5-flash';
+      const clean = model.trim() || 'gemini-3.8-flash';
       window.localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, clean);
     }
   } catch {
@@ -86,7 +90,26 @@ export function setPreferredGeminiModel(model: string): void {
 }
 
 /**
- * Resolves the user's Gemini API key from localStorage or Vite build env if present.
+ * Saves the user's Gemini API key into localStorage so the installed APK or browser can use it immediately.
+ */
+export function setGeminiApiKey(rawKey: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const clean = rawKey.replace(/^["']|["']$/g, '').trim();
+      if (clean) {
+        window.localStorage.setItem(GEMINI_KEY_STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(GEMINI_KEY_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Resolves the user's Gemini API key prioritizing localStorage ('hisab_gemini_api_key')
+ * and Vite's build-time VITE_GEMINI_API_KEY.
  */
 export function getGeminiApiKey(): string {
   try {
@@ -121,6 +144,10 @@ export function getGeminiApiKey(): string {
   return '';
 }
 
+export function hasClientGeminiApiKey(): boolean {
+  return getGeminiApiKey().length >= 20;
+}
+
 export function hasGeminiApiKey(): boolean {
   return true;
 }
@@ -130,7 +157,7 @@ export function getMaskedGeminiKeyPreview(): string {
   if (key && key.length >= 10) {
     return `${key.slice(0, 6)}...${key.slice(-4)}`;
   }
-  return 'Live Vision';
+  return 'Missing (No AIza... Key)';
 }
 
 export interface CallGeminiParams {
@@ -152,9 +179,6 @@ export interface CallGeminiResponse {
   httpStatus?: number;
 }
 
-/**
- * Parses Server-Sent Events (`data: {...}`) returned by `/api/gemini/stream` or Google SSE
- */
 function parseSseBuffer(rawBody: string): {
   text: string;
   modelUsed?: string;
@@ -205,12 +229,206 @@ function parseSseBuffer(rawBody: string): {
 }
 
 /**
+ * Queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
+ * and picks the first available `gemini-*-flash*` model that supports `generateContent`.
+ */
+async function discoverAvailableFlashModel(
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      { method: 'GET', signal }
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const list: Array<{
+      name?: string;
+      supportedGenerationMethods?: string[];
+    }> = Array.isArray(data?.models) ? data.models : [];
+
+    const flashModels = list
+      .filter((m) => {
+        const name = String(m.name || '').toLowerCase();
+        const methods = Array.isArray(m.supportedGenerationMethods)
+          ? m.supportedGenerationMethods
+          : [];
+        return (
+          name.includes('gemini-') &&
+          name.includes('flash') &&
+          !name.includes('8b') &&
+          !name.includes('tts') &&
+          !name.includes('image') &&
+          methods.includes('generateContent')
+        );
+      })
+      .map((m) => String(m.name || '').replace(/^models\//, ''));
+
+    // Prioritize gemini-3.8-flash if listed, otherwise first available flash model
+    if (flashModels.includes('gemini-3.8-flash')) {
+      return 'gemini-3.8-flash';
+    }
+    return flashModels[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Helper to call standard REST `:generateContent` for a given modelId
+ */
+async function tryStandardGenerateContent(
+  modelId: string,
+  apiKey: string,
+  prompt: string,
+  cleanBase64: string | undefined,
+  mimeType: string,
+  temperature: number,
+  signal: AbortSignal
+): Promise<{
+  ok: boolean;
+  text: string;
+  httpStatus: number;
+  errorMsg?: string;
+  isProxyDisabled?: boolean;
+}> {
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  if (cleanBase64) {
+    parts.push({
+      inlineData: {
+        mimeType,
+        data: cleanBase64,
+      },
+    });
+  }
+
+  const bodyPayload = {
+    contents: [{ parts }],
+    generationConfig: {
+      temperature,
+    },
+  };
+
+  const cleanModel = modelId.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(
+    apiKey
+  )}`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(bodyPayload),
+    signal,
+  });
+
+  const data = await res.json().catch(() => null);
+  const candidateText =
+    data?.candidates?.[0]?.content?.parts
+      ?.map((p: { text?: string }) => p.text || '')
+      .join('') || '';
+
+  if (res.ok && candidateText.trim()) {
+    return {
+      ok: true,
+      text: candidateText.trim(),
+      httpStatus: res.status,
+    };
+  }
+
+  const errMsg =
+    data?.error?.message ||
+    (typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`);
+  const isProxyDisabled =
+    String(errMsg).includes('PROXY_GENERATION_DISABLED') ||
+    String(errMsg).includes('generateContent is not supported');
+
+  return {
+    ok: false,
+    text: '',
+    httpStatus: res.status,
+    errorMsg: `HTTP ${res.status} (${cleanModel}): ${errMsg}`,
+    isProxyDisabled,
+  };
+}
+
+/**
+ * Helper to call Google's OpenAI-compatible endpoint `/v1beta/openai/chat/completions`
+ */
+async function tryOpenAiCompatibleEndpoint(
+  modelId: string,
+  apiKey: string,
+  prompt: string,
+  cleanBase64: string | undefined,
+  mimeType: string,
+  temperature: number,
+  signal: AbortSignal
+): Promise<{
+  ok: boolean;
+  text: string;
+  httpStatus: number;
+  errorMsg?: string;
+}> {
+  const cleanModel = modelId.replace(/^models\//, '');
+  const userContent = cleanBase64
+    ? [
+        { type: 'text', text: prompt },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${mimeType};base64,${cleanBase64}`,
+          },
+        },
+      ]
+    : prompt;
+
+  const oaRes = await fetch(
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: cleanModel,
+        temperature,
+        messages: [{ role: 'user', content: userContent }],
+      }),
+      signal,
+    }
+  );
+
+  const oaData = await oaRes.json().catch(() => null);
+  const oaText = oaData?.choices?.[0]?.message?.content;
+  if (oaRes.ok && typeof oaText === 'string' && oaText.trim()) {
+    return {
+      ok: true,
+      text: oaText.trim(),
+      httpStatus: oaRes.status,
+    };
+  }
+
+  const errMsg =
+    oaData?.error?.message ||
+    (typeof oaData?.error === 'string' ? oaData.error : `HTTP ${oaRes.status}`);
+
+  return {
+    ok: false,
+    text: '',
+    httpStatus: oaRes.status,
+    errorMsg: `HTTP ${oaRes.status} (OpenAI ${cleanModel}): ${errMsg}`,
+  };
+}
+
+/**
  * Multi-endpoint live caller (`callGeminiVisionAndChat`):
- * - If a client `AIza...` key is configured in localStorage or `VITE_GEMINI_API_KEY`:
- *   1) Tries Google's official OpenAI-compatible vision endpoint (`/v1beta/openai/chat/completions`)
- *      with `gemini-2.5-flash` and `gemini-2.0-flash`.
- *   2) Tries Google SSE streaming (`:streamGenerateContent?alt=sse`) and `:generateContent`.
- * - Also tries backend `/api/gemini/stream` and `/api/gemini/generate` routes.
+ * 1. Primary Model: `gemini-3.8-flash` via standard REST `:generateContent` (works natively in Android APK).
+ * 2. Fallback 2: If `PROXY_GENERATION_DISABLED` or error, tries `/v1beta/openai/chat/completions` with `gemini-3.8-flash`.
+ * 3. Fallback 3: Queries `GET /v1beta/models?key=${apiKey}`, picks the first available `gemini-*-flash*` model, and retries automatically.
+ * 4. Fallback 4: Server proxy `/api/gemini/generate` (when running in web preview).
  */
 export async function callGeminiVisionAndChat({
   prompt,
@@ -237,6 +455,7 @@ export async function callGeminiVisionAndChat({
 
   const preferredModel = getPreferredGeminiModel();
   const userApiKey = getGeminiApiKey();
+  const maskedKey = getMaskedGeminiKeyPreview();
 
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
@@ -252,9 +471,9 @@ export async function callGeminiVisionAndChat({
         ok: false,
         text: '',
         httpStatus: 408,
-        error: `HTTP 408 Timeout (${Math.round(
+        error: `Key Detected: ${maskedKey} | Status: HTTP 408 Timeout (${Math.round(
           timeoutMs / 1000
-        )}s): समय पर जवाब नहीं मिला। कृपया "🔄 Retry Scan" दबाएं।`,
+        )}s) - नेटवर्क धीमा है, कृपया "🔄 Retry Scan" दबाएं।`,
       });
     }, timeoutMs);
   });
@@ -262,229 +481,237 @@ export async function callGeminiVisionAndChat({
   const executeLiveFlow = async (): Promise<CallGeminiResponse> => {
     const errors: string[] = [];
 
-    // Path A: Direct call using user's AIza... key when present (works inside Android APK & browser)
+    // =========================================================================
+    // PATH A: Direct Call with User's AIza... API Key (Primary in Android APK)
+    // =========================================================================
     if (userApiKey) {
-      const directModels = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+      const primaryModel = preferredModel || 'gemini-3.8-flash';
 
-      // A1. Official Google OpenAI-compatible endpoint (/v1beta/openai/chat/completions)
-      for (const modelId of directModels) {
-        if (controller.signal.aborted) break;
+      // Step 1: Standard REST POST .../v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}
+      try {
+        const restRes = await tryStandardGenerateContent(
+          primaryModel,
+          userApiKey,
+          prompt,
+          cleanBase64,
+          mimeType,
+          temperature,
+          controller.signal
+        );
+        if (restRes.ok) {
+          return {
+            ok: true,
+            text: restRes.text,
+            modelUsed: primaryModel,
+            endpointUsed: 'generateContent',
+            httpStatus: restRes.httpStatus,
+          };
+        }
+        if (restRes.errorMsg) {
+          errors.push(restRes.errorMsg);
+        }
+      } catch (e: unknown) {
+        if (e instanceof Error && e.name !== 'AbortError') {
+          errors.push(`REST (${primaryModel}): ${e.message}`);
+        }
+      }
+
+      // Step 2: OpenAI-compatible POST .../v1beta/openai/chat/completions (bypasses PROXY_GENERATION_DISABLED)
+      if (!controller.signal.aborted) {
         try {
-          const userContent = cleanBase64
-            ? [
-                { type: 'text', text: prompt },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: `data:${mimeType};base64,${cleanBase64}`,
-                  },
-                },
-              ]
-            : prompt;
-
-          const oaRes = await fetch(
-            'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${userApiKey}`,
-              },
-              body: JSON.stringify({
-                model: modelId,
-                temperature,
-                messages: [{ role: 'user', content: userContent }],
-              }),
-              signal: controller.signal,
-            }
+          const oaRes = await tryOpenAiCompatibleEndpoint(
+            primaryModel,
+            userApiKey,
+            prompt,
+            cleanBase64,
+            mimeType,
+            temperature,
+            controller.signal
           );
-
-          const oaData = await oaRes.json().catch(() => null);
-          const oaText = oaData?.choices?.[0]?.message?.content;
-          if (oaRes.ok && typeof oaText === 'string' && oaText.trim()) {
+          if (oaRes.ok) {
             return {
               ok: true,
-              text: oaText.trim(),
-              modelUsed: modelId,
+              text: oaRes.text,
+              modelUsed: primaryModel,
               endpointUsed: 'openai-compat',
-              httpStatus: oaRes.status,
+              httpStatus: oaRes.httpStatus,
             };
           }
-          if (oaData?.error?.message) {
-            errors.push(`[${modelId} OpenAI]: ${oaData.error.message}`);
+          if (oaRes.errorMsg) {
+            errors.push(oaRes.errorMsg);
           }
         } catch (e: unknown) {
           if (e instanceof Error && e.name !== 'AbortError') {
-            errors.push(`[${modelId} OpenAI]: ${e.message}`);
+            errors.push(`OpenAI (${primaryModel}): ${e.message}`);
           }
         }
       }
 
-      // A2. Official Google SSE Streaming (:streamGenerateContent?alt=sse) & REST (:generateContent)
-      for (const modelId of directModels) {
-        if (controller.signal.aborted) break;
-        const parts = cleanBase64
-          ? [
-              { inline_data: { mime_type: mimeType, data: cleanBase64 } },
-              { text: prompt },
-            ]
-          : [{ text: prompt }];
+      // Step 3: Auto-Discover available `gemini-*-flash*` model via GET /v1beta/models?key=${apiKey} and retry!
+      if (!controller.signal.aborted) {
+        const discoveredModel = await discoverAvailableFlashModel(
+          userApiKey,
+          controller.signal
+        );
+        const fallbackCandidates = Array.from(
+          new Set(
+            [
+              discoveredModel,
+              'gemini-3.8-flash',
+              'gemini-3.1-flash-lite',
+              'gemini-2.0-flash',
+            ].filter((m): m is string => Boolean(m && m !== primaryModel))
+          )
+        );
 
-        const bodyPayload: Record<string, unknown> = {
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature,
-            ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-          },
-        };
-
-        try {
-          const sseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse&key=${encodeURIComponent(
-            userApiKey
-          )}`;
-          const sseRes = await fetch(sseUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyPayload),
-            signal: controller.signal,
-          });
-          const rawSse = await sseRes.text().catch(() => '');
-          if (sseRes.ok && rawSse.includes('data:')) {
-            const parsed = parseSseBuffer(rawSse);
-            if (parsed.text) {
+        for (const fallbackModel of fallbackCandidates) {
+          if (controller.signal.aborted) break;
+          try {
+            const retryRest = await tryStandardGenerateContent(
+              fallbackModel,
+              userApiKey,
+              prompt,
+              cleanBase64,
+              mimeType,
+              temperature,
+              controller.signal
+            );
+            if (retryRest.ok) {
+              setPreferredGeminiModel(fallbackModel);
               return {
                 ok: true,
-                text: parsed.text,
-                modelUsed: modelId,
-                endpointUsed: 'streamGenerateContent',
-                httpStatus: sseRes.status,
+                text: retryRest.text,
+                modelUsed: fallbackModel,
+                endpointUsed: 'generateContent-autodiscovered',
+                httpStatus: retryRest.httpStatus,
               };
+            }
+            if (retryRest.isProxyDisabled && !controller.signal.aborted) {
+              const retryOa = await tryOpenAiCompatibleEndpoint(
+                fallbackModel,
+                userApiKey,
+                prompt,
+                cleanBase64,
+                mimeType,
+                temperature,
+                controller.signal
+              );
+              if (retryOa.ok) {
+                setPreferredGeminiModel(fallbackModel);
+                return {
+                  ok: true,
+                  text: retryOa.text,
+                  modelUsed: fallbackModel,
+                  endpointUsed: 'openai-autodiscovered',
+                  httpStatus: retryOa.httpStatus,
+                };
+              }
+            }
+            if (retryRest.errorMsg) {
+              errors.push(retryRest.errorMsg);
+            }
+          } catch (e: unknown) {
+            if (e instanceof Error && e.name !== 'AbortError') {
+              errors.push(`AutoFallback (${fallbackModel}): ${e.message}`);
+            }
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // PATH B: Server Proxy (/api/gemini/generate -> /api/gemini/stream)
+    // Used when running inside web preview or Cloud Run server
+    // =========================================================================
+    const isCapacitorFileOrigin =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'capacitor:' ||
+        window.location.protocol === 'file:' ||
+        window.location.hostname === 'localhost' && !window.location.port);
+
+    if (!isCapacitorFileOrigin && !controller.signal.aborted) {
+      const requestPayload = {
+        prompt,
+        imageBase64: cleanBase64,
+        mimeType,
+        model: preferredModel,
+        jsonMode,
+      };
+
+      try {
+        const genRes = await fetch('/api/gemini/generate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+
+        const data = await genRes.json().catch(() => null);
+        if (genRes.ok && data?.ok && typeof data.text === 'string' && data.text.trim()) {
+          return {
+            ok: true,
+            text: data.text.trim(),
+            modelUsed: data.modelUsed || preferredModel,
+            endpointUsed: '/api/gemini/generate',
+            httpStatus: genRes.status,
+          };
+        }
+
+        if (data?.error) {
+          errors.push(`Server HTTP ${genRes.status}: ${String(data.error)}`);
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name !== 'AbortError') {
+          errors.push(`Server: ${err.message}`);
+        }
+      }
+
+      if (!controller.signal.aborted) {
+        try {
+          const streamRes = await fetch('/api/gemini/stream', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(requestPayload),
+            signal: controller.signal,
+          });
+
+          const rawText = await streamRes.text().catch(() => '');
+          if (streamRes.ok && rawText.includes('data:')) {
+            const parsedSse = parseSseBuffer(rawText);
+            if (parsedSse.text) {
+              return {
+                ok: true,
+                text: parsedSse.text,
+                modelUsed: parsedSse.modelUsed || preferredModel,
+                endpointUsed: '/api/gemini/stream',
+                httpStatus: streamRes.status,
+              };
+            }
+            if (parsedSse.error) {
+              errors.push(`Stream: ${parsedSse.error}`);
             }
           }
         } catch {
-          // continue to REST fallback
-        }
-
-        if (controller.signal.aborted) break;
-
-        try {
-          const restUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(
-            userApiKey
-          )}`;
-          const restRes = await fetch(restUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyPayload),
-            signal: controller.signal,
-          });
-          const restData = await restRes.json().catch(() => null);
-          const candidateText =
-            restData?.candidates?.[0]?.content?.parts
-              ?.map((p: { text?: string }) => p.text || '')
-              .join('') || '';
-          if (restRes.ok && candidateText.trim()) {
-            return {
-              ok: true,
-              text: candidateText.trim(),
-              modelUsed: modelId,
-              endpointUsed: 'generateContent',
-              httpStatus: restRes.status,
-            };
-          }
-          if (restData?.error?.message) {
-            errors.push(`[${modelId} REST]: ${restData.error.message}`);
-          }
-        } catch (e: unknown) {
-          if (e instanceof Error && e.name !== 'AbortError') {
-            errors.push(`[${modelId} REST]: ${e.message}`);
-          }
+          // ignore stream fallback error
         }
       }
     }
 
-    // Path B: Server-backed endpoints (/api/gemini/generate -> /api/gemini/stream)
-    const requestPayload = {
-      prompt,
-      imageBase64: cleanBase64,
-      mimeType,
-      model: preferredModel,
-      jsonMode,
-    };
-
-    try {
-      const genRes = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestPayload),
-        signal: controller.signal,
-      });
-
-      const data = await genRes.json().catch(() => null);
-      if (genRes.ok && data?.ok && typeof data.text === 'string' && data.text.trim()) {
-        return {
-          ok: true,
-          text: data.text.trim(),
-          modelUsed: data.modelUsed || preferredModel,
-          endpointUsed: '/api/gemini/generate',
-          httpStatus: genRes.status,
-        };
-      }
-
-      if (data?.error) {
-        errors.push(String(data.error));
-      }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name !== 'AbortError') {
-        errors.push(err.message);
-      }
-    }
-
-    if (controller.signal.aborted) {
-      return {
-        ok: false,
-        text: '',
-        error: 'स्कैन रद्द किया गया (Scan cancelled by user).',
-      };
-    }
-
-    try {
-      const streamRes = await fetch('/api/gemini/stream', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestPayload),
-        signal: controller.signal,
-      });
-
-      const rawText = await streamRes.text().catch(() => '');
-      if (streamRes.ok && rawText.includes('data:')) {
-        const parsedSse = parseSseBuffer(rawText);
-        if (parsedSse.text) {
-          return {
-            ok: true,
-            text: parsedSse.text,
-            modelUsed: parsedSse.modelUsed || preferredModel,
-            endpointUsed: '/api/gemini/stream',
-            httpStatus: streamRes.status,
-          };
-        }
-        if (parsedSse.error) {
-          errors.push(parsedSse.error);
-        }
-      }
-    } catch {
-      // ignore stream fallback error
-    }
+    const detailedReason =
+      errors.length > 0
+        ? errors[0]
+        : !userApiKey
+        ? 'No Gemini API Key (AIza...) found in APK or localStorage. Please paste your API key below.'
+        : 'Network request failed.';
 
     return {
       ok: false,
       text: '',
-      error:
-        errors[0] ||
-        'Gemini Vision API से कनेक्ट नहीं हो सका। कृपया इंटरनेट या API Key जांचें।',
+      error: `Key Detected: ${maskedKey} | Status: ${detailedReason}`,
     };
   };
 
@@ -524,13 +751,13 @@ export async function testGeminiApiKey(
       modelUsed: result.modelUsed,
       message:
         lang === 'hi'
-          ? `✅ सफल! Gemini AI (${result.modelUsed}) काम कर रहा है।`
-          : `✅ Connected! Gemini AI (${result.modelUsed}) is working.`,
+          ? `✅ सफल! Gemini AI (${result.modelUsed}) काम कर रहा है। (Key: ${getMaskedGeminiKeyPreview()})`
+          : `✅ Connected! Gemini AI (${result.modelUsed}) is working. (Key: ${getMaskedGeminiKeyPreview()})`,
     };
   }
   return {
     ok: false,
-    message: result.error || '❌ Gemini AI जांच विफल रही।',
+    message: result.error || `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Connection failed`,
   };
 }
 
@@ -658,9 +885,7 @@ Rules:
       data: null,
       error:
         res.error ||
-        (lang === 'hi'
-          ? 'बिल फोटो पढ़ने में समस्या आई। कृपया नीचे हाथ से दर्ज करें।'
-          : 'Failed to read bill photo. Please enter items manually below.'),
+        `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Failed to read bill photo`,
     };
   }
 
@@ -682,10 +907,8 @@ Rules:
         let rate = rawRate;
 
         if (amount > 0) {
-          // Keep the scanned Total Price (₹) exact and compute the per-kg/per-Ltr/per-Pc Rate
           rate = calculateRateFromPrice(amount, qty, unit);
         } else if (rate > 0) {
-          // If only rate was provided, compute Total Price using effectiveQty (gm/1000)
           amount = calculatePriceFromRate(rate, qty, unit);
         }
 
@@ -703,10 +926,9 @@ Rules:
     if (items.length === 0) {
       return {
         data: null,
-        error:
-          lang === 'hi'
-            ? 'इस फोटो में कोई स्पष्ट बिल आइटम नहीं मिला। कृपया साफ फोटो लें या नीचे हाथ से लिखें।'
-            : 'No clear bill items detected in this photo. Please retake or fill manually below.',
+        error: `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Model (${
+          res.modelUsed || 'gemini-3.8-flash'
+        }) returned 0 items for this image. Please retake a clearer photo or enter items below.`,
       };
     }
 
@@ -725,7 +947,7 @@ Rules:
       );
 
     return {
-      modelUsed: res.modelUsed,
+      modelUsed: res.modelUsed || 'gemini-3.8-flash',
       data: {
         shopName: isHallucinatedPlaceholder ? '' : rawShop,
         dateStr,
@@ -741,14 +963,9 @@ Rules:
   } catch (err: unknown) {
     return {
       data: null,
-      error:
-        lang === 'hi'
-          ? `AI से प्राप्त बिल डेटा पढ़ने में त्रुटि हुई (${
-              err instanceof Error ? err.message : 'JSON error'
-            })। कृपया नीचे हाथ से दर्ज करें।`
-          : `Could not parse AI bill output (${
-              err instanceof Error ? err.message : 'JSON error'
-            }).`,
+      error: `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: JSON Parse Error (${
+        err instanceof Error ? err.message : 'invalid JSON'
+      })`,
     };
   }
 }
@@ -774,7 +991,7 @@ export interface GeminiAssistantResponse {
 }
 
 /**
- * Sends a conversational query + live Space context via Gemini AI.
+ * Sends a conversational query + live Space context via Gemini AI (`gemini-3.8-flash` primary).
  */
 export async function askGeminiHisabAssistant(
   userQuery: string,

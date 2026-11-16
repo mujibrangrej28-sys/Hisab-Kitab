@@ -25,6 +25,8 @@ import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
 import {
   hasGeminiApiKey,
+  getGeminiApiKey,
+  setGeminiApiKey,
   testGeminiApiKey,
   getPreferredGeminiModel,
   setPreferredGeminiModel,
@@ -82,6 +84,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [isTestingAi, setIsTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [selectedAiModel, setSelectedAiModel] = useState<string>(() => getPreferredGeminiModel());
+  const [apiKeyInput, setApiKeyInput] = useState<string>(() => getGeminiApiKey());
 
   const [isExportingSource, setIsExportingSource] = useState(false);
   const [sourceExportMsg, setSourceExportMsg] = useState<string | null>(null);
@@ -100,6 +103,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setAiTestResult(null);
       setSourceExportMsg(null);
       setSelectedAiModel(getPreferredGeminiModel());
+      setApiKeyInput(getGeminiApiKey());
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
     }
   }, [isOpen, initialTab]);
@@ -660,54 +664,76 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                <div className="space-y-2 pt-0.5">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                      AI Model (मॉडल चुनें)
+                      🔑 Gemini API Key (AIza... - Saved Locally on Device)
                     </label>
                     <input
                       type="text"
-                      list="gemini-model-options"
-                      value={selectedAiModel}
+                      value={apiKeyInput}
                       onChange={(e) => {
-                        setSelectedAiModel(e.target.value);
-                        setPreferredGeminiModel(e.target.value);
+                        setApiKeyInput(e.target.value);
+                        setGeminiApiKey(e.target.value);
                       }}
-                      placeholder="gemini-3.8-flash"
-                      aria-label="AI Model"
+                      placeholder="AIzaSy... (Paste your Gemini API key here)"
+                      aria-label="Gemini API Key"
                       className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
                     />
-                    <datalist id="gemini-model-options">
-                      {GEMINI_MODEL_OPTIONS.map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
                   </div>
 
-                  <div className="flex flex-col justify-end">
-                    <button
-                      type="button"
-                      disabled={isTestingAi}
-                      onClick={async () => {
-                        setIsTestingAi(true);
-                        setAiTestResult(null);
-                        const res = await testGeminiApiKey(
-                          LocalStorageDB.getLanguage(),
-                          selectedAiModel
-                        );
-                        if (res.modelUsed) {
-                          setSelectedAiModel(res.modelUsed);
-                        }
-                        setAiTestResult(res);
-                        setIsTestingAi(false);
-                      }}
-                      className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
-                        {isTestingAi ? 'Testing...' : 'Test API Key (जांचें)'}
-                      </span>
-                    </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                        AI Model (मॉडल चुनें)
+                      </label>
+                      <input
+                        type="text"
+                        list="gemini-model-options"
+                        value={selectedAiModel}
+                        onChange={(e) => {
+                          setSelectedAiModel(e.target.value);
+                          setPreferredGeminiModel(e.target.value);
+                        }}
+                        placeholder="gemini-3.8-flash"
+                        aria-label="AI Model"
+                        className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
+                      />
+                      <datalist id="gemini-model-options">
+                        {GEMINI_MODEL_OPTIONS.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div className="flex flex-col justify-end">
+                      <button
+                        type="button"
+                        disabled={isTestingAi}
+                        onClick={async () => {
+                          setIsTestingAi(true);
+                          setAiTestResult(null);
+                          if (apiKeyInput.trim()) {
+                            setGeminiApiKey(apiKeyInput.trim());
+                          }
+                          const res = await testGeminiApiKey(
+                            LocalStorageDB.getLanguage(),
+                            selectedAiModel
+                          );
+                          if (res.modelUsed) {
+                            setSelectedAiModel(res.modelUsed);
+                          }
+                          setAiTestResult(res);
+                          setIsTestingAi(false);
+                        }}
+                        className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          {isTestingAi ? 'Testing...' : 'Test API Key (जांचें)'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

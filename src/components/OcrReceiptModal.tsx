@@ -9,7 +9,6 @@ import {
   Calendar,
   Banknote,
   Smartphone,
-  Sparkles,
   AlertCircle,
   ZoomIn,
 } from 'lucide-react';
@@ -35,6 +34,8 @@ import {
 import {
   scanBillWithGeminiRace,
   hasGeminiApiKey,
+  getGeminiApiKey,
+  setGeminiApiKey,
   getPreferredGeminiModel,
   getMaskedGeminiKeyPreview,
 } from '../utils/geminiClient';
@@ -83,10 +84,12 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   const [scanStepText, setScanStepText] = useState<string>('');
   const [scanSubText, setScanSubText] = useState<string>('');
   const [scanError, setScanError] = useState<string | null>(null);
-  const [lastUsedModel, setLastUsedModel] = useState<string | null>(null);
   const [customFileCompression, setCustomFileCompression] =
     useState<CompressionResult | null>(null);
   const [isPhotoZoomOpen, setIsPhotoZoomOpen] = useState(false);
+  const [inlineApiKeyInput, setInlineApiKeyInput] = useState<string>(() =>
+    getGeminiApiKey()
+  );
 
   // Editable Review Screen State — starts 100% blank with 1 manual row
   const [shopName, setShopName] = useState<string>('');
@@ -116,9 +119,9 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       setScanStepText('');
       setScanSubText('');
       setScanError(null);
-      setLastUsedModel(null);
       setCustomFileCompression(null);
       setIsPhotoZoomOpen(false);
+      setInlineApiKeyInput(getGeminiApiKey());
       setShopName('');
       setBillDate(new Date().toISOString().split('T')[0]);
       setPaymentMode('CASH');
@@ -240,7 +243,6 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         setPaymentMode(outcome.data.paymentMode);
         setCategoryName(outcome.data.categoryName);
         setItems(outcome.data.items);
-        setLastUsedModel(outcome.modelUsed || null);
         setScanError(null);
       } else {
         setShopName('');
@@ -559,9 +561,9 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 </h3>
                 {geminiActive && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
-                    <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
                     <span>
-                      ✨ {lastUsedModel || preferredModel} ({maskedKey})
+                      ✨ {preferredModel}{' '}
+                      ({getGeminiApiKey().length >= 8 ? maskedKey : 'Live Vision'})
                     </span>
                   </span>
                 )}
@@ -584,104 +586,97 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         </div>
 
         {/* Scrollable Body (pt-3.5 overflow-y-auto flex-1 min-h-0 pb-6 so all extracted items #1, #2, #3, #4 scroll smoothly) */}
-        <div className="flex-1 min-h-0 overflow-y-auto pt-3.5 px-3.5 sm:px-5 pb-6 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto pt-3 px-3.5 sm:px-5 pb-6 space-y-2.5">
           {/* =================================================================
               DEDICATED BILL PHOTO BOX:
-              Two separate side-by-side buttons (Camera vs Gallery) with single clean icons
-              + Clean Horizontal 2-Row Photo Preview Card
+              - Before a photo is picked: Two big buttons (📷 Take Photo & 🖼️ Choose Gallery)
+              - Once a photo is attached: Collapses into ONE single compact horizontal bar:
+                [Thumbnail (Tap to Zoom)] + ✅ Photo Ready + [🔄 Retry Scan] + [📷 Change] + [🖼️ Gallery]
              ================================================================= */}
-          <div className="bg-teal-50/70 border-2 border-teal-200 rounded-2xl p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black text-teal-950">
-                {isHi
-                  ? '📸 बिल फोटो बॉक्स (कैमरा या गैलरी चुनें):'
-                  : '📸 Bill Photo Box (Camera or Gallery):'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowRawOcrBox((v) => !v)}
-                className="px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
-              >
-                {isHi ? '📝 टेक्स्ट पेस्ट करें' : '📝 Paste Text'}
-              </button>
-            </div>
-
-            {/* Two Separate Side-by-Side Buttons with ONE clean icon each (no duplicate emoji + SVG) */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => cameraInputRef.current?.click()}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span>{isHi ? '📷 कैमरे से फोटो लें' : '📷 Take Photo'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => galleryInputRef.current?.click()}
-                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
-              >
-                <span>{isHi ? '🖼️ गैलरी से चुनें' : '🖼️ Choose Gallery'}</span>
-              </button>
-            </div>
-
-            {/* Clean Horizontal 2-Row Photo Card (No cramped 5-line vertical text wrapping!) */}
-            {customFileCompression && (
-              <div className="p-2.5 rounded-xl bg-white border border-emerald-300 shadow-2xs space-y-2">
-                {/* Row 1: Thumbnail + Single-Line Badge "✅ Photo Ready (Tap to Zoom)" + Compact "🔄 Retry Scan" */}
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsPhotoZoomOpen(true)}
-                    className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
-                  >
-                    <div className="relative shrink-0">
-                      <img
-                        src={customFileCompression.record.dataUrl}
-                        alt="Bill photo preview"
-                        className="w-11 h-11 rounded-xl object-cover border border-emerald-300 bg-slate-100"
-                      />
-                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs">
-                        <ZoomIn className="w-2.5 h-2.5" />
-                      </span>
-                    </div>
-                    <span className="text-xs font-black text-emerald-950 whitespace-nowrap truncate group-hover:underline">
-                      {isHi
-                        ? '✅ फोटो तैयार (Tap to Zoom)'
-                        : '✅ Photo Ready (Tap to Zoom)'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={handleRetryScan}
-                    className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black shadow-2xs shrink-0 whitespace-nowrap cursor-pointer"
-                  >
-                    {isHi ? '🔄 फिर से स्कैन' : '🔄 Retry Scan'}
-                  </button>
-                </div>
-
-                {/* Row 2: Clean "📷 Retake" and "🖼️ Gallery" Buttons */}
-                <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => cameraInputRef.current?.click()}
-                    className="py-1.5 px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-[11px] font-black text-center whitespace-nowrap cursor-pointer"
-                  >
-                    {isHi ? '📷 नया फोटो (Retake)' : '📷 Retake'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => galleryInputRef.current?.click()}
-                    className="py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-black text-center whitespace-nowrap cursor-pointer"
-                  >
-                    {isHi ? '🖼️ गैलरी (Gallery)' : '🖼️ Gallery'}
-                  </button>
-                </div>
+          {!customFileCompression ? (
+            <div className="bg-teal-50/70 border-2 border-teal-200 rounded-2xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-teal-950">
+                  {isHi
+                    ? '📸 बिल फोटो बॉक्स (कैमरा या गैलरी चुनें):'
+                    : '📸 Bill Photo Box (Camera or Gallery):'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRawOcrBox((v) => !v)}
+                  className="px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
+                >
+                  {isHi ? '📝 टेक्स्ट पेस्ट करें' : '📝 Paste Text'}
+                </button>
               </div>
-            )}
-          </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <span>{isHi ? '📷 कैमरे से फोटो लें' : '📷 Take Photo'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <span>{isHi ? '🖼️ गैलरी से चुनें' : '🖼️ Choose Gallery'}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="px-2 py-1.5 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 shadow-2xs flex items-center justify-between gap-1 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setIsPhotoZoomOpen(true)}
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group shrink"
+                title={isHi ? 'बड़ा देखने के लिए टैप करें' : 'Tap to Zoom'}
+              >
+                <div className="relative shrink-0">
+                  <img
+                    src={customFileCompression.record.dataUrl}
+                    alt="Bill photo preview"
+                    className="w-7 h-7 rounded-lg object-cover border border-emerald-400 bg-white"
+                  />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs">
+                    <ZoomIn className="w-2 h-2" />
+                  </span>
+                </div>
+                <span className="text-[10px] font-black text-emerald-950 whitespace-nowrap truncate group-hover:underline">
+                  ✅ Photo Ready
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={handleRetryScan}
+                  className="px-1.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black shadow-2xs whitespace-nowrap cursor-pointer"
+                >
+                  🔄 Retry Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="px-1.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-teal-900 border border-teal-300 text-[10px] font-black whitespace-nowrap cursor-pointer"
+                >
+                  📷 Change
+                </button>
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="px-1.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[10px] font-black whitespace-nowrap cursor-pointer"
+                >
+                  🖼️ Gallery
+                </button>
+              </div>
+            </div>
+          )}
 
           {showRawOcrBox && (
             <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
@@ -713,15 +708,15 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
           {/* Live Step-by-Step Progress Banner with 1-Tap "✕ रोकें (Cancel Scan)" Button */}
           {isScanning && (
-            <div className="p-3 flex items-center justify-between gap-2.5 bg-teal-50 rounded-2xl border-2 border-dashed border-teal-500">
+            <div className="p-2.5 flex items-center justify-between gap-2 bg-teal-50 rounded-2xl border-2 border-dashed border-teal-500">
               <div className="flex items-center gap-2 min-w-0">
-                <Scan className="w-5 h-5 text-teal-600 animate-spin shrink-0" />
+                <Scan className="w-4 h-4 text-teal-600 animate-spin shrink-0" />
                 <div className="min-w-0">
-                  <span className="text-xs font-black text-teal-950 block">
+                  <span className="text-xs font-black text-teal-950 block truncate">
                     {scanStepText ||
                       `Step 2: Gemini AI से पढ़ा जा रहा है (${maskedKey})...`}
                   </span>
-                  <span className="text-[11px] font-semibold text-slate-600 block mt-0.5">
+                  <span className="text-[11px] font-semibold text-slate-600 block truncate">
                     {scanSubText ||
                       (isHi
                         ? 'हिंदी/अंग्रेजी लिखावट और रकम निकाली जा रही है...'
@@ -733,20 +728,22 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
               <button
                 type="button"
                 onClick={handleCancelScan}
-                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shrink-0 shadow-2xs cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black shrink-0 shadow-2xs cursor-pointer"
               >
-                {isHi ? '✕ रोकें' : '✕ Cancel Scan'}
+                {isHi ? '✕ रोकें' : '✕ Cancel'}
               </button>
             </div>
           )}
 
-          {/* Exact HTTP Error / Diagnostic Banner with 1-Tap Retry Scan Button */}
+          {/* Exact HTTP Error / Diagnostic Banner + Inline Gemini API Key Input Box */}
           {scanError && (
-            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold space-y-2">
+            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold space-y-2.5">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2">
+                <div className="flex items-start gap-2 min-w-0">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span className="break-words">{scanError}</span>
+                  <span className="break-words font-mono text-[11px] leading-relaxed">
+                    {scanError}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -756,17 +753,43 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {customFileCompression && !isScanning && (
-                <div className="flex items-center justify-end">
+
+              {/* Inline "🔑 Paste Gemini API Key (AIza...) & Retry" Box right inside the error banner */}
+              <div className="p-2.5 rounded-xl bg-white border border-rose-200 space-y-1.5">
+                <label className="block text-[11px] font-black text-slate-800">
+                  🔑 Paste Gemini API Key (AIza...) &amp; Retry:
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={inlineApiKeyInput}
+                    onChange={(e) => setInlineApiKeyInput(e.target.value)}
+                    placeholder="AIzaSy..."
+                    aria-label="Paste Gemini API Key"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono font-bold rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
+                  />
                   <button
                     type="button"
-                    onClick={handleRetryScan}
-                    className="px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer"
+                    disabled={isScanning}
+                    onClick={() => {
+                      const trimmed = inlineApiKeyInput
+                        .trim()
+                        .replace(/^["']+|["']+$/g, '');
+                      if (trimmed) {
+                        setGeminiApiKey(trimmed);
+                      }
+                      if (customFileCompression) {
+                        executeGeminiScanOnCompressedImage(customFileCompression);
+                      } else {
+                        setScanError(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black whitespace-nowrap cursor-pointer shrink-0"
                   >
-                    🔄 Retry Scan
+                    {isHi ? 'Save & Retry' : 'Save & Retry'}
                   </button>
                 </div>
-              )}
+              </div>
             </div>
           )}
 
