@@ -16,11 +16,20 @@ import {
   Lock,
   MessageSquare,
   CheckCircle2,
+  Sparkles,
 } from 'lucide-react';
+import JSZip from 'jszip';
 import { SyncStatus, Transaction, AppMode } from '../types';
 import { LocalStorageDB } from '../db/storage';
 import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
+import {
+  hasGeminiApiKey,
+  testGeminiApiKey,
+  getPreferredGeminiModel,
+  setPreferredGeminiModel,
+  GEMINI_MODEL_OPTIONS,
+} from '../utils/geminiClient';
 
 interface SyncBackupModalProps {
   isOpen: boolean;
@@ -70,6 +79,14 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [pinMsg, setPinMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [isTestingAi, setIsTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [selectedAiModel, setSelectedAiModel] = useState<string>(() => getPreferredGeminiModel());
+
+  const [isExportingSource, setIsExportingSource] = useState(false);
+  const [sourceExportMsg, setSourceExportMsg] = useState<string | null>(null);
+  const [showSkillPreview, setShowSkillPreview] = useState(false);
+  const [skillPreviewText, setSkillPreviewText] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -80,11 +97,97 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setActiveTab(initialTab);
       setConfirmResetStep(false);
       setPinMsg(null);
+      setAiTestResult(null);
+      setSourceExportMsg(null);
+      setSelectedAiModel(getPreferredGeminiModel());
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
     }
   }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
+
+  const handleDownloadSourceZip = async () => {
+    setIsExportingSource(true);
+    setSourceExportMsg(null);
+    try {
+      const res = await fetch('/api/developer/source-bundle');
+      const data = await res.json();
+      if (!res.ok || !data?.ok || !data.files) {
+        throw new Error(data?.error || 'Could not fetch source bundle');
+      }
+      const zip = new JSZip();
+      const fileEntries = Object.entries(data.files as Record<string, string>);
+      for (const [relPath, content] of fileEntries) {
+        zip.file(relPath, content);
+      }
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'hisab-kitab-enterprise-source-and-skill.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      if (data.skillMd) {
+        setSkillPreviewText(data.skillMd);
+      }
+      setSourceExportMsg(
+        `✅ Downloaded hisab-kitab-enterprise-source-and-skill.zip (${fileEntries.length} source files + SKILL.md)`
+      );
+    } catch (err: unknown) {
+      setSourceExportMsg(
+        err instanceof Error ? `❌ ${err.message}` : '❌ Failed to export source code zip'
+      );
+    } finally {
+      setIsExportingSource(false);
+    }
+  };
+
+  const handleDownloadSkillMdOnly = async () => {
+    setIsExportingSource(true);
+    setSourceExportMsg(null);
+    try {
+      const res = await fetch('/api/developer/source-bundle');
+      const data = await res.json();
+      const mdContent = data?.skillMd || '';
+      if (!mdContent) {
+        throw new Error('SKILL.md not found on server');
+      }
+      setSkillPreviewText(mdContent);
+      const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'SKILL.md';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setSourceExportMsg('✅ Downloaded Developer SKILL.md & Troubleshooting Guide!');
+    } catch (err: unknown) {
+      setSourceExportMsg(
+        err instanceof Error ? `❌ ${err.message}` : '❌ Failed to download SKILL.md'
+      );
+    } finally {
+      setIsExportingSource(false);
+    }
+  };
+
+  const handleToggleSkillPreview = async () => {
+    if (!showSkillPreview && !skillPreviewText) {
+      try {
+        const res = await fetch('/api/developer/source-bundle');
+        const data = await res.json();
+        if (data?.skillMd) {
+          setSkillPreviewText(data.skillMd);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setShowSkillPreview((v) => !v);
+  };
 
   const handleDownloadZip = async () => {
     setIsZipping(true);
@@ -518,6 +621,165 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                     Professional Mode (प्रोफेशनल मोड)
                   </button>
                 </div>
+              </div>
+
+              {/* Gemini 3.8 Flash AI Status, Model Selector & Test Card */}
+              <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-teal-700 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Gemini 3.8 Flash Vision &amp; Smart Assistant
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        Handwritten Hindi kirana bill scanner &amp; live Ask AI chat
+                      </div>
+                    </div>
+                  </div>
+                  {hasGeminiApiKey() ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-black shrink-0">
+                      <span>✨ Gemini AI Active</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold shrink-0">
+                      <span>Offline Local Mode</span>
+                    </span>
+                  )}
+                </div>
+
+                {aiTestResult && (
+                  <div
+                    className={`p-2.5 rounded-lg text-xs font-bold border ${
+                      aiTestResult.ok
+                        ? 'bg-emerald-100/80 text-emerald-900 border-emerald-300'
+                        : 'bg-rose-100/80 text-rose-900 border-rose-300'
+                    }`}
+                  >
+                    {aiTestResult.message}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      AI Model (मॉडल चुनें)
+                    </label>
+                    <input
+                      type="text"
+                      list="gemini-model-options"
+                      value={selectedAiModel}
+                      onChange={(e) => {
+                        setSelectedAiModel(e.target.value);
+                        setPreferredGeminiModel(e.target.value);
+                      }}
+                      placeholder="gemini-3.8-flash"
+                      aria-label="AI Model"
+                      className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
+                    />
+                    <datalist id="gemini-model-options">
+                      {GEMINI_MODEL_OPTIONS.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="flex flex-col justify-end">
+                    <button
+                      type="button"
+                      disabled={isTestingAi}
+                      onClick={async () => {
+                        setIsTestingAi(true);
+                        setAiTestResult(null);
+                        const res = await testGeminiApiKey(
+                          LocalStorageDB.getLanguage(),
+                          selectedAiModel
+                        );
+                        if (res.modelUsed) {
+                          setSelectedAiModel(res.modelUsed);
+                        }
+                        setAiTestResult(res);
+                        setIsTestingAi(false);
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {isTestingAi ? 'Testing...' : 'Test API Key (जांचें)'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Google Enterprise Source Code & Developer SKILL.md Handover Card */}
+              <div className="p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <FolderArchive className="w-4 h-4 text-indigo-700 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Google Enterprise Source Code &amp; Developer SKILL.md
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        पूरा सोर्स कोड (.zip) और डेवलपर गाइड (क्या-क्या एरर आए और क्या करें)
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-black">
+                    Enterprise Ready
+                  </span>
+                </div>
+
+                {sourceExportMsg && (
+                  <div className="p-2.5 rounded-lg bg-white border border-indigo-200 text-indigo-950 text-xs font-bold">
+                    {sourceExportMsg}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isExportingSource}
+                    onClick={handleDownloadSourceZip}
+                    className="py-2.5 px-3 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isExportingSource
+                        ? 'Bundling Source...'
+                        : '📦 Download Full Source (.zip)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isExportingSource}
+                    onClick={handleDownloadSkillMdOnly}
+                    className="py-2.5 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                    <span>📄 Download SKILL.md Guide</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={handleToggleSkillPreview}
+                    className="text-[11px] font-bold text-indigo-800 hover:underline cursor-pointer"
+                  >
+                    {showSkillPreview
+                      ? '▲ Hide Developer SKILL.md & Error Guide'
+                      : '▼ View Developer SKILL.md & Error Guide (यहाँ पढ़ें)'}
+                  </button>
+                </div>
+
+                {showSkillPreview && skillPreviewText && (
+                  <pre className="p-3 rounded-xl bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap border border-slate-800">
+                    {skillPreviewText}
+                  </pre>
+                )}
               </div>
 
               {/* Reset All Data to ₹0 */}

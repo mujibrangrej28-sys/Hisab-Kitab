@@ -4,13 +4,13 @@ import {
   Printer,
   FileSpreadsheet,
   Download,
-  Building2,
-  Calendar,
-  CheckCircle2,
+  Store,
+  Package,
 } from 'lucide-react';
-import { Transaction, Category, Wallet, Member, Workspace } from '../types';
+import { Transaction, Category, Wallet, Member, Workspace, Language } from '../types';
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
 import { LocalStorageDB } from '../db/storage';
+import { computeShopAndItemSummary, formatUnitShort } from '../utils/localHisabAI';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -20,6 +20,7 @@ interface ReportModalProps {
   categories: Category[];
   wallets: Wallet[];
   members: Member[];
+  lang?: Language;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
@@ -30,8 +31,10 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   categories,
   wallets,
   members,
+  lang = 'en',
 }) => {
   if (!isOpen) return null;
+  const isHi = lang === 'hi';
 
   const totalExpense = transactions
     .filter((t) => t.type === 'EXPENSE')
@@ -45,8 +48,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
     .reduce((acc, t) => acc + t.amount, 0);
 
-  const categoryMap = new Map(categories.map((c) => [c.id, c]));
   const memberMap = new Map(members.map((m) => [m.id, m]));
+  const { shopSummary, itemSummary } = computeShopAndItemSummary(transactions, lang);
 
   // Member contributions
   const memberBreakdown = members.map((m) => {
@@ -78,58 +81,70 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden my-6 print:border-none print:shadow-none print:w-full print:max-w-none">
         {/* Header - Hidden in print */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/80 print:hidden">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-100 bg-slate-50/80 print:hidden">
+          <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Family Household Financial Statement
+              <h3 className="text-sm sm:text-base font-black text-slate-900">
+                {isHi
+                  ? '📊 दुकान व सामान वार खर्च रिपोर्ट (Hisab Summary)'
+                  : '📊 Shop-Wise & Item-Wise Expense Summary'}
               </h3>
               <p className="text-xs text-slate-500">
-                Official statement for November 2026 · Print or export to PDF/Excel
+                {isHi
+                  ? 'किस दुकान और किस सामान पर कितना खर्च हुआ · PDF / WhatsApp शेयर'
+                  : 'Total spending grouped by Shop Name & Top Items · Print or export to PDF/CSV'}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Printable Statement Document */}
-        <div className="p-8 space-y-6 text-slate-900">
+        <div className="p-5 sm:p-8 space-y-6 text-slate-900 max-h-[75vh] overflow-y-auto print:max-h-none">
           {/* Statement Letterhead */}
           <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900">HISAB KITAB</h1>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+                HISAB KITAB
+              </h1>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Monthly Family Ledger & Expense Report
+                {isHi
+                  ? 'मासिक घर एवं दुकान हिसाब रिपोर्ट'
+                  : 'Monthly Family Ledger & Shop/Item Expense Report'}
               </p>
               <div className="text-xs text-slate-600 mt-2">
-                <span>Workspace: </span>
+                <span>{isHi ? 'खाता (Space): ' : 'Workspace: '}</span>
                 <strong>{workspace.name}</strong>
               </div>
             </div>
 
             <div className="text-right text-xs text-slate-500">
-              <p>Period: <strong>November 2026</strong></p>
-              <p>Generated: <strong>{new Date().toLocaleDateString('en-IN')}</strong></p>
-              <p className="text-[11px] text-emerald-700 font-semibold mt-1">Verified On-Device</p>
+              <p>
+                {isHi ? 'तारीख: ' : 'Generated: '}
+                <strong>{new Date().toLocaleDateString('en-IN')}</strong>
+              </p>
+              <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                Verified On-Device
+              </p>
             </div>
           </div>
 
           {/* Executive Summary Cards */}
-          <div className="grid grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
             <div>
               <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
-                Total Inflow
+                {isHi ? 'कुल आया' : 'Total Inflow'}
               </span>
               <span className="text-base font-bold font-mono text-emerald-600 tabular-nums">
                 {formatIndianCurrency(totalIncome)}
@@ -137,7 +152,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
             <div>
               <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
-                Total Expenses
+                {isHi ? 'कुल खर्च' : 'Total Expenses'}
               </span>
               <span className="text-base font-bold font-mono text-rose-600 tabular-nums">
                 {formatIndianCurrency(totalExpense)}
@@ -145,7 +160,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
             <div>
               <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
-                Net Savings
+                {isHi ? 'बचत' : 'Net Savings'}
               </span>
               <span className="text-base font-bold font-mono text-slate-900 tabular-nums">
                 {formatIndianCurrency(totalIncome - totalExpense)}
@@ -153,7 +168,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
             <div>
               <span className="text-[11px] text-slate-500 uppercase tracking-wider block">
-                Outside Udhaar
+                {isHi ? 'उधार बाकी' : 'Outside Udhaar'}
               </span>
               <span className="text-base font-bold font-mono text-amber-600 tabular-nums">
                 {formatIndianCurrency(pendingUdhaarGiven)}
@@ -161,10 +176,96 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
           </div>
 
+          {/* NEW: Shop-Wise & Item-Wise Summary Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Shop-Wise Spending (किस दुकान पर कितना खर्च) */}
+            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2.5">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-teal-600" />
+                <span>
+                  {isHi
+                    ? 'किस दुकान पर कितना खर्च (Shop-Wise)'
+                    : 'Shop-Wise Spending'}
+                </span>
+              </h4>
+              {shopSummary.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">
+                  {isHi
+                    ? 'अभी किसी दुकान का खर्च दर्ज नहीं है'
+                    : 'No shop expenses recorded yet'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200/70">
+                  {shopSummary.slice(0, 8).map((s) => (
+                    <div
+                      key={s.shopName}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 block truncate">
+                          🏪 {s.shopName}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {s.txCount} {isHi ? 'बिल' : 'bills'}
+                        </span>
+                      </div>
+                      <span className="font-mono font-black text-rose-700 shrink-0">
+                        {formatIndianCurrency(s.totalAmount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Top Items Spending (किस सामान पर कितना खर्च) */}
+            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2.5">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                <Package className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  {isHi
+                    ? 'किस सामान पर कितना खर्च (Top Items)'
+                    : 'Top Items Spending'}
+                </span>
+              </h4>
+              {itemSummary.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">
+                  {isHi
+                    ? 'अभी किसी सामान का खर्च दर्ज नहीं है'
+                    : 'No item expenses recorded yet'}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200/70">
+                  {itemSummary.slice(0, 8).map((it) => (
+                    <div
+                      key={it.itemName}
+                      className="py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900 block truncate">
+                          📦 {it.itemName}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {it.totalQty} {formatUnitShort(it.unit, lang)} ({it.count}{' '}
+                          {isHi ? 'बार' : 'times'})
+                        </span>
+                      </div>
+                      <span className="font-mono font-black text-emerald-700 shrink-0">
+                        {formatIndianCurrency(it.totalAmount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Member Attribution Table */}
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-              Member-Wise Contribution & Expenditure
+              {isHi
+                ? 'सदस्य वार खर्च विवरण'
+                : 'Member-Wise Contribution & Expenditure'}
             </h4>
             <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
               <thead className="bg-slate-100 text-slate-700 font-semibold">

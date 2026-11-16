@@ -15,6 +15,10 @@ import {
   formatUnitShort,
   parseLocalHisabText,
   getItemAndShopSuggestions,
+  findPreviousItemRate,
+  calculateRateFromPrice,
+  calculatePriceFromRate,
+  getRateColumnLabel,
 } from '../utils/localHisabAI';
 import { startVoiceRecognition } from '../utils/voiceInput';
 import { evaluateMathExpression, hasMathOperators } from '../utils/mathEval';
@@ -41,6 +45,7 @@ import {
   MessageSquareText,
   Store,
   Package,
+  BarChart3,
 } from 'lucide-react';
 
 interface SimpleModeViewProps {
@@ -58,6 +63,8 @@ interface SimpleModeViewProps {
   onDeleteTransaction: (id: string) => void;
   onUpdateWalletBalance: (walletId: string, newBalance: number) => void;
   onOpenOcrScanner?: () => void;
+  onOpenVoiceOverlay?: () => void;
+  onOpenReport?: () => void;
 }
 
 type SimpleFormType = 'INCOME' | 'EXPENSE' | 'UDHAAR';
@@ -79,6 +86,8 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   onDeleteTransaction,
   onUpdateWalletBalance,
   onOpenOcrScanner,
+  onOpenVoiceOverlay,
+  onOpenReport,
 }) => {
   const isHi = lang === 'hi';
 
@@ -114,11 +123,13 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     new Date().toISOString().split('T')[0]
   );
 
-  // Bill Photo Attachment & Viewer State
+  // Bill Photo Attachment & Viewer State + Full Entry Details Modal
   const [attachedReceiptPath, setAttachedReceiptPath] = useState<string | undefined>(undefined);
   const [attachedReceiptPreviewUrl, setAttachedReceiptPreviewUrl] = useState<string | null>(null);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const [isFormPhotoZoomOpen, setIsFormPhotoZoomOpen] = useState(false);
   const [viewingReceiptTx, setViewingReceiptTx] = useState<Transaction | null>(null);
+  const [selectedDetailTx, setSelectedDetailTx] = useState<Transaction | null>(null);
 
   // SMS Quick Paste Drawer inside Simple Mode
   const [isSmsPasteOpen, setIsSmsPasteOpen] = useState(false);
@@ -136,13 +147,20 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   const itemInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
   const entryFormRef = useRef<HTMLFormElement>(null);
-  const formPhotoInputRef = useRef<HTMLInputElement>(null);
+  const formCameraInputRef = useRef<HTMLInputElement>(null);
+  const formGalleryInputRef = useRef<HTMLInputElement>(null);
   const stopVoiceRef = useRef<(() => void) | null>(null);
 
   // Auto-complete suggestions from history + defaults
   const { itemSuggestions, shopSuggestions } = useMemo(
     () => getItemAndShopSuggestions(transactions, lang),
     [transactions, lang]
+  );
+
+  // Smart Previous Rate Memory (पिछला भाव)
+  const prevItemRateHint = useMemo(
+    () => findPreviousItemRate(itemName, transactions),
+    [itemName, transactions]
   );
 
   // Wallets breakdown: Cash vs Bank/UPI
@@ -197,8 +215,15 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     setQuantity(val);
     const q = parseFloat(val);
     const r = parseFloat(rateExpr);
-    if (!isNaN(q) && q > 0 && !isNaN(r) && r > 0) {
-      setAmountExpr(String(Number((q * r).toFixed(2))));
+    if (!isNaN(q) && q > 0) {
+      if (!isNaN(r) && r > 0) {
+        setAmountExpr(String(calculatePriceFromRate(r, q, unit)));
+      } else {
+        const currAmt = evaluateMathExpression(amountExpr);
+        if (currAmt && currAmt > 0) {
+          setRateExpr(String(calculateRateFromPrice(currAmt, q, unit)));
+        }
+      }
     }
   };
 
@@ -207,7 +232,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     const r = parseFloat(val);
     const q = parseFloat(quantity) || 1;
     if (!isNaN(r) && r > 0 && q > 0) {
-      setAmountExpr(String(Number((q * r).toFixed(2))));
+      setAmountExpr(String(calculatePriceFromRate(r, q, unit)));
     }
   };
 
@@ -216,7 +241,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     const evaluated = evaluateMathExpression(val);
     const q = parseFloat(quantity);
     if (evaluated !== null && evaluated > 0 && !isNaN(q) && q > 0) {
-      setRateExpr(String(Number((evaluated / q).toFixed(2))));
+      setRateExpr(String(calculateRateFromPrice(evaluated, q, unit)));
     }
   };
 
@@ -407,21 +432,22 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     amountInputRef.current?.focus();
   };
 
-  // Handle Photo Attachment inside Entry Form
+  // Handle Photo Attachment inside Entry Form (Camera or Gallery)
   const handleFormPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Immediately reset input value so selecting the same gallery image twice always triggers onChange
+    e.target.value = '';
     if (!file) return;
 
     setIsCompressingPhoto(true);
     try {
-      const compressed = await ImageCompressor.compressImageFile(file);
+      const compressed = await ImageCompressor.compressImageFile(file, 960, 0.78);
       setAttachedReceiptPath(compressed.receiptPath);
       setAttachedReceiptPreviewUrl(compressed.record.dataUrl);
     } catch (err) {
       console.error('Bill compression error:', err);
     } finally {
       setIsCompressingPhoto(false);
-      e.target.value = '';
     }
   };
 
@@ -716,11 +742,19 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
 
   return (
     <div className="space-y-3 pb-28">
+      {/* Two separate hidden file inputs: Camera (with capture="environment") vs Gallery (without capture) */}
       <input
-        ref={formPhotoInputRef}
+        ref={formCameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
+        onChange={handleFormPhotoFile}
+        className="hidden"
+      />
+      <input
+        ref={formGalleryInputRef}
+        type="file"
+        accept="image/*"
         onChange={handleFormPhotoFile}
         className="hidden"
       />
@@ -1127,21 +1161,38 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             </button>
           </div>
 
-          {/* Quick SMS Paste Bar */}
-          <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-            <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
-              <MessageSquareText className="w-4 h-4 text-teal-600" />
-              <span>
-                {isHi ? 'बैंक या UPI का SMS पेस्ट करें' : 'Have a Bank or UPI SMS?'}
+          {/* Quick SMS Paste + Docked Speak Action Bar (Zero Overlap) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
+            <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5 min-w-0">
+              <MessageSquareText className="w-4 h-4 text-teal-600 shrink-0" />
+              <span className="truncate">
+                {isHi ? 'SMS या बोलकर एंट्री करें:' : 'Quick SMS or Voice Entry:'}
               </span>
             </span>
-            <button
-              type="button"
-              onClick={() => setIsSmsPasteOpen((v) => !v)}
-              className="px-3 py-1 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-black cursor-pointer"
-            >
-              {isHi ? 'SMS पेस्ट करें' : 'Paste SMS'}
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsSmsPasteOpen((v) => !v)}
+                className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-xs font-black flex items-center gap-1 cursor-pointer"
+              >
+                <span>📋 {isHi ? 'SMS पेस्ट करें' : 'Paste SMS'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenVoiceOverlay) {
+                    onOpenVoiceOverlay();
+                  } else {
+                    openEntryBox('EXPENSE');
+                    setTimeout(() => handleVoiceMicTap(), 120);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white border border-emerald-500/40 text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>{isHi ? 'बोलें' : 'Speak'}</span>
+              </button>
+            </div>
           </div>
 
           {isSmsPasteOpen && (
@@ -1183,15 +1234,27 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
           {/* 3. Structured Itemized Entry Form (खाने) */}
           {activeForm && renderEntryForm()}
 
-          {/* 4. Recent Entries List with Search, Date Filter, Rich Itemized Badges & Bill Viewer */}
-          <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-xs space-y-3">
-            <div className="flex items-center justify-between px-1">
+          {/* 4. Recent Entries List with Search, Date Filter, Rich Itemized Badges & Bill Viewer (pb-28 prevents any FAB overlap) */}
+          <div className="bg-white rounded-3xl p-4 pb-28 border border-slate-200 shadow-xs space-y-3">
+            <div className="flex items-center justify-between px-1 gap-2">
               <h3 className="text-sm font-black text-slate-900">
                 {isHi ? 'हाल का हिसाब' : 'Recent Entries'}
               </h3>
-              <span className="text-xs font-bold text-slate-400">
-                {filteredTransactions.length} {isHi ? 'हिसाब' : 'entries'}
-              </span>
+              <div className="flex items-center gap-2">
+                {onOpenReport && (
+                  <button
+                    type="button"
+                    onClick={onOpenReport}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                  >
+                    <BarChart3 className="w-3 h-3 text-emerald-700" />
+                    <span>{isHi ? 'रिपोर्ट' : 'Summary'}</span>
+                  </button>
+                )}
+                <span className="text-xs font-bold text-slate-400">
+                  {filteredTransactions.length} {isHi ? 'हिसाब' : 'entries'}
+                </span>
+              </div>
             </div>
 
             {/* Search & Date Filter Strip */}
@@ -1283,7 +1346,8 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                   return (
                     <div
                       key={tx.id}
-                      className="py-3.5 px-1 flex flex-col gap-1.5"
+                      onClick={() => setSelectedDetailTx(tx)}
+                      className="py-3.5 px-1 flex flex-col gap-1.5 hover:bg-slate-50/80 rounded-xl transition-colors cursor-pointer"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -1309,7 +1373,10 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                             {tx.receiptImagePath && (
                               <button
                                 type="button"
-                                onClick={() => setViewingReceiptTx(tx)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setViewingReceiptTx(tx);
+                                }}
                                 className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
                               >
                                 <FileImage className="w-3 h-3" />
@@ -1328,9 +1395,8 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                                 >
                                   <Package className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
                                   <span>
-                                    {it.itemName}: {it.quantity}{' '}
-                                    {formatUnitShort(it.unit, lang)}
-                                    {it.rate > 0 ? ` × ₹${it.rate}` : ''} = ₹{it.amount}
+                                    {it.itemName} {it.quantity}
+                                    {formatUnitShort(it.unit, lang)} (₹{it.amount})
                                   </span>
                                 </span>
                               ))}
@@ -1363,7 +1429,10 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div
+                          className="flex items-center gap-1.5 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <span
                             className={`text-sm font-black font-mono tabular-nums ${
                               isUdhaar
@@ -1417,6 +1486,215 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             )}
           </div>
         </>
+      )}
+
+      {/* Tap Entry for Full Receipt & Item Details Modal */}
+      {selectedDetailTx && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full Receipt & Item Details"
+          onClick={() => setSelectedDetailTx(null)}
+        >
+          <div
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+              <div className="min-w-0">
+                <h4 className="text-sm font-black text-slate-900 truncate">
+                  {selectedDetailTx.vendor ||
+                    selectedDetailTx.itemName ||
+                    (isHi ? 'पूरा बिल विवरण' : 'Full Entry & Receipt Details')}
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  {new Date(selectedDetailTx.timestamp).toLocaleDateString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                  {selectedDetailTx.shopName ? ` • 🏪 ${selectedDetailTx.shopName}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDetailTx(null)}
+                className="p-1.5 rounded-full bg-slate-200/70 text-slate-600 hover:bg-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {/* Total Amount Summary Banner */}
+              <div className="p-3.5 rounded-2xl bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    {isHi ? 'कुल रकम' : 'Total Amount'}
+                  </span>
+                  <span className="text-xl font-black font-mono text-emerald-400">
+                    {formatIndianCurrency(selectedDetailTx.amount)}
+                  </span>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-slate-800 text-xs font-bold text-slate-200">
+                  {wallets.find((w) => w.id === selectedDetailTx.walletId)?.type !== 'CASH'
+                    ? isHi
+                      ? '📱 ऑनलाइन (UPI)'
+                      : '📱 UPI / Bank'
+                    : isHi
+                    ? '💵 नकद (Cash)'
+                    : '💵 Cash'}
+                </span>
+              </div>
+
+              {/* Itemized Breakdown Table */}
+              {(() => {
+                const detailItems: ItemizedLineItem[] =
+                  selectedDetailTx.items && selectedDetailTx.items.length > 0
+                    ? selectedDetailTx.items
+                    : selectedDetailTx.itemName
+                    ? [
+                        {
+                          id: selectedDetailTx.id,
+                          itemName: selectedDetailTx.itemName,
+                          quantity: selectedDetailTx.quantity || 1,
+                          unit: selectedDetailTx.unit || 'pcs',
+                          rate: selectedDetailTx.rate || selectedDetailTx.amount,
+                          amount: selectedDetailTx.amount,
+                        },
+                      ]
+                    : [];
+
+                if (detailItems.length === 0) return null;
+
+                return (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 text-slate-700 font-black">
+                        <tr>
+                          <th className="p-2.5">{isHi ? 'सामान' : 'Item'}</th>
+                          <th className="p-2.5 text-center">{isHi ? 'मात्रा' : 'Qty'}</th>
+                          <th className="p-2.5 text-right">{isHi ? 'भाव' : 'Rate'}</th>
+                          <th className="p-2.5 text-right">{isHi ? 'कुल' : 'Price'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {detailItems.map((it) => (
+                          <tr key={it.id}>
+                            <td className="p-2.5 font-bold text-slate-900">{it.itemName}</td>
+                            <td className="p-2.5 text-center font-mono text-slate-600">
+                              {it.quantity} {formatUnitShort(it.unit, lang)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-slate-600">
+                              ₹{it.rate}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-black text-emerald-700">
+                              ₹{it.amount}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+
+              {selectedDetailTx.note && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                  <span className="font-bold block text-slate-500 mb-0.5">
+                    {isHi ? 'विवरण / नोट:' : 'Note:'}
+                  </span>
+                  <span>{selectedDetailTx.note}</span>
+                </div>
+              )}
+
+              {/* Attached Full-Screen Bill Photo if present */}
+              {selectedDetailTx.receiptImagePath && (
+                <div className="space-y-1.5">
+                  <span className="text-xs font-black text-slate-700 block">
+                    {isHi ? '📷 जुड़ा हुआ बिल फोटो:' : '📷 Attached Receipt Photo:'}
+                  </span>
+                  {(() => {
+                    const rec = ImageCompressor.getReceiptRecord(
+                      selectedDetailTx.receiptImagePath
+                    );
+                    if (rec?.dataUrl) {
+                      return (
+                        <img
+                          src={rec.dataUrl}
+                          alt="Attached Bill"
+                          className="w-full max-h-64 object-contain rounded-2xl border border-slate-200 bg-slate-900 p-2"
+                        />
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+              )}
+            </div>
+
+            {/* 1-Tap WhatsApp Share / Edit / Delete Footer */}
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `📒 *Hisab Kitab Bill*\n• ${
+                    selectedDetailTx.shopName
+                      ? `Shop: ${selectedDetailTx.shopName}\n• `
+                      : ''
+                  }Date: ${new Date(selectedDetailTx.timestamp).toLocaleDateString(
+                    'en-IN'
+                  )}\n• Total: ${formatIndianCurrency(selectedDetailTx.amount)}${
+                    selectedDetailTx.items && selectedDetailTx.items.length > 0
+                      ? '\n\n*Items:*\n' +
+                        selectedDetailTx.items
+                          .map(
+                            (i) =>
+                              `- ${i.itemName}: ${i.quantity}${formatUnitShort(
+                                i.unit,
+                                lang
+                              )} = ₹${i.amount}`
+                          )
+                          .join('\n')
+                      : ''
+                  }`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>WhatsApp Share</span>
+              </a>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txToEdit = selectedDetailTx;
+                    setSelectedDetailTx(null);
+                    openEditBox(txToEdit);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-black flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span>{isHi ? 'सुधारें' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteTransaction(selectedDetailTx.id);
+                    setSelectedDetailTx(null);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-black flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isHi ? 'हटाएं' : 'Delete'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Full Bill Photo Viewer Modal */}
@@ -1670,6 +1948,32 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                 </button>
               </div>
 
+              {/* Smart Previous Rate Memory (पिछला भाव) Pill */}
+              {prevItemRateHint && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnit(prevItemRateHint.unit);
+                      setRateExpr(String(prevItemRateHint.rate));
+                      const q = parseFloat(quantity) || 1;
+                      if (prevItemRateHint.unit === 'gm') {
+                        setAmountExpr(String(Math.round(prevItemRateHint.rate)));
+                      } else {
+                        setAmountExpr(String(Math.round(q * prevItemRateHint.rate)));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black cursor-pointer"
+                  >
+                    <span>
+                      💡 पिछला भाव: ₹{prevItemRateHint.rate}/
+                      {formatUnitShort(prevItemRateHint.unit, lang)} (
+                      {prevItemRateHint.dateLabel})
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Quick Auto-Suggest Item Pills */}
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
                 {itemSuggestions.slice(0, 6).map((sug) => (
@@ -1712,7 +2016,18 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                 </label>
                 <select
                   value={unit}
-                  onChange={(e) => setUnit(e.target.value as ItemUnit)}
+                  onChange={(e) => {
+                    const nextU = e.target.value as ItemUnit;
+                    setUnit(nextU);
+                    const q = parseFloat(quantity) || 1;
+                    const r = parseFloat(rateExpr);
+                    const currAmt = evaluateMathExpression(amountExpr);
+                    if (!isNaN(r) && r > 0 && q > 0) {
+                      setAmountExpr(String(calculatePriceFromRate(r, q, nextU)));
+                    } else if (currAmt && currAmt > 0 && q > 0) {
+                      setRateExpr(String(calculateRateFromPrice(currAmt, q, nextU)));
+                    }
+                  }}
                   aria-label="Unit selector"
                   className="w-full px-2 py-2.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-slate-900"
                 >
@@ -1726,7 +2041,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  {isHi ? 'भाव (₹/इकाई)' : 'Rate (₹/unit)'}
+                  {getRateColumnLabel(unit, lang)}
                 </label>
                 <input
                   type="number"
@@ -1809,8 +2124,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                 disabled={!evaluatedCurrentAmount || evaluatedCurrentAmount <= 0}
                 className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 border border-emerald-300 text-xs font-black flex items-center gap-1 transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isHi ? '+ और सामान जोड़ें' : '+ Add More Items'}</span>
+                <span>+ Add More Items (और सामान जोड़ें)</span>
               </button>
             )}
           </div>
@@ -1827,11 +2141,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
               list="hisab-shop-suggestions"
               value={shopName}
               onChange={(e) => setShopName(e.target.value)}
-              placeholder={
-                isHi
-                  ? 'जैसे: शर्मा किराना स्टोर, सब्जी मंडी'
-                  : 'e.g. Sharma Kirana Store, Subzi Mandi'
-              }
+              placeholder="दुकान का नाम लिखें (वैकल्पिक)"
               className="w-full px-3.5 py-2.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-900"
             />
             <datalist id="hisab-shop-suggestions">
@@ -1868,7 +2178,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
           </div>
         )}
 
-        {/* Date Selector Pill (📅 आज / कल / Custom Date) & Attach Bill Photo Button */}
+        {/* Date Selector Pill (📅 आज / कल / Custom Date) */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-1.5 flex-wrap">
             <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1909,51 +2219,116 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
               }`}
             />
           </div>
-
-          <button
-            type="button"
-            onClick={() => formPhotoInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5 text-teal-700" />
-            <span>
-              {isCompressingPhoto
-                ? isHi
-                  ? 'फोटो जुड़ रही है...'
-                  : 'Attaching...'
-                : attachedReceiptPath
-                ? isHi
-                  ? '✓ बिल फोटो जुड़ा'
-                  : '✓ Photo Attached'
-                : isHi
-                ? '📷 फोटो जोड़ें'
-                : '📷 Attach Photo'}
-            </span>
-          </button>
         </div>
 
-        {attachedReceiptPreviewUrl && (
-          <div className="flex items-center justify-between p-2 rounded-xl bg-teal-50/70 border border-teal-200">
-            <div className="flex items-center gap-2.5">
-              <img
-                src={attachedReceiptPreviewUrl}
-                alt="Attached bill thumbnail"
-                className="w-10 h-10 rounded-lg object-cover border border-teal-300"
-              />
-              <span className="text-xs font-bold text-teal-900">
-                {isHi ? 'बिल का फोटो जुड़ चुका है' : 'Compressed bill photo attached'}
-              </span>
-            </div>
+        {/* Dedicated Bill Photo Box with Two Side-by-Side Buttons: 1) Camera 2) Gallery */}
+        <div className="p-3 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black text-teal-950">
+              {isCompressingPhoto
+                ? isHi
+                  ? '⏳ फोटो जुड़ रही है...'
+                  : '⏳ Attaching photo...'
+                : isHi
+                ? '📸 बिल फोटो जोड़ें (कैमरा या गैलरी):'
+                : '📸 Attach Bill Photo (Camera or Gallery):'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => {
-                setAttachedReceiptPath(undefined);
-                setAttachedReceiptPreviewUrl(null);
-              }}
-              className="p-1 text-slate-500 hover:text-rose-600"
+              onClick={() => formCameraInputRef.current?.click()}
+              className="py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
             >
-              <X className="w-4 h-4" />
+              <span>{isHi ? '📷 कैमरे से खींचें' : '📷 Take Photo'}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => formGalleryInputRef.current?.click()}
+              className="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
+            >
+              <span>{isHi ? '🖼️ गैलरी से चुनें' : '🖼️ Choose Gallery'}</span>
+            </button>
+          </div>
+
+          {attachedReceiptPreviewUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-teal-300">
+              <button
+                type="button"
+                onClick={() => setIsFormPhotoZoomOpen(true)}
+                className="flex items-center gap-2.5 text-left cursor-pointer group"
+              >
+                <img
+                  src={attachedReceiptPreviewUrl}
+                  alt="Attached bill thumbnail"
+                  className="w-12 h-12 rounded-lg object-cover border border-teal-300"
+                />
+                <div>
+                  <span className="text-xs font-black text-teal-950 block group-hover:underline">
+                    {isHi ? '🔍 ज़ूम देखें (Tap to Zoom)' : '🔍 Tap to Zoom Photo'}
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-700 block">
+                    {isHi ? '✓ बिल फोटो जुड़ चुका है' : '✓ Bill photo attached'}
+                  </span>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => formGalleryInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-black cursor-pointer"
+                >
+                  {isHi ? '🔄 फोटो बदलें' : '🔄 Replace'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachedReceiptPath(undefined);
+                    setAttachedReceiptPreviewUrl(null);
+                  }}
+                  aria-label="Remove attached photo"
+                  className="p-1 text-slate-500 hover:text-rose-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Full-Screen Zoom Modal for Manual Form Attached Photo */}
+        {isFormPhotoZoomOpen && attachedReceiptPreviewUrl && (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+            onClick={() => setIsFormPhotoZoomOpen(false)}
+          >
+            <div
+              className="bg-slate-900 rounded-2xl max-w-md w-full overflow-hidden border border-slate-700"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-white">
+                <span className="text-xs font-bold">
+                  {isHi ? 'बिल फोटो प्रीव्यू' : 'Bill Photo Preview'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsFormPhotoZoomOpen(false)}
+                  className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-3 flex items-center justify-center max-h-[72vh] overflow-auto">
+                <img
+                  src={attachedReceiptPreviewUrl}
+                  alt="Zoomed bill preview"
+                  className="max-w-full max-h-[65vh] object-contain rounded-lg"
+                />
+              </div>
+            </div>
           </div>
         )}
 

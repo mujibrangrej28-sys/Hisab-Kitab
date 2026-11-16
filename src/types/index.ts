@@ -72,7 +72,7 @@ export interface ReceiptFileRecord {
 }
 
 
-export type ItemUnit = 'kg' | 'gm' | 'ltr' | 'pcs' | 'bag';
+export type ItemUnit = 'kg' | 'gm' | 'ltr' | 'ml' | 'pcs' | 'bag';
 
 export interface ItemizedLineItem {
   id: string;

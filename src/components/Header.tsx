@@ -74,29 +74,48 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {appMode === 'SIMPLE' ? (
-            /* Simple Mode: PDF / Share button on Row 1 */
+            /* Simple Mode: 📊 रिपोर्ट / PDF Share button on Row 1 */
             <button
               type="button"
               onClick={onOpenShareReport}
-              title={lang === 'hi' ? 'पीडीएफ या व्हाट्सएप पर शेयर करें' : 'Export PDF or Share on WhatsApp'}
-              aria-label="PDF or WhatsApp Share"
+              title={
+                lang === 'hi'
+                  ? 'दुकान व सामान खर्च रिपोर्ट और व्हाट्सएप शेयर'
+                  : 'Shop & Item Summary Report / Share'
+              }
+              aria-label="Shop and Item Summary Report"
               className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5 text-emerald-700" />
-              <span>{lang === 'hi' ? 'PDF / शेयर' : 'PDF / Share'}</span>
+              <span>{lang === 'hi' ? '📊 रिपोर्ट' : '📊 रिपोर्ट / PDF'}</span>
             </button>
           ) : (
-            /* Professional Mode: Settings Gear */
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              title={getTranslation(lang, 'settings')}
-              aria-label="Settings"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
-            >
-              <Settings className="w-4 h-4 text-slate-700" />
-              <span className="hidden sm:inline">{getTranslation(lang, 'settings')}</span>
-            </button>
+            /* Professional Mode: 📊 रिपोर्ट + Settings Gear */
+            <>
+              <button
+                type="button"
+                onClick={onOpenShareReport}
+                title={
+                  lang === 'hi'
+                    ? 'दुकान व सामान खर्च रिपोर्ट'
+                    : 'Shop & Item Summary Report'
+                }
+                aria-label="Shop and Item Summary Report"
+                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <span>{lang === 'hi' ? '📊 रिपोर्ट' : '📊 Summary'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title={getTranslation(lang, 'settings')}
+                aria-label="Settings"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+              >
+                <Settings className="w-4 h-4 text-slate-700" />
+                <span className="hidden sm:inline">{getTranslation(lang, 'settings')}</span>
+              </button>
+            </>
           )}
 
           <PWAInstallButton />

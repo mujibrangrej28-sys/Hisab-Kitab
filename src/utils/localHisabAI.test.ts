@@ -3,7 +3,42 @@ import assert from 'node:assert/strict';
 import {
   parseLocalHisabText,
   parseMultilingualReceiptText,
+  findPreviousItemRate,
+  computeShopAndItemSummary,
+  getEffectiveQuantity,
+  calculateRateFromPrice,
+  calculatePriceFromRate,
+  getRateColumnLabel,
 } from './localHisabAI';
+import { Transaction } from '../types';
+
+test('getEffectiveQuantity, calculateRateFromPrice & calculatePriceFromRate: handles gm and ml vs kg and ltr accurately', () => {
+  // 500 gm = 0.5 kg, 250 gm = 0.25 kg
+  assert.equal(getEffectiveQuantity(500, 'gm'), 0.5);
+  assert.equal(getEffectiveQuantity(250, 'gm'), 0.25);
+  assert.equal(getEffectiveQuantity(500, 'ml'), 0.5);
+  assert.equal(getEffectiveQuantity(2.5, 'kg'), 2.5);
+
+  // If 500 gm costs ₹400, Rate (₹/kg) = 400 / 0.5 = ₹800/kg
+  assert.equal(calculateRateFromPrice(400, 500, 'gm'), 800);
+  // If 500 gm costs ₹500, Rate (₹/kg) = 500 / 0.5 = ₹1000/kg
+  assert.equal(calculateRateFromPrice(500, 500, 'gm'), 1000);
+  // If 2.5 kg costs ₹300, Rate (₹/kg) = 300 / 2.5 = ₹120/kg
+  assert.equal(calculateRateFromPrice(300, 2.5, 'kg'), 120);
+
+  // If Qty: 500 gm at Rate: ₹800/kg, Price (₹) = Math.round(800 * 0.5) = ₹400
+  assert.equal(calculatePriceFromRate(800, 500, 'gm'), 400);
+  // If Qty: 500 gm at Rate: ₹1000/kg, Price (₹) = Math.round(1000 * 0.5) = ₹500
+  assert.equal(calculatePriceFromRate(1000, 500, 'gm'), 500);
+  // If Qty: 2.5 kg at Rate: ₹120/kg, Price (₹) = ₹300
+  assert.equal(calculatePriceFromRate(120, 2.5, 'kg'), 300);
+
+  assert.equal(getRateColumnLabel('kg'), 'Rate (₹/kg)');
+  assert.equal(getRateColumnLabel('gm'), 'Rate (₹/kg)');
+  assert.equal(getRateColumnLabel('ltr'), 'Rate (₹/Ltr)');
+  assert.equal(getRateColumnLabel('ml'), 'Rate (₹/Ltr)');
+  assert.equal(getRateColumnLabel('pcs'), 'Rate (₹/Pc)');
+});
 
 test('parseLocalHisabText: "Sharma dukan se 20 kilo shakkar 880 rupaye me cash laye"', () => {
   const res = parseLocalHisabText(
@@ -115,3 +150,85 @@ Total: ₹440`;
   assert.equal(parsed.totalAmount, 440);
 });
 
+test('parseMultilingualReceiptText: parses Indian kirana slip with left-side prices, fractions, and per-kg rate for grams', () => {
+  const kiranaSlip = `300 | शक्कर 2½ kg
+400 | नमकीन 500g
+20 | चीज
+90 | चाय पत्ती`;
+  const parsed = parseMultilingualReceiptText(kiranaSlip);
+  assert.equal(parsed.shopName, '');
+  assert.equal(parsed.items.length, 4);
+
+  assert.equal(parsed.items[0].itemName, 'शक्कर');
+  assert.equal(parsed.items[0].quantity, 2.5);
+  assert.equal(parsed.items[0].unit, 'kg');
+  assert.equal(parsed.items[0].rate, 120);
+  assert.equal(parsed.items[0].amount, 300);
+
+  assert.equal(parsed.items[1].itemName, 'नमकीन');
+  assert.equal(parsed.items[1].quantity, 500);
+  assert.equal(parsed.items[1].unit, 'gm');
+  assert.equal(parsed.items[1].rate, 800);
+  assert.equal(parsed.items[1].amount, 400);
+
+  assert.equal(parsed.items[2].itemName, 'चीज');
+  assert.equal(parsed.items[2].quantity, 1);
+  assert.equal(parsed.items[2].unit, 'pcs');
+  assert.equal(parsed.items[2].rate, 20);
+  assert.equal(parsed.items[2].amount, 20);
+
+  assert.equal(parsed.items[3].itemName, 'चाय पत्ती');
+  assert.equal(parsed.items[3].quantity, 1);
+  assert.equal(parsed.items[3].unit, 'pcs');
+  assert.equal(parsed.items[3].rate, 90);
+  assert.equal(parsed.items[3].amount, 90);
+
+  assert.equal(parsed.totalAmount, 810);
+});
+
+test('findPreviousItemRate & computeShopAndItemSummary: returns previous rate hint and shop/item summaries', () => {
+  const sampleTxs: Transaction[] = [
+    {
+      id: 'tx-1',
+      workspaceId: 'ws-personal',
+      amount: 300,
+      type: 'EXPENSE',
+      timestamp: new Date('2026-11-14T12:00:00Z').getTime(),
+      walletId: 'w-cash',
+      categoryId: 'c-groceries',
+      vendor: 'शक्कर',
+      shopName: 'शर्मा किराना',
+      itemName: 'शक्कर',
+      quantity: 2.5,
+      unit: 'kg',
+      rate: 120,
+      items: [
+        {
+          id: 'it-1',
+          itemName: 'शक्कर',
+          quantity: 2.5,
+          unit: 'kg',
+          rate: 120,
+          amount: 300,
+        },
+      ],
+      isVoiceLogged: false,
+      isSmsParsed: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  ];
+
+  const hint = findPreviousItemRate('शक्कर', sampleTxs);
+  assert.ok(hint);
+  assert.equal(hint.rate, 120);
+  assert.equal(hint.unit, 'kg');
+
+  const summary = computeShopAndItemSummary(sampleTxs, 'hi');
+  assert.equal(summary.shopSummary.length, 1);
+  assert.equal(summary.shopSummary[0].shopName, 'शर्मा किराना');
+  assert.equal(summary.shopSummary[0].totalAmount, 300);
+  assert.equal(summary.itemSummary.length, 1);
+  assert.equal(summary.itemSummary[0].itemName, 'शक्कर');
+  assert.equal(summary.itemSummary[0].totalAmount, 300);
+});

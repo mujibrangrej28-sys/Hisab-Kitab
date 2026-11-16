@@ -125,6 +125,11 @@ export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps>
                           (lang === 'hi' ? cat?.hindiName || cat?.name : cat?.name) ||
                           'Entry'}
                       </span>
+                      {tx.shopName && (
+                        <span className="text-[10px] text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-semibold whitespace-nowrap shrink-0">
+                          🏪 {tx.shopName}
+                        </span>
+                      )}
                       {tx.isVoiceLogged && (
                         <span className="text-[10px] text-emerald-700 font-medium whitespace-nowrap shrink-0">
                           · Voice AI
@@ -136,6 +141,19 @@ export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps>
                         </span>
                       )}
                     </div>
+                    {tx.items && tx.items.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        {tx.items.map((it) => (
+                          <span
+                            key={it.id}
+                            className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200"
+                          >
+                            {it.itemName} {it.quantity}
+                            {it.unit} (₹{it.amount})
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 truncate">
                       <span>{formatDate(tx.timestamp, 'short')}</span>
                       <span>·</span>

@@ -22,6 +22,7 @@ export const UNIT_OPTIONS: {
   { value: 'kg', labelHi: 'किलो', labelEn: 'kg (Kilo)', shortHi: 'किलो', shortEn: 'kg' },
   { value: 'gm', labelHi: 'ग्राम', labelEn: 'gm (Gram)', shortHi: 'ग्राम', shortEn: 'gm' },
   { value: 'ltr', labelHi: 'लीटर', labelEn: 'Ltr (Litre)', shortHi: 'लीटर', shortEn: 'Ltr' },
+  { value: 'ml', labelHi: 'मिली', labelEn: 'ml (Millilitre)', shortHi: 'मिली', shortEn: 'ml' },
   {
     value: 'pcs',
     labelHi: 'नग / पैकेट',
@@ -42,6 +43,67 @@ export function formatUnitShort(unit: ItemUnit | undefined, lang: Language): str
   const found = UNIT_OPTIONS.find((u) => u.value === (unit || 'pcs'));
   if (!found) return lang === 'hi' ? 'नग' : 'Pcs';
   return lang === 'hi' ? found.shortHi : found.shortEn;
+}
+
+/**
+ * Converts quantity to base unit (kg / Ltr) when unit is 'gm' or 'ml':
+ * - 500 gm -> 0.5 kg
+ * - 250 gm -> 0.25 kg
+ * - 500 ml -> 0.5 Ltr
+ * - All other units ('kg', 'ltr', 'pcs', 'bag') -> qty as-is
+ */
+export function getEffectiveQuantity(qty: number, unit: ItemUnit): number {
+  const cleanQty = Number(qty);
+  if (!Number.isFinite(cleanQty) || cleanQty <= 0) return 0;
+  if (unit === 'gm' || unit === 'ml') {
+    return cleanQty / 1000;
+  }
+  return cleanQty;
+}
+
+/**
+ * Calculates per-kg / per-Ltr / per-piece Rate (₹) from Total Line Price (₹) and Quantity + Unit:
+ * - e.g. 500 gm costing ₹400 -> 400 / 0.5 = ₹800/kg
+ * - e.g. 500 gm costing ₹500 -> 500 / 0.5 = ₹1000/kg
+ * - e.g. 2.5 kg costing ₹300 -> 300 / 2.5 = ₹120/kg
+ */
+export function calculateRateFromPrice(
+  price: number,
+  qty: number,
+  unit: ItemUnit
+): number {
+  const cleanPrice = Number(price);
+  const effQty = getEffectiveQuantity(qty, unit);
+  if (!Number.isFinite(cleanPrice) || cleanPrice <= 0 || effQty <= 0) return 0;
+  return +(cleanPrice / effQty).toFixed(2);
+}
+
+/**
+ * Calculates Total Line Price (₹) from per-kg / per-Ltr / per-piece Rate (₹) and Quantity + Unit:
+ * - e.g. 500 gm at Rate ₹800/kg -> Math.round(800 * 0.5) = ₹400
+ * - e.g. 2.5 kg at Rate ₹120/kg -> Math.round(120 * 2.5) = ₹300
+ */
+export function calculatePriceFromRate(
+  rate: number,
+  qty: number,
+  unit: ItemUnit
+): number {
+  const cleanRate = Number(rate);
+  const effQty = getEffectiveQuantity(qty, unit);
+  if (!Number.isFinite(cleanRate) || cleanRate <= 0 || effQty <= 0) return 0;
+  return Math.round(cleanRate * effQty);
+}
+
+/**
+ * Dynamic label for the Rate input column based on unit:
+ * - 'kg' or 'gm' -> 'Rate (₹/kg)'
+ * - 'ltr' or 'ml' -> 'Rate (₹/Ltr)'
+ * - 'pcs' or 'bag' -> 'Rate (₹/Pc)'
+ */
+export function getRateColumnLabel(unit: ItemUnit, _lang: Language = 'en'): string {
+  if (unit === 'kg' || unit === 'gm') return 'Rate (₹/kg)';
+  if (unit === 'ltr' || unit === 'ml') return 'Rate (₹/Ltr)';
+  return 'Rate (₹/Pc)';
 }
 
 export function normalizeDevanagariDigits(str: string): string {
@@ -211,6 +273,10 @@ const UNIT_PATTERNS: { unit: ItemUnit; regex: RegExp }[] = [
   {
     unit: 'ltr',
     regex: /^(?:liter|litre|liters|litres|ltr|ltrs|l|लीटर|लिटर)$/i,
+  },
+  {
+    unit: 'ml',
+    regex: /^(?:ml|milliliter|millilitre|मिली)$/i,
   },
   {
     unit: 'bag',
@@ -926,13 +992,21 @@ export interface ScannedReceiptReviewData {
  * Explicitly ignores 10-digit phone numbers, GSTIN numbers, pin codes, and dates.
  */
 export function parseMultilingualReceiptText(rawReceiptText: string): ScannedReceiptReviewData {
-  const normalized = normalizeDevanagariDigits(rawReceiptText.trim());
+  const normalized = normalizeDevanagariDigits(rawReceiptText.trim())
+    .replace(/2\s*1\/2|2½/g, '2.5')
+    .replace(/1\s*1\/2|1½/g, '1.5')
+    .replace(/1\/2|½/g, '0.5')
+    .replace(/1\/4|¼/g, '0.25')
+    .replace(/ढाई\s*किलो/gi, '2.5 kg')
+    .replace(/डेढ़\s*किलो/gi, '1.5 kg')
+    .replace(/आधा\s*किलो/gi, '0.5 kg');
+
   const lines = normalized
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  let shopName = 'शर्मा किराना स्टोर';
+  let shopName = '';
   let dateStr = new Date().toISOString().split('T')[0];
   let paymentMode: 'CASH' | 'UPI' = 'CASH';
   let categoryName = 'Groceries & Vegetables';
@@ -946,7 +1020,10 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
   for (let i = 0; i < lines.length; i++) {
     // Strip 10-digit mobile numbers and GSTIN patterns from line before item matching
     const rawLine = lines[i];
-    if (/\b(?:gst|gstin|mob|mobile|ph|phone|tel|मोबाइल|फोन)\b/i.test(rawLine) && !/\b(?:kg|gm|ltr|pcs|किलो|ग्राम)\b/i.test(rawLine)) {
+    if (
+      /\b(?:gst|gstin|mob|mobile|ph|phone|tel|मोबाइल|फोन)\b/i.test(rawLine) &&
+      !/\b(?:kg|gm|g|ltr|pcs|किलो|ग्राम)\b/i.test(rawLine)
+    ) {
       continue;
     }
 
@@ -956,12 +1033,6 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
       .trim();
 
     if (!line) continue;
-
-    // Check first line for shop header if no price digits at end
-    if (i === 0 && !/\d+\s*(?:\/-|₹|rs)?$/i.test(line)) {
-      shopName = line.replace(/^(?:bill|receipt|store|दुकान|बिल)\s*[:\-]?\s*/i, '').trim() || shopName;
-      continue;
-    }
 
     // Check date line
     const dateMatch = line.match(/(\d{4}-\d{2}-\d{2})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})/);
@@ -988,24 +1059,84 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
       continue;
     }
 
-    // Match item lines like:
-    // "शक्कर 20 किलो 880" or "Shakkar - 20 kg x 44 = ₹880" or "Atta 5kg - ₹240"
+    // 1. Check Indian kirana slip format where price is on the LEFT side inside bracket/pipe/box
+    const leftPriceMatch = line.match(
+      /^(?:₹|rs\.?)?\s*[\[(]?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:[\])|\/\-:]|\s+\|\s*)\s*(.+)$/i
+    );
+    if (leftPriceMatch) {
+      const amt = parseFloat(leftPriceMatch[1].replace(/,/g, '')) || 0;
+      const rightSide = leftPriceMatch[2].trim();
+      if (amt > 0 && amt < 1000000 && rightSide) {
+        const rightQtyMatch = rightSide.match(
+          /^(.+?)\s+(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|g|ltr|litre|liter|ml|pcs|pkt|packet|nag|bag|bori|dozen|किलो|ग्राम|लीटर|मिली|नग|पैकेट|बोरी|दर्जन)\b/i
+        );
+        if (rightQtyMatch) {
+          const cleanItemName = rightQtyMatch[1].replace(/[-–:|]+$/, '').trim();
+          const q = parseFloat(rightQtyMatch[2]) || 1;
+          const uRaw = rightQtyMatch[3].toLowerCase();
+          const u: ItemUnit =
+            uRaw === 'g'
+              ? 'gm'
+              : uRaw === 'ml' || uRaw === 'मिली'
+              ? 'ml'
+              : matchUnitToken(uRaw) || 'pcs';
+          items.push({
+            id: `ocr-item-${items.length + 1}-${Date.now()}`,
+            itemName: cleanItemName,
+            quantity: q,
+            unit: u,
+            rate: calculateRateFromPrice(amt, q, u),
+            amount: amt,
+          });
+          continue;
+        } else {
+          items.push({
+            id: `ocr-item-${items.length + 1}-${Date.now()}`,
+            itemName: rightSide,
+            quantity: 1,
+            unit: 'pcs',
+            rate: amt,
+            amount: amt,
+          });
+          continue;
+        }
+      }
+    }
+
+    // Check first line for shop header ONLY if it has no price digits at start or end
+    if (
+      i === 0 &&
+      !/^\s*(?:₹|rs\.?)?\s*\d+/i.test(line) &&
+      !/\d+\s*(?:\/-|₹|rs|kg|gm|g|ltr|ml|pcs|किलो|ग्राम)?$/i.test(line)
+    ) {
+      shopName = line.replace(/^(?:bill|receipt|store|दुकान|बिल)\s*[:\-]?\s*/i, '').trim();
+      continue;
+    }
+
+    // 2. Match item lines where price is on the right:
+    // "Atta 5kg - ₹240"
     const itemLineMatch = line.match(
-      /^(.+?)\s*[:\-–]?\s*(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|ltr|litre|liter|pcs|pkt|packet|nag|bag|bori|dozen|किलो|ग्राम|लीटर|नग|पैकेट|बोरी|दर्जन)?(?:\s*[@x×]\s*₹?\s*(\d+(?:\.\d+)?))?\s*(?:=|-|–|\s)\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)/i
+      /^(.+?)\s*[:\-–]?\s*(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|g|ltr|litre|liter|ml|pcs|pkt|packet|nag|bag|bori|dozen|किलो|ग्राम|लीटर|मिली|नग|पैकेट|बोरी|दर्जन)?(?:\s*[@x×]\s*₹?\s*(\d+(?:\.\d+)?))?\s*(?:=|-|–|\s)\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)/i
     );
 
     if (itemLineMatch) {
       const rawName = itemLineMatch[1].replace(/[-–:]+$/, '').trim();
       const qty = parseFloat(itemLineMatch[2]) || 1;
-      const unitToken = itemLineMatch[3] ? matchUnitToken(itemLineMatch[3]) || 'pcs' : 'pcs';
+      const uRaw = itemLineMatch[3] ? itemLineMatch[3].toLowerCase() : '';
+      const unitToken: ItemUnit =
+        uRaw === 'g'
+          ? 'gm'
+          : uRaw === 'ml' || uRaw === 'मिली'
+          ? 'ml'
+          : uRaw
+          ? matchUnitToken(uRaw) || 'pcs'
+          : 'pcs';
       const amt = parseFloat(itemLineMatch[5].replace(/,/g, '')) || 0;
       const explicitRate = itemLineMatch[4] ? parseFloat(itemLineMatch[4]) : null;
       const computedRate =
         explicitRate && explicitRate > 0
           ? explicitRate
-          : qty > 0
-          ? Number((amt / qty).toFixed(2))
-          : amt;
+          : calculateRateFromPrice(amt, qty, unitToken);
 
       if (rawName && amt > 0 && amt < 1000000) {
         items.push({
@@ -1020,7 +1151,7 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
       }
     }
 
-    // Simpler line: "Amul Butter - ₹58" or "चाय पत्ती 120"
+    // 3. Simpler line: "Amul Butter - ₹58"
     const simpleMatch = line.match(
       /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F0-9\s()\/.\-]{1,35}?)\s*[-–:]?\s*(?:₹|rs\.?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:\/-)?$/i
     );
@@ -1033,18 +1164,24 @@ export function parseMultilingualReceiptText(rawReceiptText: string): ScannedRec
         !/^(?:total|कुल|योग|gst|tax|discount|छूट|bill\s*no|invoice)$/i.test(namePart)
       ) {
         const embeddedQty = namePart.match(
-          /^(.+?)\s+(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|ltr|litre|pcs|pkt|packet|nag|bag|bori|किलो|ग्राम|लीटर|नग|पैकेट|बोरी)$/i
+          /^(.+?)\s+(\d+(?:\.\d+)?)\s*(kg|kilo|gm|gram|g|ltr|litre|ml|pcs|pkt|packet|nag|bag|bori|किलो|ग्राम|लीटर|मिली|नग|पैकेट|बोरी)$/i
         );
         if (embeddedQty) {
           const cleanItem = embeddedQty[1].trim();
           const q = parseFloat(embeddedQty[2]) || 1;
-          const u = matchUnitToken(embeddedQty[3]) || 'pcs';
+          const uRaw = embeddedQty[3].toLowerCase();
+          const u: ItemUnit =
+            uRaw === 'g'
+              ? 'gm'
+              : uRaw === 'ml' || uRaw === 'मिली'
+              ? 'ml'
+              : matchUnitToken(uRaw) || 'pcs';
           items.push({
             id: `ocr-item-${items.length + 1}-${Date.now()}`,
             itemName: cleanItem,
             quantity: q,
             unit: u,
-            rate: Number((amt / q).toFixed(2)),
+            rate: calculateRateFromPrice(amt, q, u),
             amount: amt,
           });
         } else {
@@ -1100,35 +1237,35 @@ export function getItemAndShopSuggestions(
     'तेल',
     'सब्जी',
     'दाल',
+    'नमकीन',
     'दवाई',
-    'पेट्रोल',
   ];
   const defaultItemsEn = [
-    'Shakkar (Sugar)',
-    'Milk',
-    'Atta (Wheat Flour)',
-    'Basmati Rice',
-    'Tea Leaves',
+    'Sugar (शक्कर)',
+    'Milk (दूध)',
+    'Atta (आटा)',
+    'Rice (चावल)',
+    'Tea (चाय)',
     'Cooking Oil',
     'Vegetables',
-    'Toor Dal',
+    'Dal',
+    'Namkeen',
     'Medicine',
-    'Petrol',
   ];
 
   const defaultShopsHi = [
-    'शर्मा किराना स्टोर',
-    'अमूल डेयरी',
+    'किराना स्टोर',
+    'डेयरी बूथ',
     'सब्जी मंडी',
-    'गुप्ता जनरल स्टोर',
+    'जनरल स्टोर',
     'मेडिकल स्टोर',
   ];
   const defaultShopsEn = [
-    'Sharma Kirana Store',
-    'Amul Dairy Booth',
+    'Kirana Store',
+    'Dairy Booth',
     'Subzi Mandi',
-    'Reliance Smart',
-    'Apollo Pharmacy',
+    'General Store',
+    'Medical Store',
   ];
 
   const itemSet = new Set<string>();
@@ -1163,3 +1300,190 @@ export function getItemAndShopSuggestions(
     shopSuggestions: Array.from(shopSet).slice(0, 10),
   };
 }
+
+export interface PreviousItemRateHint {
+  itemName: string;
+  rate: number;
+  unit: ItemUnit;
+  amount: number;
+  timestamp: number;
+  dateLabel: string;
+}
+
+/**
+ * Finds the most recent historical purchase rate for an item name in the active Space
+ * so the UI can show: "💡 पिछला भाव: ₹120/kg (14 Nov)"
+ */
+export function findPreviousItemRate(
+  queryItemName: string,
+  transactions: Transaction[]
+): PreviousItemRateHint | null {
+  const cleanQuery = queryItemName.trim().toLowerCase();
+  if (!cleanQuery) return null;
+
+  const sorted = [...transactions].sort((a, b) => b.timestamp - a.timestamp);
+
+  for (const tx of sorted) {
+    if (tx.type !== 'EXPENSE') continue;
+
+    if (tx.items && tx.items.length > 0) {
+      for (const it of tx.items) {
+        const nameLower = (it.itemName || '').trim().toLowerCase();
+        if (
+          nameLower &&
+          (nameLower === cleanQuery ||
+            nameLower.includes(cleanQuery) ||
+            cleanQuery.includes(nameLower)) &&
+          it.amount > 0
+        ) {
+          const r =
+            it.rate && it.rate > 0
+              ? it.rate
+              : calculateRateFromPrice(it.amount, it.quantity || 1, it.unit || 'kg');
+          const dLabel = new Date(tx.timestamp).toLocaleDateString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+          });
+          return {
+            itemName: it.itemName,
+            rate: r,
+            unit: it.unit || 'kg',
+            amount: it.amount,
+            timestamp: tx.timestamp,
+            dateLabel: dLabel,
+          };
+        }
+      }
+    }
+
+    const singleName = (tx.itemName || tx.vendor || '').trim();
+    const singleLower = singleName.toLowerCase();
+    if (
+      singleLower &&
+      (singleLower === cleanQuery ||
+        singleLower.includes(cleanQuery) ||
+        cleanQuery.includes(singleLower)) &&
+      tx.amount > 0
+    ) {
+      const q = tx.quantity && tx.quantity > 0 ? tx.quantity : 1;
+      const u = tx.unit || 'kg';
+      const r =
+        tx.rate && tx.rate > 0
+          ? tx.rate
+          : calculateRateFromPrice(tx.amount, q, u);
+      const dLabel = new Date(tx.timestamp).toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+      });
+      return {
+        itemName: singleName,
+        rate: r,
+        unit: u,
+        amount: tx.amount,
+        timestamp: tx.timestamp,
+        dateLabel: dLabel,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface ShopSummaryRow {
+  shopName: string;
+  totalAmount: number;
+  txCount: number;
+}
+
+export interface ItemSummaryRow {
+  itemName: string;
+  totalAmount: number;
+  totalQty: number;
+  unit: ItemUnit;
+  count: number;
+}
+
+/**
+ * Computes Shop-Wise (किस दुकान पर कितना खर्च) and Item-Wise (किस सामान पर कितना खर्च)
+ * spending breakdown for the active Space.
+ */
+export function computeShopAndItemSummary(
+  transactions: Transaction[],
+  lang: Language = 'hi'
+): {
+  shopSummary: ShopSummaryRow[];
+  itemSummary: ItemSummaryRow[];
+} {
+  const shopMap = new Map<string, { totalAmount: number; txCount: number }>();
+  const itemMap = new Map<
+    string,
+    { itemName: string; totalAmount: number; totalQty: number; unit: ItemUnit; count: number }
+  >();
+
+  for (const tx of transactions) {
+    if (tx.type !== 'EXPENSE' || tx.amount <= 0) continue;
+
+    const shopLabel =
+      (tx.shopName || '').trim() ||
+      (lang === 'hi' ? 'अन्य / बिना दुकान नाम' : 'General / Unspecified Shop');
+    const prevShop = shopMap.get(shopLabel) || { totalAmount: 0, txCount: 0 };
+    shopMap.set(shopLabel, {
+      totalAmount: prevShop.totalAmount + tx.amount,
+      txCount: prevShop.txCount + 1,
+    });
+
+    if (tx.items && tx.items.length > 0) {
+      for (const it of tx.items) {
+        if (!it.amount || it.amount <= 0) continue;
+        const cleanItem = (it.itemName || (lang === 'hi' ? 'सामान' : 'Item')).trim();
+        const key = cleanItem.toLowerCase();
+        const prev = itemMap.get(key);
+        if (prev) {
+          prev.totalAmount += it.amount;
+          prev.totalQty = Number((prev.totalQty + (Number(it.quantity) || 1)).toFixed(2));
+          prev.count += 1;
+        } else {
+          itemMap.set(key, {
+            itemName: cleanItem,
+            totalAmount: it.amount,
+            totalQty: Number(it.quantity) || 1,
+            unit: it.unit || 'pcs',
+            count: 1,
+          });
+        }
+      }
+    } else {
+      const cleanItem = (tx.itemName || tx.vendor || tx.note || (lang === 'hi' ? 'खर्च' : 'Expense')).trim();
+      const key = cleanItem.toLowerCase();
+      const prev = itemMap.get(key);
+      if (prev) {
+        prev.totalAmount += tx.amount;
+        prev.totalQty = Number((prev.totalQty + (Number(tx.quantity) || 1)).toFixed(2));
+        prev.count += 1;
+      } else {
+        itemMap.set(key, {
+          itemName: cleanItem,
+          totalAmount: tx.amount,
+          totalQty: Number(tx.quantity) || 1,
+          unit: tx.unit || 'pcs',
+          count: 1,
+        });
+      }
+    }
+  }
+
+  const shopSummary: ShopSummaryRow[] = Array.from(shopMap.entries())
+    .map(([shopName, val]) => ({
+      shopName,
+      totalAmount: val.totalAmount,
+      txCount: val.txCount,
+    }))
+    .sort((a, b) => b.totalAmount - a.totalAmount);
+
+  const itemSummary: ItemSummaryRow[] = Array.from(itemMap.values()).sort(
+    (a, b) => b.totalAmount - a.totalAmount
+  );
+
+  return { shopSummary, itemSummary };
+}
+

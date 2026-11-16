@@ -439,8 +439,8 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                               key={it.id}
                               className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200"
                             >
-                              {it.itemName}: {it.quantity} {formatUnitShort(it.unit, lang)} × ₹
-                              {it.rate} = ₹{it.amount}
+                              {it.itemName} {it.quantity}
+                              {formatUnitShort(it.unit, lang)} (₹{it.amount})
                             </span>
                           ))}
                         </div>

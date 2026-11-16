@@ -26,6 +26,7 @@ import {
   UNIT_OPTIONS,
   formatUnitShort,
   getItemAndShopSuggestions,
+  findPreviousItemRate,
 } from '../utils/localHisabAI';
 
 const CUSTOM_OPTION_VALUE = '__CUSTOM__';
@@ -119,6 +120,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const { itemSuggestions, shopSuggestions } = useMemo(
     () => getItemAndShopSuggestions(transactions, lang),
     [transactions, lang]
+  );
+
+  const prevItemRateHint = useMemo(
+    () => findPreviousItemRate(itemName, transactions),
+    [itemName, transactions]
   );
 
   const getFallbackWalletId = (list: Wallet[]) =>
@@ -283,8 +289,15 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setQuantity(val);
     const q = parseFloat(val);
     const r = parseFloat(rateExpr);
-    if (!isNaN(q) && q > 0 && !isNaN(r) && r > 0) {
-      setAmountExpr(String(Number((q * r).toFixed(2))));
+    if (!isNaN(q) && q > 0) {
+      if (unit === 'gm') {
+        const currAmt = evaluateMathExpression(amountExpr);
+        if (currAmt && currAmt > 0) {
+          setRateExpr(String(Number((currAmt / q).toFixed(2))));
+        }
+      } else if (!isNaN(r) && r > 0) {
+        setAmountExpr(String(Math.round(q * r)));
+      }
     }
   };
 
@@ -293,7 +306,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     const r = parseFloat(val);
     const q = parseFloat(quantity) || 1;
     if (!isNaN(r) && r > 0 && q > 0) {
-      setAmountExpr(String(Number((q * r).toFixed(2))));
+      if (unit !== 'gm') {
+        setAmountExpr(String(Math.round(q * r)));
+      } else if (!amountExpr) {
+        setAmountExpr(String(Math.round(r)));
+      }
     }
   };
 
@@ -686,8 +703,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           {activeTab !== 'TRANSFER' && (
             <>
               {/* Box 1: सामान का नाम (Item Name) */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
                   {isHi ? 'सामान का नाम' : 'Item Name'}
                 </label>
                 <input
@@ -705,6 +722,31 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                     <option key={item} value={item} />
                   ))}
                 </datalist>
+
+                {prevItemRateHint && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnit(prevItemRateHint.unit);
+                        setRateExpr(String(prevItemRateHint.rate));
+                        const q = parseFloat(quantity) || 1;
+                        if (prevItemRateHint.unit === 'gm') {
+                          setAmountExpr(String(Math.round(prevItemRateHint.rate)));
+                        } else {
+                          setAmountExpr(String(Math.round(q * prevItemRateHint.rate)));
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black cursor-pointer"
+                    >
+                      <span>
+                        💡 पिछला भाव: ₹{prevItemRateHint.rate}/
+                        {formatUnitShort(prevItemRateHint.unit, lang)} (
+                        {prevItemRateHint.dateLabel})
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Box 2: मात्रा, इकाई और भाव (Quantity + Unit + Rate) */}
@@ -810,8 +852,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                   disabled={!evaluatedCurrentAmount || evaluatedCurrentAmount <= 0}
                   className="px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 border border-emerald-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isHi ? '+ और सामान जोड़ें' : '+ Add More Items'}</span>
+                  <span>+ Add More Items (और सामान जोड़ें)</span>
                 </button>
               )}
             </div>
@@ -1006,9 +1047,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 list="qa-shop-suggestions"
                 value={shopName}
                 onChange={(e) => setShopName(e.target.value)}
-                placeholder={
-                  isHi ? 'जैसे: शर्मा किराना स्टोर' : 'e.g. Sharma Kirana Store'
-                }
+                placeholder="दुकान का नाम लिखें (वैकल्पिक)"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
               />
               <datalist id="qa-shop-suggestions">

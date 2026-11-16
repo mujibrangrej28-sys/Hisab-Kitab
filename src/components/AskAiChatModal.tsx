@@ -4,7 +4,7 @@ import { Wallet, Category, Transaction, Workspace, Language } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
-import { askGeminiHisabAssistant } from '../utils/geminiClient';
+import { askGeminiHisabAssistant, hasGeminiApiKey } from '../utils/geminiClient';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -40,15 +40,18 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   onAddTransaction,
 }) => {
   const [question, setQuestion] = useState('');
+  const [isSending, setIsSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const geminiActive = hasGeminiApiKey();
 
   const buildWelcomeMessage = (wsName: string, currentLang: Language): ChatMessage => ({
     id: 'welcome',
     sender: 'ai',
     text:
       currentLang === 'hi'
-        ? `नमस्ते! मैं आपके "${wsName}" स्पेस का स्मार्ट हिसाब सहायक हूँ। आप मुझसे अपने बैलेंस, इस महीने के खर्च, या उधार के बारे में पूछ सकते हैं, या सीधे कहें: "200 चाय के लिखो"।`
-        : `Hi! I'm your Hisab AI assistant for the "${wsName}" space. Ask me about your balances, monthly spending, top categories, or Udhaar, or say "200 chai ke likho" to log an entry directly.`,
+        ? `नमस्ते! मैं आपके "${wsName}" स्पेस का स्मार्ट हिसाब सहायक हूँ। आप मुझसे अपने बैलेंस, इस महीने के खर्च, किसी सामान ("शक्कर कितने की लाए?") या उधार के बारे में पूछ सकते हैं, या सीधे कहें: "300 रुपये शक्कर के लिख दो"।`
+        : `Hi! I'm your Hisab AI assistant for the "${wsName}" space. Ask me about your balances, monthly spending, item costs ("शक्कर कितने की लाए?"), or Udhaar, or say "300 रुपये शक्कर के लिख दो" to log an entry directly.`,
   });
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -75,30 +78,76 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 
   if (!isOpen) return null;
 
+  /**
+   * Builds a rich live context string of the active Space's wallet balances,
+   * monthly totals, pending Udhaar, and itemized transactions (including item details & shop names).
+   */
+  const buildLiveSpaceContext = (): string => {
+    const walletStr = wallets
+      .map((w) => `${w.name} (${w.type}): ₹${w.initialBalance}`)
+      .join(', ');
+
+    const givenUdhaar = transactions
+      .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
+      .reduce((acc, t) => acc + t.amount, 0);
+    const takenUdhaar = transactions
+      .filter((t) => t.type === 'UDHAAR_TAKEN' && !t.isSettled)
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const recentTxLines = transactions
+      .slice(0, 40)
+      .map((tx) => {
+        const d = new Date(tx.timestamp).toISOString().split('T')[0];
+        const itemsStr =
+          tx.items && tx.items.length > 0
+            ? tx.items
+                .map(
+                  (it) =>
+                    `${it.itemName} (${it.quantity}${it.unit}, rate ₹${it.rate}, price ₹${it.amount})`
+                )
+                .join(' + ')
+            : tx.itemName
+            ? `${tx.itemName} (${tx.quantity || 1}${tx.unit || 'pcs'}, ₹${tx.amount})`
+            : tx.vendor || tx.note || 'Entry';
+        const shopStr = tx.shopName ? ` [Shop: ${tx.shopName}]` : '';
+        return `- [${d}] ${tx.type}: ₹${tx.amount} | ${itemsStr}${shopStr}`;
+      })
+      .join('\n');
+
+    return [
+      `Active Space/Khata: "${workspace.name}"`,
+      `Total Balance: ₹${totalBalance}`,
+      `Wallets: ${walletStr || 'None'}`,
+      `Monthly Expense: ₹${monthlyExpense} | Monthly Income: ₹${monthlyIncome}`,
+      `Pending Udhaar — To Receive (Lent): ₹${givenUdhaar} | To Pay (Borrowed): ₹${takenUdhaar}`,
+      `Live Transactions (${transactions.length} total):\n${recentTxLines || 'No transactions recorded yet.'}`,
+    ].join('\n');
+  };
+
   const generateSmartAnswer = (q: string): string => {
     const trimmed = q.trim();
     const lower = trimmed.toLowerCase();
     const catMap = new Map(categories.map((c) => [c.id, c]));
 
-    // 1. Friendly Greeting Intent ("Hi", "Hello", "Namaste", "Hey") — never dump static balance summary
+    // 1. Friendly Greeting Intent ("Hi", "Hello", "Namaste", "Hey")
     if (
       /^(\s*)(hi+|hello+|hey+|namaste|namaskar|hola|ram ram|jai shree krishna|salam|नमस्ते|हेलो|हाय)(\s*[!.,?]*)$/i.test(
         trimmed
       )
     ) {
       return lang === 'hi'
-        ? `नमस्ते! 👋 मैं आपके "${workspace.name}" स्पेस के लिए तैयार हूँ। आप पूछ सकते हैं:\n• "इस महीने कितना खर्च हुआ?"\n• "किस कैटेगरी में सबसे ज्यादा खर्च है?"\n• या सीधे लिखें: "200 चाय के लिखो"`
-        : `Hello! 👋 I'm ready to help with your "${workspace.name}" space. Try asking:\n• "Is mahine kitna kharch hua?"\n• "Kis category me sabse zyada kharch hai?"\n• Or log directly: "200 chai ke likho"`;
+        ? `नमस्ते! 👋 मैं आपके "${workspace.name}" स्पेस के लिए तैयार हूँ। आप पूछ सकते हैं:\n• "मेरा कुल खर्च कितना है?"\n• "शक्कर कितने की लाए?"\n• या सीधे लिखें: "300 रुपये शक्कर के लिख दो"`
+        : `Hello! 👋 I'm ready to help with your "${workspace.name}" space. Try asking:\n• "Is mahine kitna kharch hua?"\n• "Shakkar kitne ki laye?"\n• Or log directly: "300 rupaye shakkar ke likh do"`;
     }
 
-    // 2. Action Command Intent (e.g., "200 chai ke likho", "GPay se 250 doodh ke liye add karo", "5000 salary aayi likho", "Ramesh ko 500 udhaar diye")
+    // 2. Action Command Intent (e.g., "300 रुपये शक्कर के लिख दो", "200 chai ke likho")
     const isQuestion =
       /[?？]/.test(trimmed) ||
-      /\b(kitna|kitne|kaha|kahan|kis|kaun|kya|kab|how much|which|what|where|summary|status|batao|बताओ|कितना|किस|कहाँ)\b/i.test(
+      /\b(kitna|kitne|kaha|kahan|kis|kaun|kya|kab|how much|which|what|where|summary|status|batao|बताओ|कितना|कितने|किस|कहाँ)\b/i.test(
         lower
       );
     const hasActionVerb =
-      /\b(likho|likh|likhdo|add|jodo|dal|daal|save|entry|log|diye|diya|liye|liya|aayi|aaya|paid|spent|लिखो|जोड़ो)\b/i.test(
+      /\b(likho|likh|likhdo|add|jodo|dal|daal|save|entry|log|diye|diya|liye|liya|aayi|aaya|paid|spent|लिखो|लिख|जोड़ो)\b/i.test(
         lower
       );
 
@@ -186,7 +235,42 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       }
     }
 
-    // 3. Top Category Query ("Kis category me sabse zyada kharch hai?" / "highest" / "most")
+    // 3. Item-specific lookup (e.g., "शक्कर कितने की लाए?", "नमकीन पर कितना खर्च हुआ?")
+    const matchedItemRecords: { itemName: string; qty: number; unit: string; amount: number; shop?: string }[] = [];
+    for (const tx of transactions) {
+      if (tx.items && tx.items.length > 0) {
+        for (const it of tx.items) {
+          if (it.itemName && lower.includes(it.itemName.toLowerCase())) {
+            matchedItemRecords.push({
+              itemName: it.itemName,
+              qty: it.quantity,
+              unit: formatUnitShort(it.unit, lang),
+              amount: it.amount,
+              shop: tx.shopName,
+            });
+          }
+        }
+      } else if (tx.itemName && lower.includes(tx.itemName.toLowerCase())) {
+        matchedItemRecords.push({
+          itemName: tx.itemName,
+          qty: tx.quantity || 1,
+          unit: formatUnitShort(tx.unit, lang),
+          amount: tx.amount,
+          shop: tx.shopName,
+        });
+      }
+    }
+    if (matchedItemRecords.length > 0) {
+      const totalItemAmt = matchedItemRecords.reduce((s, r) => s + r.amount, 0);
+      const details = matchedItemRecords
+        .map((r) => `${r.itemName} ${r.qty}${r.unit} = ₹${r.amount}${r.shop ? ` (${r.shop})` : ''}`)
+        .join(', ');
+      return lang === 'hi'
+        ? `"${workspace.name}" में पाया गया विवरण: ${details} (कुल: ${formatIndianCurrency(totalItemAmt)})।`
+        : `Found in "${workspace.name}": ${details} (Total: ${formatIndianCurrency(totalItemAmt)}).`;
+    }
+
+    // 4. Top Category Query
     if (
       lower.includes('category') ||
       lower.includes('zyada') ||
@@ -226,7 +310,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         : `Your highest spending category in "${workspace.name}" is "${catName}" at ${formatIndianCurrency(topAmt)} (Total monthly spent: ${formatIndianCurrency(monthlyExpense)}).`;
     }
 
-    // 4. Udhaar / Lending Query ("Udhaar kitna hai?")
+    // 5. Udhaar / Lending Query
     if (
       lower.includes('udhaar') ||
       lower.includes('udhar') ||
@@ -243,11 +327,11 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         .filter((t) => t.type === 'UDHAAR_TAKEN' && !t.isSettled)
         .reduce((acc, t) => acc + t.amount, 0);
       return lang === 'hi'
-        ? `"${workspace.name}" उधार खाता स्थिति — आपको लेने हैं (You Lent): ${formatIndianCurrency(given)} · आपको देने हैं (You Borrowed): ${formatIndianCurrency(taken)}।`
+        ? `"${workspace.name}" उधार खाता स्थिति — आपको लेने हैं: ${formatIndianCurrency(given)} · आपको देने हैं: ${formatIndianCurrency(taken)}।`
         : `Udhaar Status in "${workspace.name}" — You Lent (to receive): ${formatIndianCurrency(given)} · You Borrowed (to pay): ${formatIndianCurrency(taken)}.`;
     }
 
-    // 5. Monthly Spending Query ("Is mahine kitna kharch hua?")
+    // 6. Monthly Spending Query
     if (
       lower.includes('kharch') ||
       lower.includes('spent') ||
@@ -263,7 +347,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         : `In "${workspace.name}", your spending this month is ${formatIndianCurrency(monthlyExpense)} across ${expenseCount} expense entries, and total income is ${formatIndianCurrency(monthlyIncome)}.`;
     }
 
-    // 6. Balance / Wallets Query ("Balance kitna hai?")
+    // 7. Balance / Wallets Query
     if (
       lower.includes('balance') ||
       lower.includes('wallet') ||
@@ -278,52 +362,147 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         : `Your current "${workspace.name}" Balance is ${formatIndianCurrency(totalBalance)}. Breakdown by wallet: ${walletSummary || 'No wallets'}.`;
     }
 
-    // 7. Helpful Contextual Fallback
+    // 8. Helpful Contextual Fallback
     const net = monthlyIncome - monthlyExpense;
     return lang === 'hi'
-      ? `"${workspace.name}" का सारांश: कुल बैलेंस ${formatIndianCurrency(totalBalance)} · इस महीने का खर्च ${formatIndianCurrency(monthlyExpense)} · आमदनी ${formatIndianCurrency(monthlyIncome)} · शुद्ध बचत ${formatIndianCurrency(net)}। (नया हिसाब जोड़ने के लिए लिखें: "200 चाय के लिखो")`
-      : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)}. (Tip: Type "200 chai ke likho" to log an expense directly!)`;
+      ? `"${workspace.name}" का सारांश: कुल बैलेंस ${formatIndianCurrency(totalBalance)} · इस महीने का खर्च ${formatIndianCurrency(monthlyExpense)} · आमदनी ${formatIndianCurrency(monthlyIncome)} · शुद्ध बचत ${formatIndianCurrency(net)}। (नया हिसाब जोड़ने के लिए लिखें: "300 रुपये शक्कर के लिख दो")`
+      : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)}. (Tip: Type "300 rupaye shakkar ke likh do" to log an expense directly!)`;
   };
 
   const handleAsk = async (textToAsk: string) => {
     const clean = textToAsk.trim();
-    if (!clean) return;
+    if (!clean || isSending) return;
+
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       sender: 'user',
       text: clean,
     };
 
-    // First run local intent engine (greetings, direct entry commands, instant analytics)
-    const localReply = generateSmartAnswer(clean);
     const aiMsgId = `a-${Date.now() + 1}`;
-    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, sender: 'ai', text: localReply }]);
     setQuestion('');
 
-    // If question is open-ended analytics and Gemini key is configured, enrich via Gemini 2.5 Flash
-    if (!localReply.startsWith('✅') && !localReply.startsWith('नमस्ते!') && !localReply.startsWith('Hello!')) {
-      const contextSummary = `Space: ${workspace.name}, Total Balance: ₹${totalBalance}, Monthly Expense: ₹${monthlyExpense}, Monthly Income: ₹${monthlyIncome}, Entries: ${transactions.length}`;
-      const onlineAnswer = await askGeminiHisabAssistant(clean, contextSummary, lang);
-      if (onlineAnswer) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === aiMsgId ? { ...m, text: onlineAnswer } : m))
+    // Primary Path: Call real Gemini 3.8 Flash if key is detected and device is online
+    if (geminiActive && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      setIsSending(true);
+      setMessages((prev) => [
+        ...prev,
+        userMsg,
+        {
+          id: aiMsgId,
+          sender: 'ai',
+          text: lang === 'hi' ? '✨ Gemini AI सोच रहा है...' : '✨ Gemini AI is thinking...',
+        },
+      ]);
+
+      try {
+        const liveContext = buildLiveSpaceContext();
+        const timeoutPromise = new Promise<null>((resolve) =>
+          setTimeout(() => resolve(null), 25000)
         );
+        const geminiRes = await Promise.race([
+          askGeminiHisabAssistant(clean, liveContext, lang),
+          timeoutPromise,
+        ]);
+
+        if (geminiRes) {
+          if (
+            geminiRes.action &&
+            geminiRes.action.type === 'ADD_TRANSACTION' &&
+            onAddTransaction
+          ) {
+            const act = geminiRes.action;
+            const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
+            const onlineWallet = wallets.find((w) => w.type !== 'CASH') || cashWallet;
+            const chosenWallet = act.paymentMode === 'UPI' ? onlineWallet : cashWallet;
+            const generalCat =
+              categories.find((c) => c.name.toLowerCase().includes('general')) ||
+              categories[0];
+
+            const q = act.quantity && act.quantity > 0 ? act.quantity : 1;
+            const u = act.unit || 'kg';
+            const r =
+              act.rate && act.rate > 0
+                ? act.rate
+                : Number(((act.amount || 0) / q).toFixed(2));
+            const itemLabel = act.itemName || act.vendor || clean;
+
+            const newTx: Transaction = {
+              id: `tx-gemini-ai-${Date.now()}`,
+              workspaceId: workspace.id,
+              amount: act.amount || 0,
+              type: act.txType || 'EXPENSE',
+              timestamp: Date.now(),
+              walletId: chosenWallet?.id || 'w-cash',
+              categoryId: generalCat?.id || 'c-general',
+              vendor: itemLabel,
+              shopName: act.shopName || undefined,
+              itemName: act.itemName || itemLabel,
+              quantity: q,
+              unit: u,
+              rate: r,
+              items: [
+                {
+                  id: `item-ai-${Date.now()}`,
+                  itemName: act.itemName || itemLabel,
+                  quantity: q,
+                  unit: u,
+                  rate: r,
+                  amount: act.amount || 0,
+                },
+              ],
+              note: clean,
+              isVoiceLogged: false,
+              isSmsParsed: false,
+              isSettled:
+                act.txType === 'UDHAAR_GIVEN' || act.txType === 'UDHAAR_TAKEN'
+                  ? false
+                  : undefined,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            };
+            onAddTransaction(newTx);
+          }
+
+          setMessages((prev) =>
+            prev.map((m) => (m.id === aiMsgId ? { ...m, text: geminiRes.reply } : m))
+          );
+          return;
+        }
+
+        // If Gemini call failed or timed out, fall back immediately to local smart parser
+        const fallbackReply = generateSmartAnswer(clean);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
+        );
+      } catch {
+        const fallbackReply = generateSmartAnswer(clean);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
+        );
+      } finally {
+        setIsSending(false);
       }
+      return;
     }
+
+    // Offline Fallback: Local intent & analytics engine
+    const localReply = generateSmartAnswer(clean);
+    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, sender: 'ai', text: localReply }]);
   };
 
   const suggestions =
     lang === 'hi'
       ? [
-          'इस महीने कितना खर्च हुआ?',
-          'किस कैटेगरी में सबसे ज्यादा खर्च है?',
-          '200 चाय के लिखो',
+          'मेरा कुल खर्च कितना है?',
+          'शक्कर कितने की लाए?',
+          '300 रुपये शक्कर के लिख दो',
           'मेरा उधार कितना है?',
         ]
       : [
           'Is mahine kitna kharch hua?',
-          'Kis category me sabse zyada kharch hai?',
-          '200 chai ke likho',
+          'Shakkar kitne ki laye?',
+          '300 rupaye shakkar ke likh do',
           'Udhaar kitna hai?',
         ];
 
@@ -336,19 +515,26 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     >
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[88vh] overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between shrink-0 gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                {lang === 'hi' ? 'Ask AI · स्मार्ट हिसाब चैट' : 'Ask AI · Smart Hisab Assistant'}
-              </h3>
-              <p className="text-[11px] text-slate-500">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  {lang === 'hi' ? 'Ask AI · स्मार्ट हिसाब चैट' : 'Ask AI · Smart Hisab Assistant'}
+                </h3>
+                {geminiActive && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
+                    <span>✨ Gemini AI Active</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 truncate">
                 {lang === 'hi'
-                  ? `सक्रिय स्पेस: ${workspace.name} (स्मार्ट कमांड और विश्लेषण)`
-                  : `Scoped to ${workspace.name} Space · Smart Intent Engine`}
+                  ? `सक्रिय खाता: ${workspace.name} (Gemini 2.5 Flash + स्मार्ट कमांड)`
+                  : `Scoped to ${workspace.name} Space · Gemini 2.5 Flash`}
               </p>
             </div>
           </div>
@@ -356,7 +542,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Ask AI Chat"
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -400,6 +586,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             <button
               key={s}
               type="button"
+              disabled={isSending}
               onClick={() => handleAsk(s)}
               className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-[11px] font-medium text-slate-700 whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
@@ -422,14 +609,14 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             onChange={(e) => setQuestion(e.target.value)}
             placeholder={
               lang === 'hi'
-                ? 'पूछें या लिखें: "200 चाय के लिखो"...'
-                : 'Ask a question or type "200 chai ke likho"...'
+                ? 'पूछें या लिखें: "300 रुपये शक्कर के लिख दो"...'
+                : 'Ask a question or type "300 rupaye shakkar ke likh do"...'
             }
             className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
           />
           <button
             type="submit"
-            disabled={!question.trim()}
+            disabled={!question.trim() || isSending}
             aria-label="Send question"
             className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
           >

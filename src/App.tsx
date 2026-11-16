@@ -611,6 +611,8 @@ export default function App() {
             onDeleteTransaction={handleDeleteTransaction}
             onUpdateWalletBalance={handleUpdateWalletBalance}
             onOpenOcrScanner={() => setIsOcrModalOpen(true)}
+            onOpenVoiceOverlay={() => setIsVoiceOverlayOpen(true)}
+            onOpenReport={() => setIsReportModalOpen(true)}
           />
         ) : (
           <>
@@ -775,8 +777,8 @@ export default function App() {
         )}
       </main>
 
-      {/* ONE Floating Voice AI Button (FAB) at Bottom-Right above Bottom Navigation Bar with 🎤 बोलें badge */}
-      {!isLocked && (
+      {/* Floating Voice AI Button (FAB) in Professional Mode (Simple Mode docks Speak inside the action bar) */}
+      {!isLocked && appMode !== 'SIMPLE' && (
         <button
           type="button"
           onClick={() => setIsVoiceOverlayOpen(true)}
@@ -1023,6 +1025,7 @@ export default function App() {
             onClose={() => setIsOcrModalOpen(false)}
             wallets={scopedWallets}
             categories={scopedCategories}
+            transactions={scopedTransactions}
             activeWorkspaceId={activeWorkspaceId}
             lang={lang}
             onSaveTransaction={handleSaveTransaction}
@@ -1068,6 +1071,7 @@ export default function App() {
             categories={scopedCategories}
             wallets={scopedWallets}
             members={scopedMembers}
+            lang={lang}
           />
 
           <WalletTransferModal

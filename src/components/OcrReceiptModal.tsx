@@ -1,17 +1,17 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   Receipt,
-  Upload,
   CheckCircle2,
   Scan,
-  Plus,
   Trash2,
-  Minimize2,
   Store,
   Calendar,
   Banknote,
   Smartphone,
+  Sparkles,
+  AlertCircle,
+  ZoomIn,
 } from 'lucide-react';
 import {
   Wallet,
@@ -27,260 +27,313 @@ import {
   UNIT_OPTIONS,
   formatUnitShort,
   parseMultilingualReceiptText,
+  findPreviousItemRate,
+  calculateRateFromPrice,
+  calculatePriceFromRate,
+  getRateColumnLabel,
 } from '../utils/localHisabAI';
-import { scanBillImageWithGemini } from '../utils/geminiClient';
+import {
+  scanBillWithGeminiRace,
+  hasGeminiApiKey,
+  getPreferredGeminiModel,
+  getMaskedGeminiKeyPreview,
+} from '../utils/geminiClient';
 
 interface OcrReceiptModalProps {
   isOpen: boolean;
   onClose: () => void;
   wallets: Wallet[];
   categories: Category[];
+  transactions?: Transaction[];
   activeWorkspaceId: string;
   lang?: Language;
   onSaveTransaction: (tx: Transaction) => void;
 }
 
-interface PresetReceiptTemplate {
-  id: string;
-  titleHi: string;
-  titleEn: string;
-  shopNameHi: string;
-  shopNameEn: string;
-  category: string;
-  dateStr: string;
-  itemsHi: Omit<ItemizedLineItem, 'id'>[];
-  itemsEn: Omit<ItemizedLineItem, 'id'>[];
-}
-
-const PRESET_RECEIPTS: PresetReceiptTemplate[] = [
-  {
-    id: 'kirana-hi',
-    titleHi: 'शर्मा किराना स्टोर (हिंदी पर्चा)',
-    titleEn: 'Sharma Kirana Store (Hindi/Hinglish)',
-    shopNameHi: 'शर्मा किराना स्टोर',
-    shopNameEn: 'Sharma Kirana Store',
-    category: 'Groceries & Vegetables',
-    dateStr: new Date().toISOString().split('T')[0],
-    itemsHi: [
-      { itemName: 'शक्कर', quantity: 20, unit: 'kg', rate: 44, amount: 880 },
-      { itemName: 'आटा', quantity: 5, unit: 'kg', rate: 48, amount: 240 },
-      { itemName: 'चाय पत्ती', quantity: 2, unit: 'pcs', rate: 120, amount: 240 },
-    ],
-    itemsEn: [
-      { itemName: 'Shakkar (Sugar)', quantity: 20, unit: 'kg', rate: 44, amount: 880 },
-      { itemName: 'Wheat Atta', quantity: 5, unit: 'kg', rate: 48, amount: 240 },
-      { itemName: 'Tea Packet', quantity: 2, unit: 'pcs', rate: 120, amount: 240 },
-    ],
-  },
-  {
-    id: 'dairy-veg',
-    titleHi: 'अमूल डेयरी व सब्जी मंडी',
-    titleEn: 'Amul Dairy & Subzi Mandi',
-    shopNameHi: 'अमूल डेयरी व मंडी',
-    shopNameEn: 'Amul Dairy & Mandi',
-    category: 'Milk & Dairy',
-    dateStr: new Date().toISOString().split('T')[0],
-    itemsHi: [
-      { itemName: 'फुल क्रीम दूध', quantity: 3, unit: 'ltr', rate: 66, amount: 198 },
-      { itemName: 'आलू-प्याज', quantity: 4, unit: 'kg', rate: 40, amount: 160 },
-      { itemName: 'अमूल मक्खन', quantity: 1, unit: 'pcs', rate: 60, amount: 60 },
-    ],
-    itemsEn: [
-      { itemName: 'Full Cream Milk', quantity: 3, unit: 'ltr', rate: 66, amount: 198 },
-      { itemName: 'Potato & Onion', quantity: 4, unit: 'kg', rate: 40, amount: 160 },
-      { itemName: 'Amul Butter', quantity: 1, unit: 'pcs', rate: 60, amount: 60 },
-    ],
-  },
-  {
-    id: 'medical',
-    titleHi: 'अपोलो मेडिकल स्टोर',
-    titleEn: 'Apollo Pharmacy Bill',
-    shopNameHi: 'अपोलो फार्मेसी',
-    shopNameEn: 'Apollo Pharmacy Store',
-    category: 'Medical & Healthcare',
-    dateStr: new Date().toISOString().split('T')[0],
-    itemsHi: [
-      { itemName: 'बुखार की दवाई', quantity: 2, unit: 'pcs', rate: 45, amount: 90 },
-      { itemName: 'विटामिन सिरप', quantity: 1, unit: 'pcs', rate: 260, amount: 260 },
-    ],
-    itemsEn: [
-      { itemName: 'Paracetamol Strip', quantity: 2, unit: 'pcs', rate: 45, amount: 90 },
-      { itemName: 'Vitamin D3 Syrup', quantity: 1, unit: 'pcs', rate: 260, amount: 260 },
-    ],
-  },
-];
+const createBlankItemRow = (index = 1): ItemizedLineItem => ({
+  id: `ocr-row-${Date.now()}-${index}`,
+  itemName: '',
+  quantity: 1,
+  unit: 'kg',
+  rate: 0,
+  amount: 0,
+});
 
 export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   isOpen,
   onClose,
   wallets,
   categories,
+  transactions = [],
   activeWorkspaceId,
   lang = 'en',
   onSaveTransaction,
 }) => {
   const isHi = lang === 'hi';
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_RECEIPTS[0].id);
+  // Two strictly separate file inputs:
+  // 1) cameraInputRef HAS capture="environment" (opens rear camera directly)
+  // 2) galleryInputRef has NO capture attribute (always opens Android Gallery / Photo Picker)
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const firstPriceInputRef = useRef<HTMLInputElement>(null);
+
   const [isScanning, setIsScanning] = useState(false);
+  const [scanStepText, setScanStepText] = useState<string>('');
+  const [scanSubText, setScanSubText] = useState<string>('');
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [lastUsedModel, setLastUsedModel] = useState<string | null>(null);
   const [customFileCompression, setCustomFileCompression] =
     useState<CompressionResult | null>(null);
+  const [isPhotoZoomOpen, setIsPhotoZoomOpen] = useState(false);
 
-  // Editable Review Screen State
-  const [shopName, setShopName] = useState<string>(() =>
-    isHi ? PRESET_RECEIPTS[0].shopNameHi : PRESET_RECEIPTS[0].shopNameEn
-  );
+  // Editable Review Screen State — starts 100% blank with 1 manual row
+  const [shopName, setShopName] = useState<string>('');
   const [billDate, setBillDate] = useState<string>(
     () => new Date().toISOString().split('T')[0]
   );
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'UPI'>('CASH');
   const [categoryName, setCategoryName] = useState<string>('Groceries & Vegetables');
-  const [items, setItems] = useState<ItemizedLineItem[]>(() =>
-    (isHi ? PRESET_RECEIPTS[0].itemsHi : PRESET_RECEIPTS[0].itemsEn).map((it, idx) => ({
-      ...it,
-      id: `ocr-init-${idx}`,
-    }))
-  );
+  const [items, setItems] = useState<ItemizedLineItem[]>(() => [createBlankItemRow(1)]);
 
   // Optional Raw Receipt Text Paste / Multilingual OCR Input
   const [showRawOcrBox, setShowRawOcrBox] = useState(false);
   const [rawOcrText, setRawOcrText] = useState('');
+
+  const geminiActive = hasGeminiApiKey();
+  const preferredModel = getPreferredGeminiModel();
+  const maskedKey = getMaskedGeminiKeyPreview();
+
+  // Reset to clean blank state whenever the modal opens or closes
+  useEffect(() => {
+    if (isOpen) {
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort();
+        scanAbortRef.current = null;
+      }
+      setIsScanning(false);
+      setScanStepText('');
+      setScanSubText('');
+      setScanError(null);
+      setLastUsedModel(null);
+      setCustomFileCompression(null);
+      setIsPhotoZoomOpen(false);
+      setShopName('');
+      setBillDate(new Date().toISOString().split('T')[0]);
+      setPaymentMode('CASH');
+      setCategoryName('Groceries & Vegetables');
+      setItems([createBlankItemRow(1)]);
+      setShowRawOcrBox(false);
+      setRawOcrText('');
+    }
+    return () => {
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort();
+        scanAbortRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
   const onlineWallet = wallets.find((w) => w.type !== 'CASH') || cashWallet;
 
-  const totalBillAmount = items.reduce(
-    (sum, it) => sum + (Number.isFinite(Number(it.amount)) ? Number(it.amount) : 0),
-    0
+  const totalBillAmount = items.reduce((sum, it) => {
+    const amt = Number(it.amount);
+    if (Number.isFinite(amt) && amt > 0) return sum + amt;
+    const r = Number(it.rate);
+    const q = Number(it.quantity) > 0 ? Number(it.quantity) : 1;
+    if (Number.isFinite(r) && r > 0) {
+      return sum + calculatePriceFromRate(r, q, it.unit);
+    }
+    return sum;
+  }, 0);
+
+  // Save to Hisab Kitab is clickable as soon as at least 1 item has a name OR price > 0 OR rate > 0
+  const canSaveBill = items.some(
+    (it) =>
+      it.itemName.trim().length > 0 ||
+      Number(it.amount) > 0 ||
+      Number(it.rate) > 0
   );
 
-  const applyPresetTemplate = (preset: PresetReceiptTemplate) => {
-    setSelectedPresetId(preset.id);
-    setCustomFileCompression(null);
+  const handleCancelScan = () => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+      scanAbortRef.current = null;
+    }
+    setIsScanning(false);
+    setScanStepText('');
+    setScanSubText('');
+    setScanError(
+      isHi
+        ? 'स्कैन रोक दिया गया। आप नीचे सामान की तालिका में सीधे हाथ से एंट्री कर सकते हैं या "🔄 Retry Scan" दबाएं।'
+        : 'Scan cancelled. You can enter items directly below or tap "🔄 Retry Scan".'
+    );
+  };
+
+  /**
+   * Runs the live Gemini Vision caller on the 960px compressed bill image
+   * with live Step 1 / Step 2 progress & 25-second timeout.
+   */
+  const executeGeminiScanOnCompressedImage = async (compressed: CompressionResult) => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+    }
+    const abortController = new AbortController();
+    scanAbortRef.current = abortController;
+
+    const kbSize = Math.max(
+      1,
+      Math.round(compressed.record.compressedSizeBytes / 1024)
+    );
+    const activeMaskedKey = getMaskedGeminiKeyPreview();
+
     setIsScanning(true);
-    setTimeout(() => {
-      setShopName(isHi ? preset.shopNameHi : preset.shopNameEn);
-      setBillDate(preset.dateStr);
-      setCategoryName(preset.category);
-      const sourceItems = isHi ? preset.itemsHi : preset.itemsEn;
-      setItems(
-        sourceItems.map((it, idx) => ({
-          ...it,
-          id: `ocr-preset-${Date.now()}-${idx}`,
-        }))
+    setScanError(null);
+    setScanStepText(
+      `Step 2: Gemini AI से पढ़ा जा रहा है (${activeMaskedKey})...`
+    );
+    setScanSubText(
+      isHi
+        ? `फोटो तैयार (${kbSize} KB) • हिंदी/अंग्रेजी लिखावट और रकम निकाली जा रही है...`
+        : `Photo ready (${kbSize} KB) • Extracting items & prices with Gemini AI...`
+    );
+
+    let hardTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      const timeoutRace = new Promise<{
+        data: null;
+        error: string;
+      }>((resolve) => {
+        hardTimeoutId = setTimeout(() => {
+          abortController.abort();
+          resolve({
+            data: null,
+            error: isHi
+              ? 'HTTP 408 Timeout (25s): मोबाइल नेटवर्क धीमा होने के कारण समय अधिक लगा। कृपया "🔄 Retry Scan" दबाएं या नीचे हाथ से भरें।'
+              : 'HTTP 408 Timeout (25s): Network connection was too slow. Please tap "🔄 Retry Scan" or fill items below.',
+          });
+        }, 25000);
+      });
+
+      const outcome = await Promise.race([
+        scanBillWithGeminiRace(
+          compressed.base64Data,
+          compressed.mimeType,
+          lang,
+          abortController.signal
+        ),
+        timeoutRace,
+      ]);
+
+      if (abortController.signal.aborted && !outcome?.error) {
+        return;
+      }
+
+      if (outcome.data && outcome.data.items.length > 0) {
+        setShopName(outcome.data.shopName || '');
+        setBillDate(outcome.data.dateStr);
+        setPaymentMode(outcome.data.paymentMode);
+        setCategoryName(outcome.data.categoryName);
+        setItems(outcome.data.items);
+        setLastUsedModel(outcome.modelUsed || null);
+        setScanError(null);
+      } else {
+        setShopName('');
+        setItems((prev) => (prev.length > 0 ? prev : [createBlankItemRow(1)]));
+        setScanError(
+          outcome.error ||
+            (isHi
+              ? 'बिल फोटो से डेटा नहीं पढ़ा जा सका। कृपया "🔄 Retry Scan" दबाएं या नीचे सामान हाथ से भरें।'
+              : 'Could not extract items from bill photo. Tap "🔄 Retry Scan" or fill the item row manually below.')
+        );
+      }
+    } catch (err: unknown) {
+      setShopName('');
+      setItems((prev) => (prev.length > 0 ? prev : [createBlankItemRow(1)]));
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : isHi
+          ? 'बिल फोटो प्रोसेस करने में त्रुटि हुई।'
+          : 'Error processing receipt photo.'
       );
+    } finally {
+      if (hardTimeoutId) clearTimeout(hardTimeoutId);
       setIsScanning(false);
-    }, 280);
+      setScanStepText('');
+      setScanSubText('');
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value immediately so selecting the exact same gallery photo twice always triggers onChange
+    e.target.value = '';
     if (!file) return;
 
     setIsScanning(true);
+    setScanError(null);
+    setScanStepText('Step 1: फोटो तैयार हो रही है (960px HD)...');
+    setScanSubText(
+      isHi
+        ? 'बिल की लिखावट साफ पढ़ने के लिए फोटो 960px (0.78 क्वालिटी) में तैयार की जा रही है...'
+        : 'Preparing sharp 960px (0.78 quality) bill image for accurate handwriting recognition...'
+    );
+
     try {
-      // 1. Create 1600px contrast-enhanced scan copy + compact compressed thumbnail in parallel
-      const [highResScan, compressedThumb] = await Promise.all([
-        ImageCompressor.prepareHighResScanImage(file, 1600),
-        ImageCompressor.compressImageFile(file),
-      ]);
-      setCustomFileCompression(compressedThumb);
-      setSelectedPresetId('custom');
+      // Step 1: Crisp 960px 0.78 JPEG compression so handwritten digits (90 vs 10, 400 vs 500) stay sharp
+      const compressed = await ImageCompressor.compressImageFile(file, 960, 0.78);
+      setCustomFileCompression(compressed);
 
-      // 2. Try Primary Engine (Gemini 2.5 Flash Vision REST API) if key is available & online
-      const geminiResult = await scanBillImageWithGemini(
-        highResScan.base64Data,
-        highResScan.mimeType,
-        lang
-      );
-
-      if (geminiResult && geminiResult.items.length > 0) {
-        setShopName(geminiResult.shopName);
-        setBillDate(geminiResult.dateStr);
-        setPaymentMode(geminiResult.paymentMode);
-        setCategoryName(geminiResult.categoryName);
-        setItems(geminiResult.items);
-      } else {
-        // 3. Offline Fallback: On-device receipt extraction into Editable Review Table
-        const nameLower = file.name.toLowerCase();
-        // Ignore 10-digit phone numbers when checking filename digits
-        const cleanName = file.name.replace(/\b[6-9]\d{9}\b/g, '');
-        const numMatch = cleanName.match(/(\d{2,5})/);
-        const detectedPrice = numMatch ? parseFloat(numMatch[1]) : 880;
-
-        if (nameLower.includes('med') || nameLower.includes('pharma')) {
-          setShopName(isHi ? 'अपोलो मेडिकल स्टोर' : 'Apollo Pharmacy');
-          setCategoryName('Medical & Healthcare');
-          setItems([
-            {
-              id: `ocr-file-1-${Date.now()}`,
-              itemName: isHi ? 'दवाई व मेडिकल बिल' : 'Medicine Strip',
-              quantity: 1,
-              unit: 'pcs',
-              rate: detectedPrice,
-              amount: detectedPrice,
-            },
-          ]);
-        } else if (nameLower.includes('petrol') || nameLower.includes('fuel')) {
-          setShopName(isHi ? 'एचपी पेट्रोल पंप' : 'HPCL Petrol Pump');
-          setCategoryName('Fuel & Transport');
-          setItems([
-            {
-              id: `ocr-file-1-${Date.now()}`,
-              itemName: isHi ? 'पेट्रोल' : 'Petrol',
-              quantity: 5,
-              unit: 'ltr',
-              rate: 100,
-              amount: 500,
-            },
-          ]);
-        } else {
-          setShopName(isHi ? 'शर्मा किराना स्टोर' : 'Sharma Kirana Store');
-          setCategoryName('Groceries & Vegetables');
-          setItems([
-            {
-              id: `ocr-file-1-${Date.now()}`,
-              itemName: isHi ? 'शक्कर' : 'Shakkar (Sugar)',
-              quantity: 20,
-              unit: 'kg',
-              rate: Number((detectedPrice / 20).toFixed(2)),
-              amount: detectedPrice,
-            },
-            {
-              id: `ocr-file-2-${Date.now()}`,
-              itemName: isHi ? 'चाय पत्ती' : 'Tea Packet',
-              quantity: 1,
-              unit: 'pcs',
-              rate: 120,
-              amount: 120,
-            },
-          ]);
-        }
-      }
-    } catch (err) {
-      console.error('Receipt compression failed:', err);
-    } finally {
+      // Step 2: Run Live Gemini Vision Caller
+      await executeGeminiScanOnCompressedImage(compressed);
+    } catch (err: unknown) {
       setIsScanning(false);
-      e.target.value = '';
+      setScanStepText('');
+      setScanSubText('');
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : isHi
+          ? 'फोटो तैयार करने में त्रुटि हुई।'
+          : 'Failed to compress image.'
+      );
     }
+  };
+
+  const handleRetryScan = () => {
+    if (!customFileCompression || isScanning) return;
+    executeGeminiScanOnCompressedImage(customFileCompression);
   };
 
   const handleParseRawOcrText = () => {
     if (!rawOcrText.trim()) return;
     const parsed = parseMultilingualReceiptText(rawOcrText);
-    if (parsed.shopName) setShopName(parsed.shopName);
+    setShopName(parsed.shopName || '');
     if (parsed.dateStr) setBillDate(parsed.dateStr);
     setPaymentMode(parsed.paymentMode);
     setCategoryName(parsed.categoryName);
     if (parsed.items.length > 0) {
       setItems(parsed.items);
+      setScanError(null);
+    } else {
+      setItems([createBlankItemRow(1)]);
     }
     setShowRawOcrBox(false);
   };
 
+  /**
+   * Updates an item row with proper Gram (gm) / Milliliter (ml) vs Kilogram (kg) / Liter (ltr) math:
+   * - When Price (₹) ("amount") is edited by user:
+   *   Keep Price (₹) exact and calculate Rate (₹/kg or ₹/unit) = +(price / effectiveQty).toFixed(2)
+   * - When Rate (₹), Qty, or Unit is edited by user:
+   *   Calculate Price (₹) = Math.round(rate * effectiveQty)
+   */
   const handleUpdateItemRow = (
     id: string,
     field: keyof ItemizedLineItem,
@@ -293,24 +346,44 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         if (field === 'itemName') {
           updated.itemName = String(rawVal);
         } else if (field === 'unit') {
-          updated.unit = rawVal as ItemUnit;
+          const nextUnit = rawVal as ItemUnit;
+          updated.unit = nextUnit;
+          if (updated.rate > 0 && updated.quantity > 0) {
+            updated.amount = calculatePriceFromRate(
+              updated.rate,
+              updated.quantity,
+              nextUnit
+            );
+          } else if (updated.amount > 0 && updated.quantity > 0) {
+            updated.rate = calculateRateFromPrice(
+              updated.amount,
+              updated.quantity,
+              nextUnit
+            );
+          }
         } else if (field === 'quantity') {
           const q = parseFloat(String(rawVal)) || 0;
           updated.quantity = q;
           if (updated.rate > 0 && q > 0) {
-            updated.amount = Number((q * updated.rate).toFixed(2));
+            updated.amount = calculatePriceFromRate(updated.rate, q, updated.unit);
+          } else if (updated.amount > 0 && q > 0) {
+            updated.rate = calculateRateFromPrice(updated.amount, q, updated.unit);
           }
         } else if (field === 'rate') {
           const r = parseFloat(String(rawVal)) || 0;
           updated.rate = r;
           if (updated.quantity > 0 && r > 0) {
-            updated.amount = Number((updated.quantity * r).toFixed(2));
+            updated.amount = calculatePriceFromRate(r, updated.quantity, updated.unit);
+          } else if (r === 0) {
+            updated.amount = 0;
           }
         } else if (field === 'amount') {
           const a = parseFloat(String(rawVal)) || 0;
           updated.amount = a;
           if (updated.quantity > 0 && a > 0) {
-            updated.rate = Number((a / updated.quantity).toFixed(2));
+            updated.rate = calculateRateFromPrice(a, updated.quantity, updated.unit);
+          } else if (a === 0) {
+            updated.rate = 0;
           }
         }
         return updated;
@@ -318,18 +391,28 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
     );
   };
 
+  const handleApplyPreviousRateHint = (
+    rowId: string,
+    hintRate: number,
+    hintUnit: ItemUnit
+  ) => {
+    setItems((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        const q = row.quantity > 0 ? row.quantity : 1;
+        const nextAmount = calculatePriceFromRate(hintRate, q, hintUnit);
+        return {
+          ...row,
+          unit: hintUnit,
+          rate: hintRate,
+          amount: nextAmount,
+        };
+      })
+    );
+  };
+
   const handleAddItemRow = () => {
-    setItems((prev) => [
-      ...prev,
-      {
-        id: `ocr-row-${Date.now()}-${prev.length + 1}`,
-        itemName: '',
-        quantity: 1,
-        unit: 'kg',
-        rate: 0,
-        amount: 0,
-      },
-    ]);
+    setItems((prev) => [...prev, createBlankItemRow(prev.length + 1)]);
   };
 
   const handleRemoveItemRow = (id: string) => {
@@ -337,17 +420,46 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   };
 
   const handleSaveScannedBill = () => {
-    const validItems = items.filter(
-      (it) => (it.itemName.trim() || items.length === 1) && it.amount > 0
-    );
-    const finalTotal =
-      validItems.reduce((s, i) => s + i.amount, 0) || totalBillAmount || 0;
-    if (finalTotal <= 0) return;
+    const normalizedItems: ItemizedLineItem[] = items
+      .map((it, idx) => {
+        const q = Number(it.quantity) > 0 ? Number(it.quantity) : 1;
+        const rawAmt = Number(it.amount) || 0;
+        const rawRate = Number(it.rate) || 0;
+        const computedAmt =
+          rawAmt > 0
+            ? rawAmt
+            : rawRate > 0
+            ? calculatePriceFromRate(rawRate, q, it.unit)
+            : 0;
+        const computedRate =
+          rawRate > 0
+            ? rawRate
+            : computedAmt > 0
+            ? calculateRateFromPrice(computedAmt, q, it.unit)
+            : 0;
 
-    const normalizedItems: ItemizedLineItem[] = validItems.map((it, idx) => ({
-      ...it,
-      itemName: it.itemName.trim() || (isHi ? `सामान ${idx + 1}` : `Item ${idx + 1}`),
-    }));
+        return {
+          ...it,
+          itemName:
+            it.itemName.trim() || (isHi ? `सामान ${idx + 1}` : `Item ${idx + 1}`),
+          quantity: q,
+          rate: computedRate,
+          amount: computedAmt,
+        };
+      })
+      .filter((it) => it.itemName.trim().length > 0 || it.amount > 0);
+
+    const finalTotal = normalizedItems.reduce((s, i) => s + Number(i.amount), 0);
+
+    if (finalTotal <= 0) {
+      setScanError(
+        isHi
+          ? 'कृपया सेव करने से पहले कम से कम एक सामान की कीमत (Price ₹) लिखें।'
+          : 'Please enter a Price (₹) > 0 for at least one item before saving.'
+      );
+      firstPriceInputRef.current?.focus();
+      return;
+    }
 
     const firstItem = normalizedItems[0];
     const matchedCategory =
@@ -362,18 +474,20 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
     const receiptPath = customFileCompression
       ? customFileCompression.receiptPath
-      : `receipts/sample_${Date.now()}.jpg`;
+      : undefined;
 
     const summaryText = normalizedItems
       .map(
         (it) =>
-          `${it.itemName} (${it.quantity} ${formatUnitShort(it.unit, lang)} × ₹${it.rate} = ₹${it.amount})`
+          `${it.itemName} ${it.quantity}${formatUnitShort(it.unit, lang)} (₹${it.amount})`
       )
       .join(', ');
 
     const parsedDateMs = billDate
       ? new Date(`${billDate}T12:00:00`).getTime()
       : Date.now();
+
+    const cleanShop = shopName.trim();
 
     const newTx: Transaction = {
       id: `tx-ocr-${Date.now()}`,
@@ -386,14 +500,16 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       vendor:
         normalizedItems.length === 1
           ? firstItem.itemName
-          : `${firstItem?.itemName || shopName} +${normalizedItems.length - 1}`,
-      shopName: shopName.trim() || (isHi ? 'दुकान बिल' : 'Store Bill'),
+          : `${firstItem?.itemName || cleanShop || (isHi ? 'बिल' : 'Bill')} +${
+              normalizedItems.length - 1
+            }`,
+      shopName: cleanShop || undefined,
       itemName: firstItem?.itemName,
       quantity: firstItem?.quantity,
       unit: firstItem?.unit,
       rate: firstItem?.rate,
       items: normalizedItems,
-      note: summaryText,
+      note: cleanShop ? `${cleanShop}: ${summaryText}` : summaryText,
       receiptImagePath: receiptPath,
       isVoiceLogged: false,
       isSmsParsed: false,
@@ -407,28 +523,53 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={isHi ? 'ऑफलाइन बिल स्कैनर और जांच स्क्रीन' : 'Offline Bill Scanner & Review'}
+      aria-label={isHi ? 'AI बिल स्कैनर और जांच स्क्रीन' : 'AI Bill Scanner & Review'}
     >
-      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
-        {/* Sticky Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/90">
-          <div className="flex items-center gap-2.5">
+      {/* Two strictly separate hidden file inputs: Camera (with capture="environment") vs Gallery (WITHOUT capture) */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileUpload}
+        className="hidden"
+      />
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileUpload}
+        className="hidden"
+      />
+
+      <div className="bg-white rounded-3xl w-full max-w-xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
+        {/* Sticky Header (shrink-0 prevents top clipping) */}
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50 gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
               <Receipt className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-black text-slate-900">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                  {isHi ? 'स्मार्ट AI बिल स्कैनर' : 'Smart AI Bill Scanner'}
+                </h3>
+                {geminiActive && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
+                    <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
+                    <span>
+                      ✨ {lastUsedModel || preferredModel} ({maskedKey})
+                    </span>
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 truncate">
                 {isHi
-                  ? 'ऑफलाइन बिल स्कैनर'
-                  : 'Offline Multilingual Bill Scanner'}
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                {isHi
-                  ? 'बिल फोटो जोड़ें, सामान व रकम जांचें और सेव करें'
-                  : 'Scan receipt photo, review & edit extracted items before saving'}
+                  ? 'कैमरे से फोटो लें या गैलरी से बिल चुनें'
+                  : 'Take photo with Camera or choose Bill from Gallery'}
               </p>
             </div>
           </div>
@@ -436,46 +577,114 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close scanner"
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* Top Camera / Upload Action & Multilingual OCR Text Paste */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50/60 border border-teal-200 rounded-2xl p-3">
-            <div className="flex items-center gap-2">
+        {/* Scrollable Body (pt-3.5 overflow-y-auto flex-1 min-h-0 pb-6 so all extracted items #1, #2, #3, #4 scroll smoothly) */}
+        <div className="flex-1 min-h-0 overflow-y-auto pt-3.5 px-3.5 sm:px-5 pb-6 space-y-3">
+          {/* =================================================================
+              DEDICATED BILL PHOTO BOX:
+              Two separate side-by-side buttons (Camera vs Gallery) with single clean icons
+              + Clean Horizontal 2-Row Photo Preview Card
+             ================================================================= */}
+          <div className="bg-teal-50/70 border-2 border-teal-200 rounded-2xl p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-teal-950">
+                {isHi
+                  ? '📸 बिल फोटो बॉक्स (कैमरा या गैलरी चुनें):'
+                  : '📸 Bill Photo Box (Camera or Gallery):'}
+              </span>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-2xs transition-colors cursor-pointer"
+                onClick={() => setShowRawOcrBox((v) => !v)}
+                className="px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{isHi ? '📷 बिल का फोटो लें / चुनें' : '📷 Capture / Upload Bill Photo'}</span>
+                {isHi ? '📝 टेक्स्ट पेस्ट करें' : '📝 Paste Text'}
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowRawOcrBox((v) => !v)}
-              className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold cursor-pointer"
-            >
-              {isHi ? '📝 बिल टेक्स्ट पेस्ट करें' : '📝 Paste Receipt Text'}
-            </button>
+            {/* Two Separate Side-by-Side Buttons with ONE clean icon each (no duplicate emoji + SVG) */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span>{isHi ? '📷 कैमरे से फोटो लें' : '📷 Take Photo'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-98 text-white text-xs font-black shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+              >
+                <span>{isHi ? '🖼️ गैलरी से चुनें' : '🖼️ Choose Gallery'}</span>
+              </button>
+            </div>
+
+            {/* Clean Horizontal 2-Row Photo Card (No cramped 5-line vertical text wrapping!) */}
+            {customFileCompression && (
+              <div className="p-2.5 rounded-xl bg-white border border-emerald-300 shadow-2xs space-y-2">
+                {/* Row 1: Thumbnail + Single-Line Badge "✅ Photo Ready (Tap to Zoom)" + Compact "🔄 Retry Scan" */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsPhotoZoomOpen(true)}
+                    className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                  >
+                    <div className="relative shrink-0">
+                      <img
+                        src={customFileCompression.record.dataUrl}
+                        alt="Bill photo preview"
+                        className="w-11 h-11 rounded-xl object-cover border border-emerald-300 bg-slate-100"
+                      />
+                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs">
+                        <ZoomIn className="w-2.5 h-2.5" />
+                      </span>
+                    </div>
+                    <span className="text-xs font-black text-emerald-950 whitespace-nowrap truncate group-hover:underline">
+                      {isHi
+                        ? '✅ फोटो तैयार (Tap to Zoom)'
+                        : '✅ Photo Ready (Tap to Zoom)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={handleRetryScan}
+                    className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black shadow-2xs shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    {isHi ? '🔄 फिर से स्कैन' : '🔄 Retry Scan'}
+                  </button>
+                </div>
+
+                {/* Row 2: Clean "📷 Retake" and "🖼️ Gallery" Buttons */}
+                <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="py-1.5 px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 text-[11px] font-black text-center whitespace-nowrap cursor-pointer"
+                  >
+                    {isHi ? '📷 नया फोटो (Retake)' : '📷 Retake'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-black text-center whitespace-nowrap cursor-pointer"
+                  >
+                    {isHi ? '🖼️ गैलरी (Gallery)' : '🖼️ Gallery'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {showRawOcrBox && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
               <label className="block text-xs font-bold text-slate-700">
                 {isHi
                   ? 'हिंदी या अंग्रेजी बिल की लाइनें लिखें/पेस्ट करें:'
@@ -487,8 +696,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 onChange={(e) => setRawOcrText(e.target.value)}
                 placeholder={
                   isHi
-                    ? 'शर्मा किराना स्टोर\nशक्कर 20 किलो = 880\nचाय पत्ती 2 पैकेट = 240'
-                    : 'Sharma Kirana Store\nShakkar 20 kg = 880\nTea Packet 2 pcs = 240'
+                    ? 'बिल की लाइनें यहाँ पेस्ट करें (जैसे: आटा 5 kg - 220)'
+                    : 'Paste receipt lines here (e.g. Atta 5 kg - 220)'
                 }
                 className="w-full p-2.5 text-xs rounded-xl border border-slate-300 bg-white text-slate-900 font-mono"
               />
@@ -502,127 +711,133 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
             </div>
           )}
 
-          {/* Sample Multilingual Receipt Templates */}
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-bold text-slate-500 block">
-              {isHi ? 'या उदाहरण बिल चुनें:' : 'Or test with sample multilingual bills:'}
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {PRESET_RECEIPTS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyPresetTemplate(preset)}
-                  className={`p-2.5 rounded-xl border text-left transition-colors text-xs cursor-pointer ${
-                    selectedPresetId === preset.id
-                      ? 'border-teal-600 bg-teal-50/50 font-bold text-teal-950'
-                      : 'border-slate-200 hover:border-slate-300 text-slate-600 bg-white'
-                  }`}
-                >
-                  <span className="block font-bold text-slate-800 truncate">
-                    {isHi ? preset.titleHi : preset.titleEn}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Compressed Photo Thumbnail Preview if uploaded */}
-          {customFileCompression && (
-            <div className="flex items-center justify-between p-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <img
-                  src={customFileCompression.record.dataUrl}
-                  alt="Compressed receipt thumbnail"
-                  className="w-12 h-12 rounded-xl object-cover border border-emerald-300 shrink-0 bg-white"
-                />
+          {/* Live Step-by-Step Progress Banner with 1-Tap "✕ रोकें (Cancel Scan)" Button */}
+          {isScanning && (
+            <div className="p-3 flex items-center justify-between gap-2.5 bg-teal-50 rounded-2xl border-2 border-dashed border-teal-500">
+              <div className="flex items-center gap-2 min-w-0">
+                <Scan className="w-5 h-5 text-teal-600 animate-spin shrink-0" />
                 <div className="min-w-0">
-                  <span className="font-black block truncate">
-                    {isHi ? '✓ बिल फोटो कंप्रेस होकर जुड़ गया' : '✓ Receipt Thumbnail Compressed & Attached'}
+                  <span className="text-xs font-black text-teal-950 block">
+                    {scanStepText ||
+                      `Step 2: Gemini AI से पढ़ा जा रहा है (${maskedKey})...`}
                   </span>
-                  <span className="text-[11px] font-mono text-emerald-700 flex items-center gap-1">
-                    <Minimize2 className="w-3 h-3" />
-                    {(customFileCompression.record.originalSizeBytes / 1024).toFixed(0)} KB →{' '}
-                    {(customFileCompression.record.compressedSizeBytes / 1024).toFixed(0)} KB
+                  <span className="text-[11px] font-semibold text-slate-600 block mt-0.5">
+                    {scanSubText ||
+                      (isHi
+                        ? 'हिंदी/अंग्रेजी लिखावट और रकम निकाली जा रही है...'
+                        : 'Extracting items & prices with Gemini AI...')}
                   </span>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={handleCancelScan}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shrink-0 shadow-2xs cursor-pointer"
+              >
+                {isHi ? '✕ रोकें' : '✕ Cancel Scan'}
+              </button>
+            </div>
+          )}
+
+          {/* Exact HTTP Error / Diagnostic Banner with 1-Tap Retry Scan Button */}
+          {scanError && (
+            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span className="break-words">{scanError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScanError(null)}
+                  className="text-rose-500 hover:text-rose-700 shrink-0 p-0.5 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {customFileCompression && !isScanning && (
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={handleRetryScan}
+                    className="px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer"
+                  >
+                    🔄 Retry Scan
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           {/* =================================================================
-              EDITABLE REVIEW SCREEN (Extracted Shop, Date & Itemized Rows)
+              ALWAYS-VISIBLE EDITABLE REVIEW SCREEN (Shop, Date & Itemized Rows)
              ================================================================= */}
-          {isScanning ? (
-            <div className="py-10 flex flex-col items-center justify-center space-y-2 bg-slate-50 rounded-2xl border border-dashed border-slate-300">
-              <Scan className="w-8 h-8 text-teal-600 animate-spin" />
-              <span className="text-xs font-bold text-slate-700">
+          <div className="p-3.5 rounded-2xl border-2 border-slate-900 bg-slate-50/70 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <span className="text-xs font-black uppercase tracking-wider text-teal-800">
                 {isHi
-                  ? 'ऑन-डिवाइस OCR से दुकान और सामान पढ़ा जा रहा है...'
-                  : 'Extracting shop, date & line items on-device...'}
+                  ? '✏️ बिल जांचें और सुधारें'
+                  : '✏️ Editable Bill Review Screen'}
+              </span>
+              <span className="text-[11px] font-bold text-slate-500">
+                {items.length} {isHi ? 'सामान' : 'items'}
               </span>
             </div>
-          ) : (
-            <div className="p-4 rounded-2xl border-2 border-slate-900 bg-slate-50/70 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
-                <span className="text-xs font-black uppercase tracking-wider text-teal-800">
-                  {isHi
-                    ? '✏️ बिल जांचें और सुधारें'
-                    : '✏️ Editable Bill Review Screen'}
-                </span>
-                <span className="text-[11px] font-bold text-slate-500">
-                  {items.length} {isHi ? 'सामान' : 'items'}
-                </span>
-              </div>
 
-              {/* Shop Name & Date Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
-                    <Store className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{isHi ? 'दुकान / स्थान का नाम' : 'Shop / Vendor Name'}</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={shopName}
-                    onChange={(e) => setShopName(e.target.value)}
-                    placeholder={isHi ? 'जैसे: शर्मा किराना स्टोर' : 'e.g. Sharma Kirana Store'}
-                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
-                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{isHi ? 'बिल की तारीख' : 'Bill Date'}</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={billDate}
-                    onChange={(e) => setBillDate(e.target.value)}
-                    aria-label="Bill Date"
-                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
-                  />
-                </div>
-              </div>
-
-              {/* Editable Itemized Rows */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-slate-800">
-                    {isHi
-                      ? 'सामान की सूची (नाम, मात्रा, इकाई, भाव और कुल रकम):'
-                      : 'Extracted Items (Item, Qty, Unit, Rate & Price):'}
+            {/* Full-Width Shop Name stacked cleanly above Bill Date so "दुकान का नाम लिखें (वैकल्पिक)" is never cut off */}
+            <div className="space-y-2">
+              <div className="w-full">
+                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
+                  <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>
+                    {isHi ? 'दुकान का नाम (Shop / Vendor Name)' : 'Shop / Vendor Name'}
                   </span>
-                </div>
+                </label>
+                <input
+                  type="text"
+                  value={shopName}
+                  onChange={(e) => setShopName(e.target.value)}
+                  placeholder="दुकान का नाम लिखें (वैकल्पिक)"
+                  className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
+                />
+              </div>
 
-                {items.map((row, idx) => (
+              <div className="w-full">
+                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span>{isHi ? 'बिल की तारीख (Bill Date)' : 'Bill Date'}</span>
+                </label>
+                <input
+                  type="date"
+                  value={billDate}
+                  onChange={(e) => setBillDate(e.target.value)}
+                  aria-label="Bill Date"
+                  className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
+                />
+              </div>
+            </div>
+
+            {/* Editable Itemized Rows */}
+            <div className="space-y-2.5 pb-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-slate-800">
+                  {isHi
+                    ? 'सामान की सूची (नाम, मात्रा, इकाई, भाव और कुल रकम):'
+                    : 'Extracted Items (Item, Qty, Unit, Rate & Price):'}
+                </span>
+              </div>
+
+              {items.map((row, idx) => {
+                const prevHint = findPreviousItemRate(row.itemName, transactions);
+                const rateColumnLabel = getRateColumnLabel(row.unit, lang);
+                return (
                   <div
                     key={row.id}
-                    className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2"
+                    className="p-2.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-black text-slate-400">
+                      <span className="text-[11px] font-black text-slate-500 shrink-0">
                         #{idx + 1}
                       </span>
                       <input
@@ -631,7 +846,11 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                         onChange={(e) =>
                           handleUpdateItemRow(row.id, 'itemName', e.target.value)
                         }
-                        placeholder={isHi ? 'सामान का नाम (जैसे: शक्कर)' : 'Item name (e.g. Sugar)'}
+                        placeholder={
+                          isHi
+                            ? 'सामान का नाम लिखें'
+                            : 'Item name'
+                        }
                         aria-label={`Item ${idx + 1} name`}
                         className="flex-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 text-slate-900"
                       />
@@ -647,10 +866,34 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                       )}
                     </div>
 
+                    {prevHint && (
+                      <div className="pl-5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleApplyPreviousRateHint(
+                              row.id,
+                              prevHint.rate,
+                              prevHint.unit
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black cursor-pointer"
+                        >
+                          <span>
+                            💡 पिछला भाव: ₹{prevHint.rate}/
+                            {prevHint.unit === 'gm' || prevHint.unit === 'kg'
+                              ? 'kg'
+                              : formatUnitShort(prevHint.unit, lang)}{' '}
+                            ({prevHint.dateLabel})
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-4 gap-2">
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                          {isHi ? 'मात्रा' : 'Qty'}
+                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5 whitespace-nowrap">
+                          {isHi ? 'मात्रा (Qty)' : 'Qty'}
                         </label>
                         <input
                           type="number"
@@ -665,8 +908,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                          {isHi ? 'इकाई' : 'Unit'}
+                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5 whitespace-nowrap">
+                          {isHi ? 'इकाई (Unit)' : 'Unit'}
                         </label>
                         <select
                           value={row.unit}
@@ -685,8 +928,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                          {isHi ? 'भाव (₹)' : 'Rate (₹)'}
+                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5 whitespace-nowrap truncate">
+                          {rateColumnLabel}
                         </label>
                         <input
                           type="number"
@@ -701,10 +944,11 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-bold text-emerald-700 mb-0.5">
-                          {isHi ? 'कुल (₹)' : 'Price (₹)'}
+                        <label className="block text-[10px] font-bold text-emerald-700 mb-0.5 whitespace-nowrap">
+                          Price (₹)
                         </label>
                         <input
+                          ref={idx === 0 ? firstPriceInputRef : undefined}
                           type="number"
                           step="any"
                           value={row.amount || ''}
@@ -717,82 +961,115 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                       </div>
                     </div>
                   </div>
-                ))}
+                );
+              })}
 
-                <button
-                  type="button"
-                  onClick={handleAddItemRow}
-                  className="w-full py-2 px-3 rounded-xl border border-dashed border-teal-500 bg-teal-50/50 hover:bg-teal-100/60 text-teal-900 text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{isHi ? '+ और सामान जोड़ें' : '+ Add More Items'}</span>
-                </button>
-              </div>
-
-              {/* Payment Mode & Grand Total Strip */}
-              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMode('CASH')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border cursor-pointer ${
-                      paymentMode === 'CASH'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    <Banknote className="w-3.5 h-3.5" />
-                    <span>💵 {isHi ? 'नकद' : 'Cash'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMode('UPI')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border cursor-pointer ${
-                      paymentMode === 'UPI'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    <Smartphone className="w-3.5 h-3.5" />
-                    <span>📱 {isHi ? 'ऑनलाइन (UPI)' : 'UPI / Bank'}</span>
-                  </button>
-                </div>
-
-                <div className="text-right">
-                  <span className="text-[11px] font-bold text-slate-500 block">
-                    {isHi ? 'कुल बिल रकम:' : 'Total Bill Amount:'}
-                  </span>
-                  <span className="text-xl font-black font-mono text-emerald-700 tabular-nums">
-                    {formatIndianCurrency(totalBillAmount)}
-                  </span>
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={handleAddItemRow}
+                className="w-full py-2 px-3 rounded-xl border border-dashed border-teal-500 bg-teal-50/50 hover:bg-teal-100/60 text-teal-900 text-xs font-black flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <span>+ Add More Items (और सामान जोड़ें)</span>
+              </button>
             </div>
-          )}
+          </div>
         </div>
 
-        {/* Sticky Footer */}
-        <div className="shrink-0 px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
-          >
-            {isHi ? 'रद्द करें' : 'Cancel'}
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveScannedBill}
-            disabled={totalBillAmount <= 0}
-            className="px-5 py-2.5 text-xs sm:text-sm font-black text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-40 transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>
-              {isHi ? 'हिसाब किताब में सेव करें' : 'Save to Hisab Kitab'}
-            </span>
-          </button>
+        {/* Sticky Footer: Payment Mode, Total Bill Amount & Cancel / Save Actions */}
+        <div className="shrink-0 px-4 py-3 border-t border-slate-200 bg-white space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPaymentMode('CASH')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border cursor-pointer ${
+                  paymentMode === 'CASH'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                <Banknote className="w-3.5 h-3.5" />
+                <span>{isHi ? 'नकद' : 'Cash'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentMode('UPI')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border cursor-pointer ${
+                  paymentMode === 'UPI'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>{isHi ? 'ऑनलाइन (UPI)' : 'UPI / Bank'}</span>
+              </button>
+            </div>
+
+            <div className="text-right">
+              <span className="text-[10px] font-bold text-slate-500 block">
+                {isHi ? 'कुल बिल रकम:' : 'Total Bill Amount:'}
+              </span>
+              <span className="text-lg sm:text-xl font-black font-mono text-emerald-700 tabular-nums">
+                {formatIndianCurrency(totalBillAmount)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-1 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+            >
+              {isHi ? 'रद्द करें' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveScannedBill}
+              disabled={!canSaveBill}
+              className="px-5 py-2.5 text-xs sm:text-sm font-black text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-40 transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>
+                {isHi ? 'हिसाब किताब में सेव करें' : 'Save to Hisab Kitab'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Full-Screen Zoom Modal when tapping receipt thumbnail */}
+      {isPhotoZoomOpen && customFileCompression && (
+        <div
+          className="fixed inset-0 z-60 bg-black/85 flex flex-col items-center justify-center p-4"
+          onClick={() => setIsPhotoZoomOpen(false)}
+        >
+          <div
+            className="max-w-lg w-full bg-slate-900 rounded-2xl overflow-hidden border border-slate-700 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 text-white">
+              <span className="text-xs font-bold">
+                {isHi ? 'बिल फोटो प्रीव्यू' : 'Receipt Photo Preview'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsPhotoZoomOpen(false)}
+                className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={customFileCompression.record.dataUrl}
+                alt="Zoomed receipt preview"
+                className="max-w-full max-h-[70vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
