@@ -232,3 +232,32 @@ test('findPreviousItemRate & computeShopAndItemSummary: returns previous rate hi
   assert.equal(summary.itemSummary[0].itemName, 'शक्कर');
   assert.equal(summary.itemSummary[0].totalAmount, 300);
 });
+
+test('getGeminiApiKey & setGeminiApiKey: accepts both AQ. and AIza keys and rejects placeholders', async () => {
+  const { getGeminiApiKey, setGeminiApiKey, getMaskedGeminiKeyPreview } =
+    await import('./geminiClient');
+
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+
+  setGeminiApiKey('  AQ.Ab8RN6KrZcN7SZfiV9876543210  ');
+  assert.equal(getGeminiApiKey(), 'AQ.Ab8RN6KrZcN7SZfiV9876543210');
+  assert.equal(getMaskedGeminiKeyPreview(), 'AQ.Ab8...3210');
+
+  setGeminiApiKey('AIzaSyB1234567890abcdefXYZ');
+  assert.equal(getGeminiApiKey(), 'AIzaSyB1234567890abcdefXYZ');
+  assert.equal(getMaskedGeminiKeyPreview(), 'AIzaSy...fXYZ');
+
+  setGeminiApiKey('YOUR_API_KEY');
+  const prevEnv = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  assert.equal(getGeminiApiKey(), '');
+  process.env.GEMINI_API_KEY = prevEnv;
+});
+

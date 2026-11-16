@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
     base: './',
     define: {
       'import.meta.env.VITE_GEMINI_API_KEY': JSON.stringify(resolvedGeminiKey),
+      'process.env.GEMINI_API_KEY': JSON.stringify(resolvedGeminiKey),
     },
     build: {
       chunkSizeWarningLimit: 1000,

@@ -629,50 +629,45 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="px-2 py-1.5 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 shadow-2xs flex items-center justify-between gap-1 overflow-hidden">
+            <div className="px-2.5 py-1.5 rounded-2xl bg-emerald-50/90 border-2 border-emerald-300 shadow-2xs flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setIsPhotoZoomOpen(true)}
-                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group shrink"
+                className="relative shrink-0 cursor-pointer group"
                 title={isHi ? 'बड़ा देखने के लिए टैप करें' : 'Tap to Zoom'}
               >
-                <div className="relative shrink-0">
-                  <img
-                    src={customFileCompression.record.dataUrl}
-                    alt="Bill photo preview"
-                    className="w-7 h-7 rounded-lg object-cover border border-emerald-400 bg-white"
-                  />
-                  <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs">
-                    <ZoomIn className="w-2 h-2" />
-                  </span>
-                </div>
-                <span className="text-[10px] font-black text-emerald-950 whitespace-nowrap truncate group-hover:underline">
-                  ✅ Photo Ready
+                <img
+                  src={customFileCompression.record.dataUrl}
+                  alt="Bill photo preview"
+                  className="w-8 h-8 rounded-lg object-cover border border-emerald-400 bg-white"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xs">
+                  <ZoomIn className="w-2 h-2" />
                 </span>
               </button>
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1.5 flex-1 justify-end">
                 <button
                   type="button"
                   disabled={isScanning}
                   onClick={handleRetryScan}
-                  className="px-1.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black shadow-2xs whitespace-nowrap cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black shadow-2xs whitespace-nowrap cursor-pointer"
                 >
-                  🔄 Retry Scan
+                  🔄 स्कैन (Retry)
                 </button>
                 <button
                   type="button"
                   onClick={() => cameraInputRef.current?.click()}
-                  className="px-1.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-teal-900 border border-teal-300 text-[10px] font-black whitespace-nowrap cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 text-teal-900 border border-teal-300 text-[11px] font-black whitespace-nowrap cursor-pointer"
                 >
-                  📷 Change
+                  📷 कैमरा
                 </button>
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
-                  className="px-1.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[10px] font-black whitespace-nowrap cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-black whitespace-nowrap cursor-pointer"
                 >
-                  🖼️ Gallery
+                  🖼️ गैलरी
                 </button>
               </div>
             </div>
@@ -754,17 +749,17 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 </button>
               </div>
 
-              {/* Inline "🔑 Paste Gemini API Key (AIza...) & Retry" Box right inside the error banner */}
+              {/* Inline "🔑 Paste Gemini API Key (AQ... or AIza...) & Retry" Box right inside the error banner */}
               <div className="p-2.5 rounded-xl bg-white border border-rose-200 space-y-1.5">
                 <label className="block text-[11px] font-black text-slate-800">
-                  🔑 Paste Gemini API Key (AIza...) &amp; Retry:
+                  🔑 Paste Gemini API Key (AQ... or AIza...) &amp; Retry:
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={inlineApiKeyInput}
                     onChange={(e) => setInlineApiKeyInput(e.target.value)}
-                    placeholder="AIzaSy..."
+                    placeholder="AQ.Ab8... or AIzaSy..."
                     aria-label="Paste Gemini API Key"
                     className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono font-bold rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
                   />
@@ -776,17 +771,21 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                         .trim()
                         .replace(/^["']+|["']+$/g, '');
                       if (trimmed) {
+                        try {
+                          window.localStorage.setItem('hisab_gemini_api_key', trimmed);
+                        } catch {
+                          // ignore storage errors
+                        }
                         setGeminiApiKey(trimmed);
                       }
+                      setScanError(null);
                       if (customFileCompression) {
                         executeGeminiScanOnCompressedImage(customFileCompression);
-                      } else {
-                        setScanError(null);
                       }
                     }}
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black whitespace-nowrap cursor-pointer shrink-0"
                   >
-                    {isHi ? 'Save & Retry' : 'Save & Retry'}
+                    Save &amp; Retry
                   </button>
                 </div>
               </div>
@@ -796,8 +795,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
           {/* =================================================================
               ALWAYS-VISIBLE EDITABLE REVIEW SCREEN (Shop, Date & Itemized Rows)
              ================================================================= */}
-          <div className="p-3.5 rounded-2xl border-2 border-slate-900 bg-slate-50/70 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+          <div className="p-3 rounded-2xl border-2 border-slate-900 bg-slate-50/70 space-y-2.5">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
               <span className="text-xs font-black uppercase tracking-wider text-teal-800">
                 {isHi
                   ? '✏️ बिल जांचें और सुधारें'
@@ -808,10 +807,10 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
               </span>
             </div>
 
-            {/* Full-Width Shop Name stacked cleanly above Bill Date so "दुकान का नाम लिखें (वैकल्पिक)" is never cut off */}
-            <div className="space-y-2">
+            {/* Shop Name & Bill Date */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="w-full">
-                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
+                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-0.5">
                   <Store className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>
                     {isHi ? 'दुकान का नाम (Shop / Vendor Name)' : 'Shop / Vendor Name'}
@@ -822,12 +821,12 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                   value={shopName}
                   onChange={(e) => setShopName(e.target.value)}
                   placeholder="दुकान का नाम लिखें (वैकल्पिक)"
-                  className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
+                  className="w-full px-2.5 py-1.5 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
                 />
               </div>
 
               <div className="w-full">
-                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
+                <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-0.5">
                   <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>{isHi ? 'बिल की तारीख (Bill Date)' : 'Bill Date'}</span>
                 </label>
@@ -836,7 +835,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                   value={billDate}
                   onChange={(e) => setBillDate(e.target.value)}
                   aria-label="Bill Date"
-                  className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
+                  className="w-full px-2.5 py-1.5 text-xs font-bold rounded-xl border border-slate-300 bg-white text-slate-900"
                 />
               </div>
             </div>

@@ -384,12 +384,21 @@ async function startServer() {
    * Bridges browser audio/text over WebSocket to server-side ai.live.connect.
    */
   const wss = new WebSocketServer({ noServer: true });
+  const noopWss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
     const pathname = request.url ? request.url.split('?')[0] : '';
     if (pathname === '/api/gemini/live') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
+      });
+    } else {
+      noopWss.handleUpgrade(request, socket, head, (ws) => {
+        try {
+          ws.send(JSON.stringify({ type: 'connected' }));
+        } catch {
+          // ignore
+        }
       });
     }
   });
@@ -542,7 +551,7 @@ async function startServer() {
   // Mount Vite middleware in development or serve built assets in production
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -667,7 +667,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 <div className="space-y-2 pt-0.5">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                      🔑 Gemini API Key (AIza... - Saved Locally on Device)
+                      🔑 Gemini API Key (AQ... or AIza... - Saved Locally on Device)
                     </label>
                     <input
                       type="text"
@@ -676,7 +676,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         setApiKeyInput(e.target.value);
                         setGeminiApiKey(e.target.value);
                       }}
-                      placeholder="AIzaSy... (Paste your Gemini API key here)"
+                      placeholder="AQ.Ab8... or AIzaSy... (Paste your Gemini API key)"
                       aria-label="Gemini API Key"
                       className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
                     />

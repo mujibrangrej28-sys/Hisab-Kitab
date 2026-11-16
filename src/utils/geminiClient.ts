@@ -107,45 +107,74 @@ export function setGeminiApiKey(rawKey: string): void {
   }
 }
 
+function isValidNonPlaceholderKey(raw: string | null | undefined): string {
+  const cleaned = String(raw || '')
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
+  if (cleaned.length <= 10) return '';
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower.includes('your_api_key') ||
+    lower.includes('your_gemini_api_key') ||
+    lower.includes('placeholder') ||
+    lower.includes('insert_your')
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
 /**
- * Resolves the user's Gemini API key prioritizing localStorage ('hisab_gemini_api_key')
- * and Vite's build-time VITE_GEMINI_API_KEY.
+ * Resolves the user's Gemini API key (`AQ....` or `AIza...`) in exact priority order:
+ * 1. localStorage.getItem('hisab_gemini_api_key')?.trim()
+ * 2. import.meta.env.VITE_GEMINI_API_KEY?.trim()
+ * 3. process.env.GEMINI_API_KEY?.trim()
  */
 export function getGeminiApiKey(): string {
+  // 1. Check localStorage first
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const candidates = [
+      const localCandidates = [
         window.localStorage.getItem('hisab_gemini_api_key'),
         window.localStorage.getItem('gemini_api_key'),
         window.localStorage.getItem('GEMINI_API_KEY'),
       ];
-      for (const raw of candidates) {
-        const cleaned = (raw || '').replace(/^["']|["']$/g, '').trim();
-        if (cleaned.startsWith('AIza') && cleaned.length >= 20) {
-          return cleaned;
-        }
+      for (const candidate of localCandidates) {
+        const valid = isValidNonPlaceholderKey(candidate);
+        if (valid) return valid;
       }
     }
   } catch {
     // ignore storage errors
   }
 
+  // 2. Check import.meta.env.VITE_GEMINI_API_KEY
   try {
-    const envKey = String(import.meta.env.VITE_GEMINI_API_KEY || '')
-      .replace(/^["']|["']$/g, '')
-      .trim();
-    if (envKey.startsWith('AIza') && envKey.length >= 20) {
-      return envKey;
-    }
+    const viteKey = isValidNonPlaceholderKey(
+      import.meta.env?.VITE_GEMINI_API_KEY
+    );
+    if (viteKey) return viteKey;
   } catch {
     // ignore env errors
+  }
+
+  // 3. Check process.env.GEMINI_API_KEY
+  try {
+    if (typeof process !== 'undefined' && process.env) {
+      const procKey = isValidNonPlaceholderKey(process.env.GEMINI_API_KEY);
+      if (procKey) return procKey;
+    }
+  } catch {
+    // ignore process env errors
   }
 
   return '';
 }
 
 export function hasClientGeminiApiKey(): boolean {
-  return getGeminiApiKey().length >= 20;
+  return getGeminiApiKey().length > 10;
 }
 
 export function hasGeminiApiKey(): boolean {
@@ -154,10 +183,10 @@ export function hasGeminiApiKey(): boolean {
 
 export function getMaskedGeminiKeyPreview(): string {
   const key = getGeminiApiKey();
-  if (key && key.length >= 10) {
+  if (key && key.length > 10) {
     return `${key.slice(0, 6)}...${key.slice(-4)}`;
   }
-  return 'Missing (No AIza... Key)';
+  return 'Missing (No API Key)';
 }
 
 export interface CallGeminiParams {
@@ -229,8 +258,9 @@ function parseSseBuffer(rawBody: string): {
 }
 
 /**
- * Queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
- * and picks the first available `gemini-*-flash*` model that supports `generateContent`.
+ * Queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+ * passing `x-goog-api-key: ${apiKey}` as well, and picks the first available `gemini-*-flash*` model
+ * that supports `generateContent`.
  */
 async function discoverAvailableFlashModel(
   apiKey: string,
@@ -241,7 +271,13 @@ async function discoverAvailableFlashModel(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
         apiKey
       )}`,
-      { method: 'GET', signal }
+      {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        signal,
+      }
     );
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
@@ -278,7 +314,9 @@ async function discoverAvailableFlashModel(
 }
 
 /**
- * Helper to call standard REST `:generateContent` for a given modelId
+ * Helper to call standard REST `:generateContent` for a given modelId.
+ * Passes the key in both `?key=${encodeURIComponent(apiKey)}` AND `x-goog-api-key: ${apiKey}`
+ * so keys starting with `AQ.` (containing dots) as well as `AIza` work cleanly.
  */
 async function tryStandardGenerateContent(
   modelId: string,
@@ -319,7 +357,10 @@ async function tryStandardGenerateContent(
 
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     body: JSON.stringify(bodyPayload),
     signal,
   });
@@ -391,6 +432,7 @@ async function tryOpenAiCompatibleEndpoint(
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
         model: cleanModel,
@@ -705,7 +747,7 @@ export async function callGeminiVisionAndChat({
       errors.length > 0
         ? errors[0]
         : !userApiKey
-        ? 'No Gemini API Key (AIza...) found in APK or localStorage. Please paste your API key below.'
+        ? 'No Gemini API Key (AQ... or AIza...) found in APK or localStorage. Please paste your API key below.'
         : 'Network request failed.';
 
     return {
