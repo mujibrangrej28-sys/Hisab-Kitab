@@ -34,10 +34,8 @@ import {
 import {
   scanBillWithGeminiRace,
   hasGeminiApiKey,
-  getGeminiApiKey,
-  setGeminiApiKey,
   getPreferredGeminiModel,
-  getMaskedGeminiKeyPreview,
+  checkServerGeminiStatus,
 } from '../utils/geminiClient';
 
 interface OcrReceiptModalProps {
@@ -87,9 +85,6 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   const [customFileCompression, setCustomFileCompression] =
     useState<CompressionResult | null>(null);
   const [isPhotoZoomOpen, setIsPhotoZoomOpen] = useState(false);
-  const [inlineApiKeyInput, setInlineApiKeyInput] = useState<string>(() =>
-    getGeminiApiKey()
-  );
 
   // Editable Review Screen State — starts 100% blank with 1 manual row
   const [shopName, setShopName] = useState<string>('');
@@ -106,7 +101,6 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
   const geminiActive = hasGeminiApiKey();
   const preferredModel = getPreferredGeminiModel();
-  const maskedKey = getMaskedGeminiKeyPreview();
 
   // Reset to clean blank state whenever the modal opens or closes
   useEffect(() => {
@@ -115,13 +109,13 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         scanAbortRef.current.abort();
         scanAbortRef.current = null;
       }
+      checkServerGeminiStatus().catch(() => {});
       setIsScanning(false);
       setScanStepText('');
       setScanSubText('');
       setScanError(null);
       setCustomFileCompression(null);
       setIsPhotoZoomOpen(false);
-      setInlineApiKeyInput(getGeminiApiKey());
       setShopName('');
       setBillDate(new Date().toISOString().split('T')[0]);
       setPaymentMode('CASH');
@@ -192,12 +186,11 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       1,
       Math.round(compressed.record.compressedSizeBytes / 1024)
     );
-    const activeMaskedKey = getMaskedGeminiKeyPreview();
 
     setIsScanning(true);
     setScanError(null);
     setScanStepText(
-      `Step 2: Gemini AI से पढ़ा जा रहा है (${activeMaskedKey})...`
+      `Step 2: Gemini AI से पढ़ा जा रहा है (${preferredModel})...`
     );
     setScanSubText(
       isHi
@@ -561,10 +554,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 </h3>
                 {geminiActive && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
-                    <span>
-                      ✨ {preferredModel}{' '}
-                      ({getGeminiApiKey().length >= 8 ? maskedKey : 'Live Vision'})
-                    </span>
+                    <span>✨ {preferredModel} (Live Vision)</span>
                   </span>
                 )}
               </div>
@@ -709,7 +699,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 <div className="min-w-0">
                   <span className="text-xs font-black text-teal-950 block truncate">
                     {scanStepText ||
-                      `Step 2: Gemini AI से पढ़ा जा रहा है (${maskedKey})...`}
+                      `Step 2: Gemini AI से पढ़ा जा रहा है (${preferredModel})...`}
                   </span>
                   <span className="text-[11px] font-semibold text-slate-600 block truncate">
                     {scanSubText ||
@@ -730,9 +720,9 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
             </div>
           )}
 
-          {/* Exact HTTP Error / Diagnostic Banner + Inline Gemini API Key Input Box */}
+          {/* Exact Server Error / Diagnostic Banner */}
           {scanError && (
-            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold space-y-2.5">
+            <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold space-y-2">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2 min-w-0">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -747,47 +737,6 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
-
-              {/* Inline "🔑 Paste Gemini API Key (AQ... or AIza...) & Retry" Box right inside the error banner */}
-              <div className="p-2.5 rounded-xl bg-white border border-rose-200 space-y-1.5">
-                <label className="block text-[11px] font-black text-slate-800">
-                  🔑 Paste Gemini API Key (AQ... or AIza...) &amp; Retry:
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={inlineApiKeyInput}
-                    onChange={(e) => setInlineApiKeyInput(e.target.value)}
-                    placeholder="AQ.Ab8... or AIzaSy..."
-                    aria-label="Paste Gemini API Key"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono font-bold rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
-                  />
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() => {
-                      const trimmed = inlineApiKeyInput
-                        .trim()
-                        .replace(/^["']+|["']+$/g, '');
-                      if (trimmed) {
-                        try {
-                          window.localStorage.setItem('hisab_gemini_api_key', trimmed);
-                        } catch {
-                          // ignore storage errors
-                        }
-                        setGeminiApiKey(trimmed);
-                      }
-                      setScanError(null);
-                      if (customFileCompression) {
-                        executeGeminiScanOnCompressedImage(customFileCompression);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black whitespace-nowrap cursor-pointer shrink-0"
-                  >
-                    Save &amp; Retry
-                  </button>
-                </div>
               </div>
             </div>
           )}

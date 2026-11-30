@@ -26,6 +26,7 @@ import { formatUnitShort } from '../utils/localHisabAI';
 import { formatIndianCurrency } from '../utils/formatters';
 import { startVoiceRecognition } from '../utils/voiceInput';
 import { getTranslation } from '../utils/i18n';
+import { askGeminiHisabAssistant } from '../utils/geminiClient';
 
 interface VoiceAiOverlayProps {
   isOpen: boolean;
@@ -461,15 +462,93 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       : `"${wsName}" Summary: Total Balance ${formatIndianCurrency(totalBalance)} · Spent ${formatIndianCurrency(monthlyExpense)} · Income ${formatIndianCurrency(monthlyIncome)}.`;
   };
 
-  const handleSendChat = (textToAsk: string) => {
+  const handleSendChat = async (textToAsk: string) => {
     const clean = textToAsk.trim();
     if (!clean) return;
+    const aiMsgId = `a-${Date.now() + 1}`;
     setChatMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, sender: 'user', text: clean },
-      { id: `a-${Date.now() + 1}`, sender: 'ai', text: generateSmartAnswer(clean) },
+      {
+        id: aiMsgId,
+        sender: 'ai',
+        text: lang === 'hi' ? '✨ Gemini AI सोच रहा है...' : '✨ Thinking...',
+      },
     ]);
     setChatQuestion('');
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const localReply = generateSmartAnswer(clean);
+      setChatMessages((prev) =>
+        prev.map((m) => (m.id === aiMsgId ? { ...m, text: localReply } : m))
+      );
+      return;
+    }
+
+    const summaryContext = [
+      `Space: "${wsName}"`,
+      `Total Balance: ₹${totalBalance}`,
+      `Monthly Expense: ₹${monthlyExpense} | Monthly Income: ₹${monthlyIncome}`,
+      `Wallets: ${wallets.map((w) => `${w.name}: ₹${w.initialBalance}`).join(', ')}`,
+    ].join('\n');
+
+    const res = await askGeminiHisabAssistant(
+      clean,
+      summaryContext,
+      lang,
+      (partial) => {
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === aiMsgId ? { ...m, text: partial } : m))
+        );
+      }
+    ).catch(() => null);
+
+    if (res?.reply) {
+      if (res.action?.type === 'ADD_TRANSACTION' && typeof res.action.amount === 'number' && res.action.amount > 0) {
+        const act = res.action;
+        const actionAmount: number = act.amount!;
+        const chosenWallet =
+          act.paymentMode === 'UPI'
+            ? wallets.find((w) => w.type !== 'CASH') || wallets[0]
+            : wallets.find((w) => w.type === 'CASH') || wallets[0];
+        const generalCat =
+          categories.find((c) => c.name.toLowerCase().includes('general')) ||
+          categories[0];
+        onConfirmSave({
+          id: `tx-voice-ai-${Date.now()}`,
+          workspaceId: activeWorkspaceId,
+          amount: actionAmount,
+          type: act.txType || 'EXPENSE',
+          timestamp: Date.now(),
+          walletId: chosenWallet?.id || 'w-cash',
+          categoryId: generalCat?.id || 'c-general',
+          vendor: act.itemName || act.vendor || clean,
+          shopName: act.shopName,
+          itemName: act.itemName,
+          quantity: act.quantity,
+          unit: act.unit,
+          rate: act.rate,
+          note: clean,
+          isVoiceLogged: false,
+          isSmsParsed: false,
+          isSettled:
+            act.txType === 'UDHAAR_GIVEN' || act.txType === 'UDHAAR_TAKEN'
+              ? false
+              : undefined,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+      setChatMessages((prev) =>
+        prev.map((m) => (m.id === aiMsgId ? { ...m, text: res.reply } : m))
+      );
+      return;
+    }
+
+    const fallbackReply = generateSmartAnswer(clean);
+    setChatMessages((prev) =>
+      prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
+    );
   };
 
   return (

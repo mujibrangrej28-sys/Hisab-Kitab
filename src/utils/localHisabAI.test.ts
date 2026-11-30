@@ -233,9 +233,12 @@ test('findPreviousItemRate & computeShopAndItemSummary: returns previous rate hi
   assert.equal(summary.itemSummary[0].totalAmount, 300);
 });
 
-test('getGeminiApiKey & setGeminiApiKey: accepts both AQ. and AIza keys and rejects placeholders', async () => {
-  const { getGeminiApiKey, setGeminiApiKey, getMaskedGeminiKeyPreview } =
-    await import('./geminiClient');
+test('getPreferredGeminiModel & setPreferredGeminiModel: upgrades deprecated models and routes generation to server /api/gemini/generate', async () => {
+  const {
+    getPreferredGeminiModel,
+    setPreferredGeminiModel,
+    callGeminiVisionAndChat,
+  } = await import('./geminiClient');
 
   const store = new Map<string, string>();
   (globalThis as Record<string, unknown>).window = {
@@ -246,18 +249,29 @@ test('getGeminiApiKey & setGeminiApiKey: accepts both AQ. and AIza keys and reje
     },
   };
 
-  setGeminiApiKey('  AQ.Ab8RN6KrZcN7SZfiV9876543210  ');
-  assert.equal(getGeminiApiKey(), 'AQ.Ab8RN6KrZcN7SZfiV9876543210');
-  assert.equal(getMaskedGeminiKeyPreview(), 'AQ.Ab8...3210');
+  setPreferredGeminiModel('gemini-3.8-flash');
+  assert.equal(getPreferredGeminiModel(), 'gemini-4-hydrogen');
 
-  setGeminiApiKey('AIzaSyB1234567890abcdefXYZ');
-  assert.equal(getGeminiApiKey(), 'AIzaSyB1234567890abcdefXYZ');
-  assert.equal(getMaskedGeminiKeyPreview(), 'AIzaSy...fXYZ');
+  setPreferredGeminiModel('gemini-3.1-flash-lite');
+  assert.equal(getPreferredGeminiModel(), 'gemini-3.1-flash-lite');
 
-  setGeminiApiKey('YOUR_API_KEY');
-  const prevEnv = process.env.GEMINI_API_KEY;
-  process.env.GEMINI_API_KEY = '';
-  assert.equal(getGeminiApiKey(), '');
-  process.env.GEMINI_API_KEY = prevEnv;
+  const originalFetch = globalThis.fetch;
+  let calledUrl = '';
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calledUrl = String(input);
+    return new Response(
+      JSON.stringify({ ok: true, text: 'OK', modelUsed: 'gemini-3.1-flash-lite' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await callGeminiVisionAndChat({ prompt: 'ping' });
+    assert.equal(res.ok, true);
+    assert.equal(res.text, 'OK');
+    assert.equal(calledUrl, '/api/gemini/generate');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

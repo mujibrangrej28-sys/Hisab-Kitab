@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "id": "hisab-kitab",
+  "name": "Hisab-Kitab",
+  "version": "1.0.0",
+  "description": "Offline-first Indian family & kirana expense tracker, udhaar khata, Hinglish NLP, and itemized bill scanner plugin.",
+  "icons": {
+    "128": "icon.png",
+    "192": "icon.png"
+  },
+  "permissions": ["storage"],
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

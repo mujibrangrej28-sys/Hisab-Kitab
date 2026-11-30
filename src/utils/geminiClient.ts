@@ -1,16 +1,8 @@
 /**
- * Smart Multi-Endpoint Gemini 3.8 Flash Vision & Chat Caller (`callGeminiVisionAndChat`)
- * - Primary Model: `gemini-3.8-flash`
- * - Smart Automatic Fallback Chain:
- *   1. Standard REST `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`
- *      (works natively inside the installed Capacitor Android APK without CORS or proxy issues).
- *   2. If `PROXY_GENERATION_DISABLED` occurs in web preview, falls back to
- *      `POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` (`model: "gemini-3.8-flash"`)
- *      and SSE streaming (`:streamGenerateContent?alt=sse`).
- *   3. If a model error occurs, queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
- *      picks the first available `gemini-*-flash*` model supporting `generateContent`, and retries automatically.
- *   4. In web preview environments without a local `AIza...` key, also supports `/api/gemini/generate` & `/api/gemini/stream`.
- * - Reports exact diagnostic errors (`Key Detected: ... | Status: HTTP ... - ...`).
+ * Server-Backed Gemini Client (`src/utils/geminiClient.ts`)
+ * - All Gemini SDK calls (generateContent, SSE generateContentStream, and Live API WebSocket)
+ *   execute on the backend (`server.ts`) using server-managed credentials.
+ * - Zero API keys or direct `generativelanguage.googleapis.com` fetches exist in the browser.
  */
 
 import { ItemizedLineItem, ItemUnit, Language } from '../types';
@@ -18,6 +10,13 @@ import {
   calculatePriceFromRate,
   calculateRateFromPrice,
 } from './localHisabAI';
+import {
+  getApiOverrideConfig,
+  saveApiOverrideConfig,
+  detectProviderVisionSupport,
+  PROVIDER_PRESETS,
+  type ApiOverrideConfig,
+} from './apiOverride';
 
 function normalizeIndicNumerals(str: string): string {
   const devanagariDigits: Record<string, string> = {
@@ -36,157 +35,94 @@ function normalizeIndicNumerals(str: string): string {
 }
 
 export const GEMINI_MODEL_STORAGE_KEY = 'hisab_gemini_model';
-export const GEMINI_KEY_STORAGE_KEY = 'hisab_gemini_api_key';
 
 export type SupportedGeminiModel =
-  | 'gemini-3.8-flash'
-  | 'gemini-3.1-flash-lite'
-  | 'gemini-2.5-flash'
-  | 'gemini-2.0-flash';
+  | 'gemini-4-hydrogen'
+  | 'gemini-3.1-flash-lite';
 
 export const GEMINI_MODEL_OPTIONS: SupportedGeminiModel[] = [
-  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
 ];
 
-export const FALLBACK_MODELS: SupportedGeminiModel[] = [
-  'gemini-3.8-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-];
+function isDeprecatedModelName(model: string): boolean {
+  return /^(?:gemini-1\.5-|gemini-2\.0-|gemini-pro$|gemini-3\.8-flash$)/i.test(
+    model.trim()
+  );
+}
+
+let cachedServerConfigured = true;
 
 export function getPreferredGeminiModel(): string {
+  const override = getApiOverrideConfig();
+  if (override?.enabled && override.model) {
+    return override.model;
+  }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const saved = window.localStorage.getItem(GEMINI_MODEL_STORAGE_KEY)?.trim();
-      if (
-        saved &&
-        saved.length > 0 &&
-        !['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-pro', 'gemini-2.5-flash'].includes(
-          saved
-        )
-      ) {
+      if (saved && saved.length > 0 && !isDeprecatedModelName(saved)) {
         return saved;
       }
     }
   } catch {
     // ignore storage errors
   }
-  return 'gemini-3.8-flash';
+  return 'gemini-4-hydrogen';
 }
 
 export function setPreferredGeminiModel(model: string): void {
+  const trimmed = model.trim();
+  const clean =
+    trimmed && !isDeprecatedModelName(trimmed) ? trimmed : 'gemini-4-hydrogen';
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const clean = model.trim() || 'gemini-3.8-flash';
       window.localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, clean);
     }
   } catch {
     // ignore storage errors
   }
+  const override = getApiOverrideConfig();
+  if (override?.enabled && override.provider === 'google_gemini') {
+    saveApiOverrideConfig({
+      ...override,
+      model: clean,
+    });
+  }
 }
 
-/**
- * Saves the user's Gemini API key into localStorage so the installed APK or browser can use it immediately.
- */
-export function setGeminiApiKey(rawKey: string): void {
+export async function checkServerGeminiStatus(): Promise<{
+  ok: boolean;
+  configured: boolean;
+  defaultModel: string;
+}> {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const clean = rawKey.replace(/^["']|["']$/g, '').trim();
-      if (clean) {
-        window.localStorage.setItem(GEMINI_KEY_STORAGE_KEY, clean);
-      } else {
-        window.localStorage.removeItem(GEMINI_KEY_STORAGE_KEY);
-      }
+    const res = await fetch('/api/gemini/status', { method: 'GET' });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data) {
+      cachedServerConfigured = Boolean(data.configured);
+      return {
+        ok: true,
+        configured: cachedServerConfigured,
+        defaultModel: data.defaultModel || 'gemini-4-hydrogen',
+      };
     }
   } catch {
-    // ignore storage errors
+    // ignore network status check error
   }
-}
-
-function isValidNonPlaceholderKey(raw: string | null | undefined): string {
-  const cleaned = String(raw || '')
-    .replace(/^["']+|["']+$/g, '')
-    .trim();
-  if (cleaned.length <= 10) return '';
-  const lower = cleaned.toLowerCase();
-  if (
-    lower === 'undefined' ||
-    lower === 'null' ||
-    lower.includes('your_api_key') ||
-    lower.includes('your_gemini_api_key') ||
-    lower.includes('placeholder') ||
-    lower.includes('insert_your')
-  ) {
-    return '';
-  }
-  return cleaned;
-}
-
-/**
- * Resolves the user's Gemini API key (`AQ....` or `AIza...`) in exact priority order:
- * 1. localStorage.getItem('hisab_gemini_api_key')?.trim()
- * 2. import.meta.env.VITE_GEMINI_API_KEY?.trim()
- * 3. process.env.GEMINI_API_KEY?.trim()
- */
-export function getGeminiApiKey(): string {
-  // 1. Check localStorage first
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const localCandidates = [
-        window.localStorage.getItem('hisab_gemini_api_key'),
-        window.localStorage.getItem('gemini_api_key'),
-        window.localStorage.getItem('GEMINI_API_KEY'),
-      ];
-      for (const candidate of localCandidates) {
-        const valid = isValidNonPlaceholderKey(candidate);
-        if (valid) return valid;
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  // 2. Check import.meta.env.VITE_GEMINI_API_KEY
-  try {
-    const viteKey = isValidNonPlaceholderKey(
-      import.meta.env?.VITE_GEMINI_API_KEY
-    );
-    if (viteKey) return viteKey;
-  } catch {
-    // ignore env errors
-  }
-
-  // 3. Check process.env.GEMINI_API_KEY
-  try {
-    if (typeof process !== 'undefined' && process.env) {
-      const procKey = isValidNonPlaceholderKey(process.env.GEMINI_API_KEY);
-      if (procKey) return procKey;
-    }
-  } catch {
-    // ignore process env errors
-  }
-
-  return '';
-}
-
-export function hasClientGeminiApiKey(): boolean {
-  return getGeminiApiKey().length > 10;
+  return {
+    ok: false,
+    configured: cachedServerConfigured,
+    defaultModel: 'gemini-4-hydrogen',
+  };
 }
 
 export function hasGeminiApiKey(): boolean {
-  return true;
-}
-
-export function getMaskedGeminiKeyPreview(): string {
-  const key = getGeminiApiKey();
-  if (key && key.length > 10) {
-    return `${key.slice(0, 6)}...${key.slice(-4)}`;
+  const override = getApiOverrideConfig();
+  if (override?.enabled && override.apiKey) {
+    return true;
   }
-  return 'Missing (No API Key)';
+  return cachedServerConfigured;
 }
 
 export interface CallGeminiParams {
@@ -194,7 +130,7 @@ export interface CallGeminiParams {
   imageBase64?: string;
   mimeType?: string;
   jsonMode?: boolean;
-  temperature?: number;
+  systemInstruction?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -208,6 +144,47 @@ export interface CallGeminiResponse {
   httpStatus?: number;
 }
 
+function parseSseLine(
+  line: string,
+  onTextChunk?: (chunkText: string, modelUsed?: string) => void
+): { chunkText: string; modelUsed?: string; error?: string } {
+  const cleanLine = line.trim();
+  if (!cleanLine.startsWith('data:')) return { chunkText: '' };
+  const payload = cleanLine.slice(5).trim();
+  if (!payload || payload === '[DONE]') return { chunkText: '' };
+
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed?.error) {
+      const errorStr =
+        typeof parsed.error === 'string'
+          ? parsed.error
+          : parsed.error.message || JSON.stringify(parsed.error);
+      return { chunkText: '', error: errorStr };
+    }
+    const modelUsed =
+      typeof parsed?.modelUsed === 'string' ? parsed.modelUsed : undefined;
+    let chunkText = '';
+    if (typeof parsed?.text === 'string') {
+      chunkText += parsed.text;
+    }
+    const candidateParts = parsed?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(candidateParts)) {
+      for (const p of candidateParts) {
+        if (typeof p?.text === 'string') {
+          chunkText += p.text;
+        }
+      }
+    }
+    if (chunkText && onTextChunk) {
+      onTextChunk(chunkText, modelUsed);
+    }
+    return { chunkText, modelUsed };
+  } catch {
+    return { chunkText: '' };
+  }
+}
+
 function parseSseBuffer(rawBody: string): {
   text: string;
   modelUsed?: string;
@@ -219,35 +196,10 @@ function parseSseBuffer(rawBody: string): {
   let lastError: string | undefined;
 
   for (const line of lines) {
-    const cleanLine = line.trim();
-    if (!cleanLine.startsWith('data:')) continue;
-    const payload = cleanLine.slice(5).trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      const parsed = JSON.parse(payload);
-      if (parsed?.error) {
-        lastError =
-          typeof parsed.error === 'string'
-            ? parsed.error
-            : parsed.error.message || JSON.stringify(parsed.error);
-      }
-      if (typeof parsed?.modelUsed === 'string') {
-        modelUsed = parsed.modelUsed;
-      }
-      if (typeof parsed?.text === 'string') {
-        combinedText += parsed.text;
-      }
-      const candidateParts = parsed?.candidates?.[0]?.content?.parts;
-      if (Array.isArray(candidateParts)) {
-        for (const p of candidateParts) {
-          if (typeof p?.text === 'string') {
-            combinedText += p.text;
-          }
-        }
-      }
-    } catch {
-      // ignore partial chunk
-    }
+    const res = parseSseLine(line);
+    if (res.error) lastError = res.error;
+    if (res.modelUsed) modelUsed = res.modelUsed;
+    if (res.chunkText) combinedText += res.chunkText;
   }
 
   return {
@@ -258,226 +210,186 @@ function parseSseBuffer(rawBody: string): {
 }
 
 /**
- * Queries `GET https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
- * passing `x-goog-api-key: ${apiKey}` as well, and picks the first available `gemini-*-flash*` model
- * that supports `generateContent`.
+ * Streams a chat/generation response from `/api/gemini/stream` via SSE.
  */
-async function discoverAvailableFlashModel(
-  apiKey: string,
-  signal?: AbortSignal
-): Promise<string | null> {
+export async function streamGeminiChat(
+  params: CallGeminiParams & {
+    onPartialText?: (accumulatedText: string) => void;
+  }
+): Promise<CallGeminiResponse> {
+  const {
+    prompt,
+    imageBase64,
+    mimeType = 'image/jpeg',
+    jsonMode = false,
+    systemInstruction,
+    timeoutMs = 25000,
+    signal: externalSignal,
+    onPartialText,
+  } = params;
+
+  if (externalSignal?.aborted) {
+    return {
+      ok: false,
+      text: '',
+      error: 'Request cancelled by user.',
+    };
+  }
+
+  const activeOverride = getApiOverrideConfig();
+  if (
+    activeOverride?.enabled &&
+    (activeOverride.provider === 'openrouter' ||
+      activeOverride.provider === 'custom')
+  ) {
+    const nonStream = await callGeminiVisionAndChat(params);
+    if (nonStream.ok && nonStream.text && onPartialText) {
+      onPartialText(nonStream.text);
+    }
+    return nonStream;
+  }
+
+  const preferredModel = getPreferredGeminiModel();
+  const cleanBase64 = imageBase64
+    ? imageBase64.includes(',')
+      ? imageBase64.split(',')[1]
+      : imageBase64
+    : undefined;
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        method: 'GET',
-        headers: {
-          'x-goog-api-key': apiKey,
-        },
-        signal,
-      }
-    );
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const list: Array<{
-      name?: string;
-      supportedGenerationMethods?: string[];
-    }> = Array.isArray(data?.models) ? data.models : [];
-
-    const flashModels = list
-      .filter((m) => {
-        const name = String(m.name || '').toLowerCase();
-        const methods = Array.isArray(m.supportedGenerationMethods)
-          ? m.supportedGenerationMethods
-          : [];
-        return (
-          name.includes('gemini-') &&
-          name.includes('flash') &&
-          !name.includes('8b') &&
-          !name.includes('tts') &&
-          !name.includes('image') &&
-          methods.includes('generateContent')
-        );
-      })
-      .map((m) => String(m.name || '').replace(/^models\//, ''));
-
-    // Prioritize gemini-3.8-flash if listed, otherwise first available flash model
-    if (flashModels.includes('gemini-3.8-flash')) {
-      return 'gemini-3.8-flash';
-    }
-    return flashModels[0] || null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Helper to call standard REST `:generateContent` for a given modelId.
- * Passes the key in both `?key=${encodeURIComponent(apiKey)}` AND `x-goog-api-key: ${apiKey}`
- * so keys starting with `AQ.` (containing dots) as well as `AIza` work cleanly.
- */
-async function tryStandardGenerateContent(
-  modelId: string,
-  apiKey: string,
-  prompt: string,
-  cleanBase64: string | undefined,
-  mimeType: string,
-  temperature: number,
-  signal: AbortSignal
-): Promise<{
-  ok: boolean;
-  text: string;
-  httpStatus: number;
-  errorMsg?: string;
-  isProxyDisabled?: boolean;
-}> {
-  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
-  if (cleanBase64) {
-    parts.push({
-      inlineData: {
-        mimeType,
-        data: cleanBase64,
-      },
-    });
-  }
-
-  const bodyPayload = {
-    contents: [{ parts }],
-    generationConfig: {
-      temperature,
-    },
-  };
-
-  const cleanModel = modelId.replace(/^models\//, '');
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(
-    apiKey
-  )}`;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify(bodyPayload),
-    signal,
-  });
-
-  const data = await res.json().catch(() => null);
-  const candidateText =
-    data?.candidates?.[0]?.content?.parts
-      ?.map((p: { text?: string }) => p.text || '')
-      .join('') || '';
-
-  if (res.ok && candidateText.trim()) {
-    return {
-      ok: true,
-      text: candidateText.trim(),
-      httpStatus: res.status,
-    };
-  }
-
-  const errMsg =
-    data?.error?.message ||
-    (typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`);
-  const isProxyDisabled =
-    String(errMsg).includes('PROXY_GENERATION_DISABLED') ||
-    String(errMsg).includes('generateContent is not supported');
-
-  return {
-    ok: false,
-    text: '',
-    httpStatus: res.status,
-    errorMsg: `HTTP ${res.status} (${cleanModel}): ${errMsg}`,
-    isProxyDisabled,
-  };
-}
-
-/**
- * Helper to call Google's OpenAI-compatible endpoint `/v1beta/openai/chat/completions`
- */
-async function tryOpenAiCompatibleEndpoint(
-  modelId: string,
-  apiKey: string,
-  prompt: string,
-  cleanBase64: string | undefined,
-  mimeType: string,
-  temperature: number,
-  signal: AbortSignal
-): Promise<{
-  ok: boolean;
-  text: string;
-  httpStatus: number;
-  errorMsg?: string;
-}> {
-  const cleanModel = modelId.replace(/^models\//, '');
-  const userContent = cleanBase64
-    ? [
-        { type: 'text', text: prompt },
-        {
-          type: 'image_url',
-          image_url: {
-            url: `data:${mimeType};base64,${cleanBase64}`,
-          },
-        },
-      ]
-    : prompt;
-
-  const oaRes = await fetch(
-    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    {
+    const streamRes = await fetch('/api/gemini/stream', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'x-goog-api-key': apiKey,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: cleanModel,
-        temperature,
-        messages: [{ role: 'user', content: userContent }],
+        prompt,
+        imageBase64: cleanBase64,
+        mimeType,
+        model: preferredModel,
+        jsonMode,
+        systemInstruction,
       }),
-      signal,
+      signal: controller.signal,
+    });
+
+    if (!streamRes.ok) {
+      const errData = await streamRes.json().catch(() => null);
+      return {
+        ok: false,
+        text: '',
+        httpStatus: streamRes.status,
+        error: errData?.error || `Server HTTP ${streamRes.status}`,
+      };
     }
-  );
 
-  const oaData = await oaRes.json().catch(() => null);
-  const oaText = oaData?.choices?.[0]?.message?.content;
-  if (oaRes.ok && typeof oaText === 'string' && oaText.trim()) {
+    if (!streamRes.body) {
+      const rawText = await streamRes.text().catch(() => '');
+      const parsed = parseSseBuffer(rawText);
+      if (parsed.text) {
+        onPartialText?.(parsed.text);
+        return {
+          ok: true,
+          text: parsed.text,
+          modelUsed: parsed.modelUsed || preferredModel,
+          endpointUsed: '/api/gemini/stream',
+          httpStatus: streamRes.status,
+        };
+      }
+      return {
+        ok: false,
+        text: '',
+        error: parsed.error || 'Empty SSE stream response.',
+      };
+    }
+
+    const reader = streamRes.body.getReader();
+    const decoder = new TextDecoder();
+    let lineBuffer = '';
+    let accumulated = '';
+    let modelUsed = preferredModel;
+    let streamError: string | undefined;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      lineBuffer += decoder.decode(value, { stream: true });
+
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const res = parseSseLine(line, (chunk, model) => {
+          accumulated += chunk;
+          if (model) modelUsed = model;
+          onPartialText?.(accumulated);
+        });
+        if (res.error) streamError = res.error;
+      }
+    }
+
+    if (lineBuffer.trim()) {
+      const res = parseSseLine(lineBuffer, (chunk, model) => {
+        accumulated += chunk;
+        if (model) modelUsed = model;
+        onPartialText?.(accumulated);
+      });
+      if (res.error) streamError = res.error;
+    }
+
+    if (accumulated.trim()) {
+      return {
+        ok: true,
+        text: accumulated.trim(),
+        modelUsed,
+        endpointUsed: '/api/gemini/stream',
+        httpStatus: streamRes.status,
+      };
+    }
+
     return {
-      ok: true,
-      text: oaText.trim(),
-      httpStatus: oaRes.status,
+      ok: false,
+      text: '',
+      error: streamError || 'Gemini stream returned empty text.',
     };
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        text: '',
+        httpStatus: 408,
+        error: `HTTP 408 Timeout (${Math.round(timeoutMs / 1000)}s)`,
+      };
+    }
+    return {
+      ok: false,
+      text: '',
+      error: err instanceof Error ? err.message : 'Streaming request failed.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
-
-  const errMsg =
-    oaData?.error?.message ||
-    (typeof oaData?.error === 'string' ? oaData.error : `HTTP ${oaRes.status}`);
-
-  return {
-    ok: false,
-    text: '',
-    httpStatus: oaRes.status,
-    errorMsg: `HTTP ${oaRes.status} (OpenAI ${cleanModel}): ${errMsg}`,
-  };
 }
 
 /**
- * Multi-endpoint live caller (`callGeminiVisionAndChat`):
- * 1. Primary Model: `gemini-3.8-flash` via standard REST `:generateContent` (works natively in Android APK).
- * 2. Fallback 2: If `PROXY_GENERATION_DISABLED` or error, tries `/v1beta/openai/chat/completions` with `gemini-3.8-flash`.
- * 3. Fallback 3: Queries `GET /v1beta/models?key=${apiKey}`, picks the first available `gemini-*-flash*` model, and retries automatically.
- * 4. Fallback 4: Server proxy `/api/gemini/generate` (when running in web preview).
+ * Primary server-backed Vision & Chat caller (`callGeminiVisionAndChat`):
+ * Calls `/api/gemini/generate` -> `/api/gemini/stream` on the backend server.
  */
 export async function callGeminiVisionAndChat({
   prompt,
   imageBase64,
   mimeType = 'image/jpeg',
   jsonMode = false,
-  temperature = 0.1,
+  systemInstruction,
   timeoutMs = 25000,
   signal: externalSignal,
 }: CallGeminiParams): Promise<CallGeminiResponse> {
@@ -496,8 +408,7 @@ export async function callGeminiVisionAndChat({
     : undefined;
 
   const preferredModel = getPreferredGeminiModel();
-  const userApiKey = getGeminiApiKey();
-  const maskedKey = getMaskedGeminiKeyPreview();
+  const activeOverride = getApiOverrideConfig();
 
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
@@ -513,252 +424,160 @@ export async function callGeminiVisionAndChat({
         ok: false,
         text: '',
         httpStatus: 408,
-        error: `Key Detected: ${maskedKey} | Status: HTTP 408 Timeout (${Math.round(
+        error: `Status: HTTP 408 Timeout (${Math.round(
           timeoutMs / 1000
         )}s) - नेटवर्क धीमा है, कृपया "🔄 Retry Scan" दबाएं।`,
       });
     }, timeoutMs);
   });
 
-  const executeLiveFlow = async (): Promise<CallGeminiResponse> => {
+  const executeServerFlow = async (): Promise<CallGeminiResponse> => {
     const errors: string[] = [];
 
-    // =========================================================================
-    // PATH A: Direct Call with User's AIza... API Key (Primary in Android APK)
-    // =========================================================================
-    if (userApiKey) {
-      const primaryModel = preferredModel || 'gemini-3.8-flash';
+    // Path 0: Optional Hidden 7-Tap Override (executed strictly via server /api/ai/override)
+    if (activeOverride?.enabled) {
+      const overrideBase = (
+        activeOverride.baseUrl ||
+        PROVIDER_PRESETS[activeOverride.provider].baseUrl
+      ).trim();
+      const overrideModel =
+        activeOverride.model.trim() ||
+        PROVIDER_PRESETS[activeOverride.provider].defaultModel;
+      const overrideKey = activeOverride.apiKey.trim();
 
-      // Step 1: Standard REST POST .../v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}
-      try {
-        const restRes = await tryStandardGenerateContent(
-          primaryModel,
-          userApiKey,
-          prompt,
-          cleanBase64,
-          mimeType,
-          temperature,
-          controller.signal
+      const visionInfo = detectProviderVisionSupport(
+        activeOverride.provider,
+        overrideModel
+      );
+
+      if (cleanBase64 && !visionInfo.supportsVision) {
+        errors.push(
+          `Model "${overrideModel}" is Text/Chat Only; falling back to server Gemini Vision.`
         );
-        if (restRes.ok) {
-          return {
-            ok: true,
-            text: restRes.text,
-            modelUsed: primaryModel,
-            endpointUsed: 'generateContent',
-            httpStatus: restRes.httpStatus,
-          };
-        }
-        if (restRes.errorMsg) {
-          errors.push(restRes.errorMsg);
-        }
-      } catch (e: unknown) {
-        if (e instanceof Error && e.name !== 'AbortError') {
-          errors.push(`REST (${primaryModel}): ${e.message}`);
-        }
-      }
-
-      // Step 2: OpenAI-compatible POST .../v1beta/openai/chat/completions (bypasses PROXY_GENERATION_DISABLED)
-      if (!controller.signal.aborted) {
+      } else if (
+        activeOverride.provider === 'google_gemini' ||
+        (overrideBase && overrideModel && overrideKey)
+      ) {
         try {
-          const oaRes = await tryOpenAiCompatibleEndpoint(
-            primaryModel,
-            userApiKey,
-            prompt,
-            cleanBase64,
-            mimeType,
-            temperature,
-            controller.signal
-          );
-          if (oaRes.ok) {
+          const overrideRes = await fetch('/api/ai/override', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: activeOverride.provider,
+              baseUrl: overrideBase,
+              model: overrideModel,
+              apiKey: overrideKey,
+              prompt,
+              imageBase64: cleanBase64,
+              mimeType,
+              jsonMode,
+            }),
+            signal: controller.signal,
+          });
+          const overrideData = await overrideRes.json().catch(() => null);
+          if (overrideRes.ok && overrideData?.ok && overrideData.text) {
             return {
               ok: true,
-              text: oaRes.text,
-              modelUsed: primaryModel,
-              endpointUsed: 'openai-compat',
-              httpStatus: oaRes.httpStatus,
+              text: String(overrideData.text).trim(),
+              modelUsed: overrideData.modelUsed || overrideModel,
+              endpointUsed: `/api/ai/override:${activeOverride.provider}`,
+              httpStatus: overrideRes.status,
             };
           }
-          if (oaRes.errorMsg) {
-            errors.push(oaRes.errorMsg);
+          if (overrideData?.error) {
+            errors.push(String(overrideData.error));
           }
-        } catch (e: unknown) {
-          if (e instanceof Error && e.name !== 'AbortError') {
-            errors.push(`OpenAI (${primaryModel}): ${e.message}`);
-          }
-        }
-      }
-
-      // Step 3: Auto-Discover available `gemini-*-flash*` model via GET /v1beta/models?key=${apiKey} and retry!
-      if (!controller.signal.aborted) {
-        const discoveredModel = await discoverAvailableFlashModel(
-          userApiKey,
-          controller.signal
-        );
-        const fallbackCandidates = Array.from(
-          new Set(
-            [
-              discoveredModel,
-              'gemini-3.8-flash',
-              'gemini-3.1-flash-lite',
-              'gemini-2.0-flash',
-            ].filter((m): m is string => Boolean(m && m !== primaryModel))
-          )
-        );
-
-        for (const fallbackModel of fallbackCandidates) {
-          if (controller.signal.aborted) break;
-          try {
-            const retryRest = await tryStandardGenerateContent(
-              fallbackModel,
-              userApiKey,
-              prompt,
-              cleanBase64,
-              mimeType,
-              temperature,
-              controller.signal
-            );
-            if (retryRest.ok) {
-              setPreferredGeminiModel(fallbackModel);
-              return {
-                ok: true,
-                text: retryRest.text,
-                modelUsed: fallbackModel,
-                endpointUsed: 'generateContent-autodiscovered',
-                httpStatus: retryRest.httpStatus,
-              };
-            }
-            if (retryRest.isProxyDisabled && !controller.signal.aborted) {
-              const retryOa = await tryOpenAiCompatibleEndpoint(
-                fallbackModel,
-                userApiKey,
-                prompt,
-                cleanBase64,
-                mimeType,
-                temperature,
-                controller.signal
-              );
-              if (retryOa.ok) {
-                setPreferredGeminiModel(fallbackModel);
-                return {
-                  ok: true,
-                  text: retryOa.text,
-                  modelUsed: fallbackModel,
-                  endpointUsed: 'openai-autodiscovered',
-                  httpStatus: retryOa.httpStatus,
-                };
-              }
-            }
-            if (retryRest.errorMsg) {
-              errors.push(retryRest.errorMsg);
-            }
-          } catch (e: unknown) {
-            if (e instanceof Error && e.name !== 'AbortError') {
-              errors.push(`AutoFallback (${fallbackModel}): ${e.message}`);
-            }
+        } catch (err: unknown) {
+          if (err instanceof Error && err.name !== 'AbortError') {
+            errors.push(`Override: ${err.message}`);
           }
         }
       }
     }
 
-    // =========================================================================
-    // PATH B: Server Proxy (/api/gemini/generate -> /api/gemini/stream)
-    // Used when running inside web preview or Cloud Run server
-    // =========================================================================
-    const isCapacitorFileOrigin =
-      typeof window !== 'undefined' &&
-      (window.location.protocol === 'capacitor:' ||
-        window.location.protocol === 'file:' ||
-        window.location.hostname === 'localhost' && !window.location.port);
+    // Standard Server Proxy: POST /api/gemini/generate
+    const requestPayload = {
+      prompt,
+      imageBase64: cleanBase64,
+      mimeType,
+      model: preferredModel,
+      jsonMode,
+      systemInstruction,
+    };
 
-    if (!isCapacitorFileOrigin && !controller.signal.aborted) {
-      const requestPayload = {
-        prompt,
-        imageBase64: cleanBase64,
-        mimeType,
-        model: preferredModel,
-        jsonMode,
-      };
+    try {
+      const genRes = await fetch('/api/gemini/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestPayload),
+        signal: controller.signal,
+      });
 
+      const data = await genRes.json().catch(() => null);
+      if (
+        genRes.ok &&
+        data?.ok &&
+        typeof data.text === 'string' &&
+        data.text.trim()
+      ) {
+        return {
+          ok: true,
+          text: data.text.trim(),
+          modelUsed: data.modelUsed || preferredModel,
+          endpointUsed: '/api/gemini/generate',
+          httpStatus: genRes.status,
+        };
+      }
+
+      if (data?.error) {
+        errors.push(`Server HTTP ${genRes.status}: ${String(data.error)}`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name !== 'AbortError') {
+        errors.push(`Server: ${err.message}`);
+      }
+    }
+
+    // Fallback to SSE stream endpoint on server
+    if (!controller.signal.aborted) {
       try {
-        const genRes = await fetch('/api/gemini/generate', {
+        const streamRes = await fetch('/api/gemini/stream', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(requestPayload),
           signal: controller.signal,
         });
 
-        const data = await genRes.json().catch(() => null);
-        if (genRes.ok && data?.ok && typeof data.text === 'string' && data.text.trim()) {
-          return {
-            ok: true,
-            text: data.text.trim(),
-            modelUsed: data.modelUsed || preferredModel,
-            endpointUsed: '/api/gemini/generate',
-            httpStatus: genRes.status,
-          };
-        }
-
-        if (data?.error) {
-          errors.push(`Server HTTP ${genRes.status}: ${String(data.error)}`);
-        }
-      } catch (err: unknown) {
-        if (err instanceof Error && err.name !== 'AbortError') {
-          errors.push(`Server: ${err.message}`);
-        }
-      }
-
-      if (!controller.signal.aborted) {
-        try {
-          const streamRes = await fetch('/api/gemini/stream', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(requestPayload),
-            signal: controller.signal,
-          });
-
-          const rawText = await streamRes.text().catch(() => '');
-          if (streamRes.ok && rawText.includes('data:')) {
-            const parsedSse = parseSseBuffer(rawText);
-            if (parsedSse.text) {
-              return {
-                ok: true,
-                text: parsedSse.text,
-                modelUsed: parsedSse.modelUsed || preferredModel,
-                endpointUsed: '/api/gemini/stream',
-                httpStatus: streamRes.status,
-              };
-            }
-            if (parsedSse.error) {
-              errors.push(`Stream: ${parsedSse.error}`);
-            }
+        const rawText = await streamRes.text().catch(() => '');
+        if (streamRes.ok && rawText.includes('data:')) {
+          const parsedSse = parseSseBuffer(rawText);
+          if (parsedSse.text) {
+            return {
+              ok: true,
+              text: parsedSse.text,
+              modelUsed: parsedSse.modelUsed || preferredModel,
+              endpointUsed: '/api/gemini/stream',
+              httpStatus: streamRes.status,
+            };
           }
-        } catch {
-          // ignore stream fallback error
+          if (parsedSse.error) {
+            errors.push(`Stream: ${parsedSse.error}`);
+          }
         }
+      } catch {
+        // ignore stream fallback error
       }
     }
-
-    const detailedReason =
-      errors.length > 0
-        ? errors[0]
-        : !userApiKey
-        ? 'No Gemini API Key (AQ... or AIza...) found in APK or localStorage. Please paste your API key below.'
-        : 'Network request failed.';
 
     return {
       ok: false,
       text: '',
-      error: `Key Detected: ${maskedKey} | Status: ${detailedReason}`,
+      error: errors[0] || 'Server Gemini request failed.',
     };
   };
 
   try {
-    return await Promise.race([executeLiveFlow(), timeoutPromise]);
+    return await Promise.race([executeServerFlow(), timeoutPromise]);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     if (externalSignal) {
@@ -770,6 +589,76 @@ export async function callGeminiVisionAndChat({
 
 export const callGeminiFast = callGeminiVisionAndChat;
 export const callGeminiAI = callGeminiVisionAndChat;
+
+export async function testApiOverrideConnection(
+  config: ApiOverrideConfig,
+  lang: Language = 'hi'
+): Promise<{
+  ok: boolean;
+  modelUsed?: string;
+  message: string;
+}> {
+  const cleanBase = config.baseUrl.trim().replace(/\/+$/, '');
+  const cleanModel = config.model.trim();
+  const cleanKey = config.apiKey.trim();
+
+  if (
+    config.provider !== 'google_gemini' &&
+    (!cleanBase || !cleanModel || !cleanKey)
+  ) {
+    return {
+      ok: false,
+      message: 'Please provide Base URL, Model, and API Key before activating.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const res = await fetch('/api/ai/override', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: config.provider,
+        baseUrl: cleanBase,
+        model: cleanModel,
+        apiKey: cleanKey,
+        testOnly: true,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+
+    if (res.ok && data?.ok) {
+      const used = data.modelUsed || cleanModel;
+      return {
+        ok: true,
+        modelUsed: used,
+        message: `✅ Active & Ready (${used})`,
+      };
+    }
+
+    return {
+      ok: false,
+      message: data?.error || `HTTP ${res.status} connection check failed.`,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error && err.name === 'AbortError'
+          ? lang === 'hi'
+            ? 'HTTP 408 Timeout (12s) - नेटवर्क की जांच करें।'
+            : 'HTTP 408 Timeout (12s) - Request timed out.'
+          : err instanceof Error
+          ? err.message
+          : 'Connection test failed.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 export async function testGeminiApiKey(
   lang: Language = 'hi',
@@ -793,13 +682,13 @@ export async function testGeminiApiKey(
       modelUsed: result.modelUsed,
       message:
         lang === 'hi'
-          ? `✅ सफल! Gemini AI (${result.modelUsed}) काम कर रहा है। (Key: ${getMaskedGeminiKeyPreview()})`
-          : `✅ Connected! Gemini AI (${result.modelUsed}) is working. (Key: ${getMaskedGeminiKeyPreview()})`,
+          ? `✅ सफल! Server Gemini AI (${result.modelUsed}) काम कर रहा है।`
+          : `✅ Connected! Server Gemini AI (${result.modelUsed}) is working.`,
     };
   }
   return {
     ok: false,
-    message: result.error || `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Connection failed`,
+    message: result.error || 'Server Gemini connection failed.',
   };
 }
 
@@ -844,7 +733,13 @@ function normalizeUnit(rawUnit: unknown): ItemUnit {
   if (u === 'ml' || u === 'milliliter' || u === 'millilitre' || u === 'मिली') {
     return 'ml';
   }
-  if (u === 'ltr' || u === 'l' || u === 'liter' || u === 'litre' || u === 'लीटर') {
+  if (
+    u === 'ltr' ||
+    u === 'l' ||
+    u === 'liter' ||
+    u === 'litre' ||
+    u === 'लीटर'
+  ) {
     return 'ltr';
   }
   if (
@@ -894,14 +789,25 @@ function cleanJsonString(raw: string): string {
 }
 
 /**
- * Live Vision Bill Scanner (`scanBillWithGeminiRace` / `scanBillImageWithGemini`):
- * Reads the actual uploaded image pixels and extracts handwritten Hindi/English items,
- * quantities, units, per-unit rates (₹/kg, ₹/Ltr, ₹/Pc), and line total amounts.
+ * Extracts partial `"reply"` text from a streaming JSON payload so Ask AI can render live streamed tokens cleanly.
+ */
+function extractStreamingReplyPreview(rawPartial: string): string {
+  const match = rawPartial.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)/);
+  if (!match || !match[1]) return '';
+  return match[1]
+    .replace(/\\n/g, '\n')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+}
+
+/**
+ * Server-Backed Vision Bill Scanner (`scanBillWithGeminiRace` / `scanBillImageWithGemini`):
+ * Sends compressed bill image to `/api/gemini/generate` on the server.
  */
 export async function scanBillWithGeminiRace(
   base64Image: string,
   mimeType = 'image/jpeg',
-  lang: Language = 'hi',
+  _lang: Language = 'hi',
   signal?: AbortSignal
 ): Promise<ScanBillOutcome> {
   const prompt = `Read this Indian bill/receipt image and return ONLY raw JSON (no markdown):
@@ -917,7 +823,6 @@ Rules:
     imageBase64: base64Image,
     mimeType,
     jsonMode: true,
-    temperature: 0.1,
     timeoutMs: 25000,
     signal,
   });
@@ -925,9 +830,7 @@ Rules:
   if (!res.ok || !res.text) {
     return {
       data: null,
-      error:
-        res.error ||
-        `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Failed to read bill photo`,
+      error: res.error || 'Failed to read bill photo from server Gemini AI.',
     };
   }
 
@@ -968,8 +871,8 @@ Rules:
     if (items.length === 0) {
       return {
         data: null,
-        error: `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: Model (${
-          res.modelUsed || 'gemini-3.8-flash'
+        error: `Model (${
+          res.modelUsed || 'gemini-4-hydrogen'
         }) returned 0 items for this image. Please retake a clearer photo or enter items below.`,
       };
     }
@@ -977,7 +880,8 @@ Rules:
     const computedSum = items.reduce((s, i) => s + i.amount, 0);
     const todayIso = new Date().toISOString().split('T')[0];
     const dateStr =
-      typeof parsed.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.dateStr)
+      typeof parsed.dateStr === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(parsed.dateStr)
         ? parsed.dateStr
         : todayIso;
 
@@ -989,7 +893,7 @@ Rules:
       );
 
     return {
-      modelUsed: res.modelUsed || 'gemini-3.8-flash',
+      modelUsed: res.modelUsed || 'gemini-4-hydrogen',
       data: {
         shopName: isHallucinatedPlaceholder ? '' : rawShop,
         dateStr,
@@ -1005,7 +909,7 @@ Rules:
   } catch (err: unknown) {
     return {
       data: null,
-      error: `Key Detected: ${getMaskedGeminiKeyPreview()} | Status: JSON Parse Error (${
+      error: `JSON Parse Error (${
         err instanceof Error ? err.message : 'invalid JSON'
       })`,
     };
@@ -1033,12 +937,14 @@ export interface GeminiAssistantResponse {
 }
 
 /**
- * Sends a conversational query + live Space context via Gemini AI (`gemini-3.8-flash` primary).
+ * Sends a conversational query + live Space context via server-side Gemini SSE streaming (`/api/gemini/stream`),
+ * falling back cleanly to `/api/gemini/generate` if needed.
  */
 export async function askGeminiHisabAssistant(
   userQuery: string,
   spaceContextSummary: string,
-  lang: Language = 'hi'
+  lang: Language = 'hi',
+  onPartialReply?: (partialReply: string) => void
 ): Promise<GeminiAssistantResponse | null> {
   const prompt = `You are "Hisab Kitab Smart AI Assistant" for an Indian household & shop ledger app.
 Respond in ${
@@ -1071,11 +977,26 @@ Return ONLY raw JSON (no markdown):
 }
 Only set action.type = "ADD_TRANSACTION" if the user is explicitly commanding to record/add/write a new entry with a positive amount. If the user is asking a question, set action.type = "NONE".`;
 
-  const res = await callGeminiVisionAndChat({
+  let res = await streamGeminiChat({
     prompt,
     jsonMode: true,
     timeoutMs: 20000,
+    onPartialText: (rawAccumulated) => {
+      if (!onPartialReply) return;
+      const preview = extractStreamingReplyPreview(rawAccumulated);
+      if (preview) {
+        onPartialReply(preview);
+      }
+    },
   });
+
+  if (!res.ok || !res.text) {
+    res = await callGeminiVisionAndChat({
+      prompt,
+      jsonMode: true,
+      timeoutMs: 20000,
+    });
+  }
 
   if (!res.ok || !res.text) return null;
 
@@ -1100,7 +1021,8 @@ Only set action.type = "ADD_TRANSACTION" if the user is explicitly commanding to
             : 'EXPENSE',
         amount: Math.round(Number(actionRaw.amount)),
         itemName: String(actionRaw.itemName || actionRaw.vendor || '').trim(),
-        quantity: Number(actionRaw.quantity) > 0 ? Number(actionRaw.quantity) : 1,
+        quantity:
+          Number(actionRaw.quantity) > 0 ? Number(actionRaw.quantity) : 1,
         unit: normalizeUnit(actionRaw.unit),
         rate: Number(actionRaw.rate) > 0 ? Number(actionRaw.rate) : undefined,
         shopName: String(actionRaw.shopName || '').trim() || undefined,
@@ -1120,14 +1042,20 @@ Only set action.type = "ADD_TRANSACTION" if the user is explicitly commanding to
 
 /**
  * Connects to the server-side Gemini Live API WebSocket bridge (`/api/gemini/live`).
+ * `ai.live.connect` executes strictly on the server so no API key is ever exposed to the browser.
  */
 export function connectGeminiLiveSession(options?: {
   mode?: 'transcribe' | 'audio';
+  onReady?: (model?: string) => void;
   onTranscript?: (text: string, isInterim: boolean) => void;
+  onOutputTranscript?: (text: string) => void;
   onAudioChunk?: (base64Pcm24k: string) => void;
+  onTurnComplete?: () => void;
+  onInterrupted?: () => void;
   onError?: (err: string) => void;
 }): {
   sendAudioPcm16k: (base64Pcm: string) => void;
+  sendVideoJpeg: (base64Jpeg: string) => void;
   sendText: (text: string) => void;
   close: () => void;
 } {
@@ -1143,14 +1071,26 @@ export function connectGeminiLiveSession(options?: {
   ws.onmessage = (event) => {
     try {
       const msg = JSON.parse(String(event.data));
+      if (msg.ready) {
+        options?.onReady?.(msg.model);
+      }
       if (msg.interimTranscript && options?.onTranscript) {
         options.onTranscript(msg.interimTranscript, true);
       }
       if (msg.transcript && options?.onTranscript) {
         options.onTranscript(msg.transcript, false);
       }
+      if (msg.outputTranscript && options?.onOutputTranscript) {
+        options.onOutputTranscript(msg.outputTranscript);
+      }
       if (msg.audio && options?.onAudioChunk) {
         options.onAudioChunk(msg.audio);
+      }
+      if (msg.turnComplete) {
+        options?.onTurnComplete?.();
+      }
+      if (msg.interrupted) {
+        options?.onInterrupted?.();
       }
       if (msg.error && options?.onError) {
         options.onError(msg.error);
@@ -1171,6 +1111,16 @@ export function connectGeminiLiveSession(options?: {
           JSON.stringify({
             audio: base64Pcm,
             mimeType: 'audio/pcm;rate=16000',
+          })
+        );
+      }
+    },
+    sendVideoJpeg: (base64Jpeg: string) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            video: base64Jpeg,
+            mimeType: 'image/jpeg',
           })
         );
       }

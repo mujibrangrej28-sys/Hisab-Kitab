@@ -4,7 +4,11 @@ import { Wallet, Category, Transaction, Workspace, Language } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
-import { askGeminiHisabAssistant, hasGeminiApiKey } from '../utils/geminiClient';
+import {
+  askGeminiHisabAssistant,
+  hasGeminiApiKey,
+  checkServerGeminiStatus,
+} from '../utils/geminiClient';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -72,6 +76,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   // Auto-scroll to latest message when opened or when messages change
   useEffect(() => {
     if (isOpen) {
+      checkServerGeminiStatus().catch(() => {});
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isOpen]);
@@ -401,7 +406,11 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           setTimeout(() => resolve(null), 25000)
         );
         const geminiRes = await Promise.race([
-          askGeminiHisabAssistant(clean, liveContext, lang),
+          askGeminiHisabAssistant(clean, liveContext, lang, (partialReply) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === aiMsgId ? { ...m, text: partialReply } : m))
+            );
+          }),
           timeoutPromise,
         ]);
 
@@ -533,8 +542,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {lang === 'hi'
-                  ? `सक्रिय खाता: ${workspace.name} (Gemini 2.5 Flash + स्मार्ट कमांड)`
-                  : `Scoped to ${workspace.name} Space · Gemini 2.5 Flash`}
+                  ? `सक्रिय खाता: ${workspace.name} (Gemini 4 Hydrogen + स्मार्ट कमांड)`
+                  : `Scoped to ${workspace.name} Space · Gemini 4 Hydrogen`}
               </p>
             </div>
           </div>

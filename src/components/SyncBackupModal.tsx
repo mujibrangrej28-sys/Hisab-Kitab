@@ -17,6 +17,9 @@ import {
   MessageSquare,
   CheckCircle2,
   Sparkles,
+  Eye,
+  Clock,
+  Terminal,
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { SyncStatus, Transaction, AppMode } from '../types';
@@ -25,13 +28,27 @@ import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
 import {
   hasGeminiApiKey,
-  getGeminiApiKey,
-  setGeminiApiKey,
+  checkServerGeminiStatus,
   testGeminiApiKey,
+  testApiOverrideConnection,
   getPreferredGeminiModel,
   setPreferredGeminiModel,
   GEMINI_MODEL_OPTIONS,
 } from '../utils/geminiClient';
+import {
+  ApiOverrideProvider,
+  PROVIDER_PRESETS,
+  handleVersionTap,
+  getRemainingUnlockMs,
+  formatCountdownMmSs,
+  detectProviderVisionSupport,
+  getApiOverrideConfig,
+  saveApiOverrideConfig,
+  clearApiOverrideConfig,
+  getStoredUnlockExpiresAt,
+  setStoredUnlockExpiresAt,
+  sanitizeApiKey,
+} from '../utils/apiOverride';
 
 interface SyncBackupModalProps {
   isOpen: boolean;
@@ -84,16 +101,58 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [isTestingAi, setIsTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [selectedAiModel, setSelectedAiModel] = useState<string>(() => getPreferredGeminiModel());
-  const [apiKeyInput, setApiKeyInput] = useState<string>(() => getGeminiApiKey());
+  const [serverAiActive, setServerAiActive] = useState<boolean>(() => hasGeminiApiKey());
 
   const [isExportingSource, setIsExportingSource] = useState(false);
   const [sourceExportMsg, setSourceExportMsg] = useState<string | null>(null);
   const [showSkillPreview, setShowSkillPreview] = useState(false);
   const [skillPreviewText, setSkillPreviewText] = useState<string>('');
 
+  // Hidden Free API Override (7-tap version unlock + 10-minute auto-lock)
+  const [versionTapCount, setVersionTapCount] = useState(0);
+  const [versionTapHint, setVersionTapHint] = useState<string | null>(null);
+  const [overrideExpiresAt, setOverrideExpiresAt] = useState<number | null>(() => {
+    const stored = getStoredUnlockExpiresAt();
+    return stored && getRemainingUnlockMs(stored) > 0 ? stored : null;
+  });
+  const [overrideRemainingMs, setOverrideRemainingMs] = useState<number>(() => {
+    const stored = getStoredUnlockExpiresAt();
+    return getRemainingUnlockMs(stored);
+  });
+
+  const initialOverride = getApiOverrideConfig();
+  const [overrideProvider, setOverrideProvider] = useState<ApiOverrideProvider>(
+    initialOverride?.provider || 'google_gemini'
+  );
+  const [overrideBaseUrl, setOverrideBaseUrl] = useState<string>(
+    initialOverride?.baseUrl ?? PROVIDER_PRESETS.google_gemini.baseUrl
+  );
+  const [overrideModel, setOverrideModel] = useState<string>(
+    initialOverride?.model ?? PROVIDER_PRESETS.google_gemini.defaultModel
+  );
+  const [overrideApiKey, setOverrideApiKey] = useState<string>(
+    initialOverride?.apiKey || ''
+  );
+  const [overrideEnabled, setOverrideEnabled] = useState<boolean>(
+    Boolean(initialOverride?.enabled)
+  );
+  const [isActivatingOverride, setIsActivatingOverride] = useState(false);
+  const [overrideStatus, setOverrideStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
+
+  const lockAndResetOverridePanel = () => {
+    setOverrideExpiresAt(null);
+    setOverrideRemainingMs(0);
+    setStoredUnlockExpiresAt(null);
+    setVersionTapCount(0);
+    setVersionTapHint(null);
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -103,10 +162,60 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setAiTestResult(null);
       setSourceExportMsg(null);
       setSelectedAiModel(getPreferredGeminiModel());
-      setApiKeyInput(getGeminiApiKey());
+      setServerAiActive(hasGeminiApiKey());
+      checkServerGeminiStatus()
+        .then((s) => {
+          if (s.ok) setServerAiActive(s.configured || hasGeminiApiKey());
+        })
+        .catch(() => {});
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
+
+      const storedExpiry = getStoredUnlockExpiresAt();
+      const rem = getRemainingUnlockMs(storedExpiry);
+      if (storedExpiry && rem > 0) {
+        setOverrideExpiresAt(storedExpiry);
+        setOverrideRemainingMs(rem);
+      } else {
+        setStoredUnlockExpiresAt(null);
+        setOverrideExpiresAt(null);
+        setOverrideRemainingMs(0);
+        setVersionTapCount(0);
+        setVersionTapHint(null);
+      }
     }
   }, [isOpen, initialTab]);
+
+  // Live 1-second countdown + automatic lock & reset on expiry or visibilitychange/app resume
+  useEffect(() => {
+    if (!overrideExpiresAt) {
+      setOverrideRemainingMs(0);
+      return;
+    }
+
+    const syncRemaining = () => {
+      const rem = getRemainingUnlockMs(overrideExpiresAt, Date.now());
+      if (rem <= 0) {
+        lockAndResetOverridePanel();
+      } else {
+        setOverrideRemainingMs(rem);
+      }
+    };
+
+    syncRemaining();
+    const intervalId = setInterval(syncRemaining, 1000);
+    const handleResumeCheck = () => {
+      syncRemaining();
+    };
+
+    document.addEventListener('visibilitychange', handleResumeCheck);
+    window.addEventListener('focus', handleResumeCheck);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      window.removeEventListener('focus', handleResumeCheck);
+    };
+  }, [overrideExpiresAt]);
 
   if (!isOpen) return null;
 
@@ -627,21 +736,21 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </div>
               </div>
 
-              {/* Gemini 3.8 Flash AI Status, Model Selector & Test Card */}
+              {/* Server-Side Gemini AI Status, Model Selector & Connection Test Card */}
               <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-teal-700 shrink-0" />
                     <div>
                       <div className="text-xs font-bold text-slate-900">
-                        Gemini 3.8 Flash Vision &amp; Smart Assistant
+                        Gemini AI Vision &amp; Smart Assistant
                       </div>
                       <div className="text-[11px] text-slate-600">
-                        Handwritten Hindi kirana bill scanner &amp; live Ask AI chat
+                        Handwritten Hindi kirana bill scanner &amp; live streaming Ask AI
                       </div>
                     </div>
                   </div>
-                  {hasGeminiApiKey() ? (
+                  {serverAiActive ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-black shrink-0">
                       <span>✨ Gemini AI Active</span>
                     </span>
@@ -664,76 +773,57 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                   </div>
                 )}
 
-                <div className="space-y-2 pt-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                      🔑 Gemini API Key (AQ... or AIza... - Saved Locally on Device)
+                      AI Model (मॉडल चुनें)
                     </label>
                     <input
                       type="text"
-                      value={apiKeyInput}
+                      list="gemini-model-options"
+                      value={selectedAiModel}
                       onChange={(e) => {
-                        setApiKeyInput(e.target.value);
-                        setGeminiApiKey(e.target.value);
+                        setSelectedAiModel(e.target.value);
+                        setPreferredGeminiModel(e.target.value);
                       }}
-                      placeholder="AQ.Ab8... or AIzaSy... (Paste your Gemini API key)"
-                      aria-label="Gemini API Key"
+                      placeholder="gemini-4-hydrogen"
+                      aria-label="AI Model"
                       className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
                     />
+                    <datalist id="gemini-model-options">
+                      {GEMINI_MODEL_OPTIONS.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                        AI Model (मॉडल चुनें)
-                      </label>
-                      <input
-                        type="text"
-                        list="gemini-model-options"
-                        value={selectedAiModel}
-                        onChange={(e) => {
-                          setSelectedAiModel(e.target.value);
-                          setPreferredGeminiModel(e.target.value);
-                        }}
-                        placeholder="gemini-3.8-flash"
-                        aria-label="AI Model"
-                        className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
-                      />
-                      <datalist id="gemini-model-options">
-                        {GEMINI_MODEL_OPTIONS.map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
-                    </div>
-
-                    <div className="flex flex-col justify-end">
-                      <button
-                        type="button"
-                        disabled={isTestingAi}
-                        onClick={async () => {
-                          setIsTestingAi(true);
-                          setAiTestResult(null);
-                          if (apiKeyInput.trim()) {
-                            setGeminiApiKey(apiKeyInput.trim());
-                          }
-                          const res = await testGeminiApiKey(
-                            LocalStorageDB.getLanguage(),
-                            selectedAiModel
-                          );
-                          if (res.modelUsed) {
-                            setSelectedAiModel(res.modelUsed);
-                          }
-                          setAiTestResult(res);
-                          setIsTestingAi(false);
-                        }}
-                        className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>
-                          {isTestingAi ? 'Testing...' : 'Test API Key (जांचें)'}
-                        </span>
-                      </button>
-                    </div>
+                  <div className="flex flex-col justify-end">
+                    <button
+                      type="button"
+                      disabled={isTestingAi}
+                      onClick={async () => {
+                        setIsTestingAi(true);
+                        setAiTestResult(null);
+                        const res = await testGeminiApiKey(
+                          LocalStorageDB.getLanguage(),
+                          selectedAiModel
+                        );
+                        if (res.modelUsed) {
+                          setSelectedAiModel(res.modelUsed);
+                        }
+                        if (res.ok) {
+                          setServerAiActive(true);
+                        }
+                        setAiTestResult(res);
+                        setIsTestingAi(false);
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {isTestingAi ? 'Testing...' : 'Test AI Connection (जांचें)'}
+                      </span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1036,6 +1126,283 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 >
                   Open Backup
                 </button>
+              </div>
+
+              {/* Hidden Free API Override Panel (Unlocked for 10 minutes after 7 taps on App Version) */}
+              {overrideExpiresAt !== null && overrideRemainingMs > 0 && (() => {
+                const visionInfo = detectProviderVisionSupport(
+                  overrideProvider,
+                  overrideModel
+                );
+                const preset = PROVIDER_PRESETS[overrideProvider];
+                return (
+                  <div
+                    data-testid="hidden-api-override-panel"
+                    className="p-4 rounded-xl bg-slate-900 text-slate-100 border-2 border-teal-500/70 shadow-lg space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-700/80 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <Terminal className="w-4 h-4 text-teal-400 shrink-0" />
+                        <div>
+                          <div className="text-xs font-black text-white">
+                            Hidden Free API Override
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {overrideEnabled
+                              ? `Active: ${preset.label} (${overrideModel || preset.defaultModel})`
+                              : 'Configure custom free endpoint & key'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          data-testid="override-countdown-timer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-mono font-black text-teal-300"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>{formatCountdownMmSs(overrideRemainingMs)}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={lockAndResetOverridePanel}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          Lock &amp; Reset
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Provider Tabs */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['google_gemini', 'openrouter', 'custom'] as ApiOverrideProvider[]).map(
+                        (prov) => (
+                          <button
+                            key={prov}
+                            type="button"
+                            onClick={() => {
+                              setOverrideProvider(prov);
+                              setOverrideBaseUrl(PROVIDER_PRESETS[prov].baseUrl);
+                              setOverrideModel(PROVIDER_PRESETS[prov].defaultModel);
+                              if (prov === 'custom') {
+                                setOverrideApiKey('');
+                              }
+                              setOverrideStatus(null);
+                            }}
+                            className={`py-2 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer text-center ${
+                              overrideProvider === prov
+                                ? 'bg-teal-500 text-slate-950 border-teal-400'
+                                : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                            }`}
+                          >
+                            {PROVIDER_PRESETS[prov].label}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    {/* Vision vs Text/Chat Capability Badge */}
+                    <div
+                      className={`px-3 py-2 rounded-lg border text-[11px] flex items-start gap-2 ${
+                        visionInfo.supportsVision
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                          : 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-black">
+                          Capability: {visionInfo.badgeText}
+                        </div>
+                        <div className="text-[10px] opacity-90">
+                          {visionInfo.description}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Base URL, Model, and API Key */}
+                    <div className="space-y-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Base URL
+                        </label>
+                        <input
+                          type="text"
+                          value={overrideBaseUrl}
+                          onChange={(e) => setOverrideBaseUrl(e.target.value)}
+                          placeholder={
+                            overrideProvider === 'custom'
+                              ? 'https://your-endpoint.example.com/v1'
+                              : preset.baseUrl
+                          }
+                          aria-label="Override Base URL"
+                          className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                            Model ID
+                          </label>
+                          <input
+                            type="text"
+                            value={overrideModel}
+                            onChange={(e) => setOverrideModel(e.target.value)}
+                            placeholder={
+                              overrideProvider === 'custom'
+                                ? 'model-id'
+                                : preset.defaultModel
+                            }
+                            aria-label="Override Model ID"
+                            className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                            API Key
+                          </label>
+                          <input
+                            type="text"
+                            value={overrideApiKey}
+                            onChange={(e) => setOverrideApiKey(e.target.value)}
+                            placeholder={preset.apiKeyPlaceholder}
+                            aria-label="Override API Key"
+                            className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <p className="text-[10px] text-slate-400">
+                        {preset.helperNote}
+                      </p>
+                    </div>
+
+                    {overrideStatus && (
+                      <div
+                        data-testid="override-status-banner"
+                        className={`p-2.5 rounded-lg text-xs font-bold border break-words ${
+                          overrideStatus.ok
+                            ? 'bg-emerald-950/70 border-emerald-500 text-emerald-200'
+                            : 'bg-rose-950/70 border-rose-500 text-rose-200'
+                        }`}
+                      >
+                        {overrideStatus.message}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isActivatingOverride}
+                        onClick={async () => {
+                          setOverrideStatus(null);
+                          setAiTestResult(null);
+                          setImportStatus(null);
+                          setIsActivatingOverride(true);
+
+                          const trimmedKey = sanitizeApiKey(overrideApiKey);
+                          setOverrideApiKey(trimmedKey);
+
+                          const saved = saveApiOverrideConfig({
+                            enabled: true,
+                            provider: overrideProvider,
+                            baseUrl: overrideBaseUrl,
+                            model: overrideModel,
+                            apiKey: trimmedKey,
+                          });
+                          setOverrideEnabled(true);
+
+                          if (overrideProvider === 'google_gemini') {
+                            setSelectedAiModel(saved.model);
+                          }
+
+                          const testRes = await testApiOverrideConnection(
+                            saved,
+                            LocalStorageDB.getLanguage()
+                          );
+
+                          if (
+                            testRes.ok &&
+                            testRes.modelUsed &&
+                            testRes.modelUsed !== saved.model
+                          ) {
+                            saveApiOverrideConfig({
+                              ...saved,
+                              model: testRes.modelUsed,
+                            });
+                            setOverrideModel(testRes.modelUsed);
+                            if (overrideProvider === 'google_gemini') {
+                              setSelectedAiModel(testRes.modelUsed);
+                            }
+                          }
+
+                          setOverrideStatus({
+                            ok: testRes.ok,
+                            message: testRes.message,
+                          });
+                          setIsActivatingOverride(false);
+                        }}
+                        className="flex-1 py-2.5 px-3 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 text-xs font-black transition-colors cursor-pointer"
+                      >
+                        {isActivatingOverride
+                          ? 'Testing & Activating...'
+                          : 'Save & Activate'}
+                      </button>
+
+                      {overrideEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearApiOverrideConfig();
+                            setOverrideEnabled(false);
+                            setSelectedAiModel(getPreferredGeminiModel());
+                            setOverrideStatus({
+                              ok: true,
+                              message: 'Override disabled. Using default app settings.',
+                            });
+                          }}
+                          className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          Disable
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* App / Android Version Label (7-Tap Secret Unlock Trigger) */}
+              <div className="pt-2 text-center space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (overrideExpiresAt && getRemainingUnlockMs(overrideExpiresAt) > 0) {
+                      return;
+                    }
+                    const outcome = handleVersionTap(versionTapCount, Date.now());
+                    setVersionTapCount(outcome.nextTapCount);
+                    setVersionTapHint(outcome.hint);
+                    if (outcome.unlocked && outcome.expiresAt) {
+                      setOverrideExpiresAt(outcome.expiresAt);
+                      setOverrideRemainingMs(
+                        getRemainingUnlockMs(outcome.expiresAt, Date.now())
+                      );
+                      setStoredUnlockExpiresAt(outcome.expiresAt);
+                      setOverrideStatus(null);
+                    }
+                  }}
+                  aria-label="App Android Version"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-mono text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer select-none"
+                >
+                  <span>Hisab Kitab v1.0.0 • Android Build</span>
+                </button>
+                {versionTapHint && (
+                  <p className="text-[11px] font-medium text-teal-700">
+                    {versionTapHint}
+                  </p>
+                )}
               </div>
             </div>
           )}
