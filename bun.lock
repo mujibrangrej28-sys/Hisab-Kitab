@@ -6,6 +6,7 @@
       "name": "react-example",
       "dependencies": {
         "@capacitor-community/speech-recognition": "^6.0.1",
+        "@capacitor-community/text-to-speech": "^6.0.0",
         "@capacitor/android": "^6.0.0",
         "@capacitor/app": "^6.0.0",
         "@capacitor/cli": "^6.0.0",
@@ -225,6 +226,8 @@
     "@babel/types": ["@babel/types@7.29.14", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.14", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-UjI/dKmwJwT9pOszJitq2G6EObZPnsZUfdCr92z2TlF3EZK9J3EdfOKUrCzHl6wFthbzwhzl1Soc/UIwxRiq6w=="],
 
     "@capacitor-community/speech-recognition": ["@capacitor-community/speech-recognition@6.0.1", "", { "peerDependencies": { "@capacitor/core": "^6.0.0" } }, "sha512-/SBP+AbW9k9AWv8UEhPoIy10DvRIJV490oPswSwmY7bQdl43XYSZAG3iIABU6CfPRm0PZoIyeSco34J8vaqf2w=="],
+
+    "@capacitor-community/text-to-speech": ["@capacitor-community/text-to-speech@6.1.0", "", { "peerDependencies": { "@capacitor/core": ">=7.0.0" } }, "sha512-K9kbQm7BEkUGhZQYMrPaLfHTbOjQPtXZyQTtZxR+lNJyl1pbSFWwRmK3PCIa5C5M2HLf3iPgj/vTaMvMxlk1Ag=="],
 
     "@capacitor/android": ["@capacitor/android@6.2.3", "", { "peerDependencies": { "@capacitor/core": "^6.2.0" } }, "sha512-1x7HUUy5XdQUmAwkMcI8qz0pAmSDXGHVq0XVdCvFswqbE74VGxRuGeo7hUGcgQUWkmqXkVWzMSlAm3Z8NrmQjA=="],
 

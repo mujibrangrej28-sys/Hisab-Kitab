@@ -623,3 +623,132 @@ test('cleanTextForSpeech normalizes Hindi & English TTS text, detects Devanagari
   resetBotSpeechForTest();
 });
 
+test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en-IN detection, error reporting, and Web Speech fallback', async () => {
+  const {
+    speakText,
+    stopSpeaking,
+    getTtsEngineLabel,
+    setTtsEngineOverridesForTest,
+    resetTtsEngineForTest,
+  } = await import('./ttsEngine');
+
+  const events: string[] = [];
+  const nativeCalls: Array<{
+    text: string;
+    lang?: string;
+    rate?: number;
+    pitch?: number;
+    volume?: number;
+    category?: string;
+  }> = [];
+  let nativeStopCount = 0;
+  let webCancelCount = 0;
+  let shouldThrowNative = false;
+
+  class MockUtterance {
+    text: string;
+    lang = '';
+    rate = 1;
+    pitch = 1;
+    volume = 1;
+    voice: SpeechSynthesisVoice | null = null;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: ((ev: Event & { error?: string }) => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = MockUtterance;
+
+  const spokenWeb: Array<{ text: string; lang: string; rate: number }> = [];
+  (globalThis as Record<string, unknown>).window = {
+    speechSynthesis: {
+      getVoices: () => [
+        { name: 'Google हिन्दी', lang: 'hi-IN', voiceURI: 'hi-google' },
+        { name: 'Google India English', lang: 'en-IN', voiceURI: 'en-in-google' },
+      ],
+      addEventListener: () => {},
+      onvoiceschanged: null,
+      resume: () => {},
+      cancel: () => {
+        webCancelCount += 1;
+      },
+      speak: (u: MockUtterance) => {
+        spokenWeb.push({ text: u.text, lang: u.lang, rate: u.rate });
+        u.onstart?.();
+        u.onend?.();
+      },
+    },
+  };
+
+  setTtsEngineOverridesForTest({
+    isNative: true,
+    nativePlugin: {
+      stop: async () => {
+        nativeStopCount += 1;
+      },
+      speak: async (opts) => {
+        if (shouldThrowNative) {
+          throw new Error('TTS engine unavailable on device');
+        }
+        nativeCalls.push(opts);
+      },
+    },
+  });
+
+  try {
+    assert.equal(getTtsEngineLabel(), 'Native Android TTS');
+
+    const okHi = await speakText('✅ ₹500 दूध कैश जुड़ गया [[CMD:{"type":"ADD"}]]', {
+      onStart: () => events.push('start'),
+      onEnd: () => events.push('end'),
+      onError: (err) => events.push(`error:${err}`),
+    });
+
+    assert.equal(okHi, true);
+    assert.ok(nativeStopCount >= 2);
+    assert.equal(nativeCalls.length, 1);
+    assert.equal(nativeCalls[0].lang, 'hi-IN');
+    assert.equal(nativeCalls[0].rate, 0.95);
+    assert.equal(nativeCalls[0].pitch, 1.0);
+    assert.equal(nativeCalls[0].volume, 1.0);
+    assert.equal(nativeCalls[0].category, 'ambient');
+    assert.match(nativeCalls[0].text, /500 रुपये/);
+    assert.deepEqual(events, ['start', 'end']);
+
+    // Native error -> reports exact error to onError and falls back to Web Speech
+    shouldThrowNative = true;
+    const errEvents: string[] = [];
+    const okFallback = await speakText('Your balance is ₹1,200.', {
+      onStart: () => errEvents.push('start'),
+      onEnd: () => errEvents.push('end'),
+      onError: (err) => errEvents.push(`err:${err}`),
+    });
+    assert.equal(okFallback, true);
+    assert.ok(errEvents.includes('err:TTS engine unavailable on device'));
+    assert.equal(spokenWeb.length, 1);
+    assert.equal(spokenWeb[0].lang, 'en-IN');
+    assert.equal(spokenWeb[0].rate, 0.94);
+
+    // stopSpeaking calls BOTH native stop & web cancel
+    const prevNativeStops = nativeStopCount;
+    const prevWebCancels = webCancelCount;
+    stopSpeaking();
+    assert.equal(nativeStopCount, prevNativeStops + 1);
+    assert.equal(webCancelCount, prevWebCancels + 1);
+
+    // Web platform label & speechSynthesis path
+    setTtsEngineOverridesForTest({ isNative: false });
+    assert.equal(getTtsEngineLabel(), 'Web Speech API');
+    const okWebDirect = await speakText('नमस्ते, हिसाब किताब की आवाज़ चालू है');
+    assert.equal(okWebDirect, true);
+    assert.equal(spokenWeb[spokenWeb.length - 1].lang, 'hi-IN');
+    assert.equal(spokenWeb[spokenWeb.length - 1].rate, 0.94);
+  } finally {
+    resetTtsEngineForTest();
+    resetBotSpeechForTest();
+  }
+});
+
+

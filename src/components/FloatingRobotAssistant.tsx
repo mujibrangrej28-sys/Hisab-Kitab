@@ -37,14 +37,17 @@ import {
 } from '../utils/botProfile';
 import {
   unlockSpeechSynthesis,
-  speakBotReply,
-  stopAllSpeech,
   initSpeechVoices,
   getSelectableBotVoices,
   getSavedBotVoice,
   saveBotVoice,
   getVoiceId,
 } from '../utils/botSpeech';
+import {
+  speakText,
+  stopSpeaking,
+  getTtsEngineLabel,
+} from '../utils/ttsEngine';
 import { RobotFace } from './RobotFace';
 import { startVoiceRecognition } from '../utils/voiceInput';
 
@@ -136,6 +139,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() =>
     getSelectableBotVoices()
   );
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const ttsEngineLabel = getTtsEngineLabel();
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -207,7 +212,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       setIsListening(false);
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
-      stopAllSpeech();
+      stopSpeaking();
       setIsSpeaking(false);
       setShowCustomizer(false);
     }
@@ -233,15 +238,29 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     return () => {
       stopMicRef.current?.();
       streamAbortRef.current?.abort();
-      stopAllSpeech();
+      stopSpeaking();
     };
   }, []);
 
   const triggerAutoSpeakIfEnabled = (replyText: string) => {
     if (!autoSpeak || !replyText.trim()) return;
-    speakBotReply(replyText, {
+    setVoiceError(null);
+    void speakText(replyText, {
+      preferredVoiceId: selectedVoiceId,
       onStart: () => setIsSpeaking(true),
       onEnd: () => setIsSpeaking(false),
+      onError: (err) => setVoiceError(err),
+    });
+  };
+
+  const handleReplayMessage = (replyText: string) => {
+    if (!replyText.trim()) return;
+    setVoiceError(null);
+    void speakText(replyText, {
+      preferredVoiceId: selectedVoiceId,
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+      onError: (err) => setVoiceError(err),
     });
   };
 
@@ -251,7 +270,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     setIsListening(false);
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
-    stopAllSpeech();
+    stopSpeaking();
     setIsSpeaking(false);
     setShowCustomizer(false);
     onClose();
@@ -262,7 +281,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     setAutoSpeak(next);
     saveBotAutoSpeak(next);
     if (!next) {
-      stopAllSpeech();
+      stopSpeaking();
       setIsSpeaking(false);
     } else {
       unlockSpeechSynthesis();
@@ -479,7 +498,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     stopMicRef.current?.();
     stopMicRef.current = null;
     setIsListening(false);
-    stopAllSpeech();
+    stopSpeaking();
     setIsSpeaking(false);
     unlockSpeechSynthesis();
 
@@ -661,7 +680,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   };
 
   const startInstantVoiceCommand = async () => {
-    stopAllSpeech();
+    stopSpeaking();
     setIsSpeaking(false);
     unlockSpeechSynthesis();
     setIsListening(true);
@@ -692,7 +711,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   };
 
   const handleSideMicTap = () => {
-    stopAllSpeech();
+    stopSpeaking();
     setIsSpeaking(false);
     unlockSpeechSynthesis();
     setShowCustomizer(false);
@@ -704,7 +723,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 
   const handleToggleMic = async () => {
     // Echo prevention: immediately stop any active bot voice before recording
-    stopAllSpeech();
+    stopSpeaking();
     setIsSpeaking(false);
     unlockSpeechSynthesis();
 
@@ -1055,14 +1074,22 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   </div>
                 </div>
 
-                {/* Voice / आवाज़ Selector */}
-                <div data-testid="bot-voice-selector-section" className="space-y-1">
-                  <label
-                    htmlFor="hisab-bot-voice-select"
-                    className="block text-[10px] font-bold text-slate-500"
-                  >
-                    Voice / आवाज़
-                  </label>
+                {/* Voice / आवाज़ Selector & Diagnostics */}
+                <div data-testid="bot-voice-selector-section" className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="hisab-bot-voice-select"
+                      className="block text-[10px] font-bold text-slate-500"
+                    >
+                      Voice / आवाज़
+                    </label>
+                    <span
+                      data-testid="bot-tts-engine-label"
+                      className="text-[10px] font-bold text-slate-600"
+                    >
+                      Engine: {ttsEngineLabel}
+                    </span>
+                  </div>
                   <div className="flex items-center gap-1.5">
                     <select
                       id="hisab-bot-voice-select"
@@ -1093,31 +1120,29 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       type="button"
                       data-testid="bot-voice-test-btn"
                       onClick={() => {
+                        setVoiceError(null);
                         unlockSpeechSynthesis();
-                        const chosen = availableVoices.find(
-                          (v) =>
-                            getVoiceId(v) === selectedVoiceId ||
-                            v.name === selectedVoiceId
-                        );
-                        const chosenIsEnglish =
-                          chosen &&
-                          /^en/i.test(chosen.lang) &&
-                          !/^hi/i.test(chosen.lang);
-                        const sampleText = chosenIsEnglish
-                          ? 'Hello! Your total balance is ₹500.'
-                          : 'नमस्ते! आपका कुल बैलेंस ₹500 है।';
-                        speakBotReply(sampleText, {
+                        void speakText('नमस्ते, हिसाब किताब की आवाज़ चालू है', {
                           preferredVoiceId: selectedVoiceId,
-                          forceLang: chosenIsEnglish ? 'en-IN' : 'hi-IN',
+                          forceLang: 'hi-IN',
                           onStart: () => setIsSpeaking(true),
                           onEnd: () => setIsSpeaking(false),
+                          onError: (err) => setVoiceError(err),
                         });
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      🔊 Test
+                      🔊 Test Voice
                     </button>
                   </div>
+                  {voiceError && (
+                    <div
+                      data-testid="bot-voice-error-banner"
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold break-words"
+                    >
+                      {voiceError}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -1163,15 +1188,31 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                           <span>{m.text}</span>
                         </div>
 
-                        {m.sender === 'ai' && m.undoTx && !m.undoTx.undone && onDeleteTransaction && (
-                          <button
-                            type="button"
-                            onClick={() => handleUndoTransaction(m.id, m.undoTx!.id)}
-                            data-testid={`undo-tx-${m.id}`}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
-                          >
-                            <span>↩️ Undo</span>
-                          </button>
+                        {m.sender === 'ai' && (m.text !== '...' || (m.undoTx && !m.undoTx.undone)) && (
+                          <div className="flex items-center gap-1.5 pl-0.5">
+                            {m.text !== '...' && (
+                              <button
+                                type="button"
+                                onClick={() => handleReplayMessage(m.text)}
+                                data-testid={`replay-voice-${m.id}`}
+                                aria-label="Replay reply"
+                                title={lang === 'hi' ? 'फिर से सुनें' : 'Replay reply'}
+                                className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                              >
+                                <span>🔊</span>
+                              </button>
+                            )}
+                            {m.undoTx && !m.undoTx.undone && onDeleteTransaction && (
+                              <button
+                                type="button"
+                                onClick={() => handleUndoTransaction(m.id, m.undoTx!.id)}
+                                data-testid={`undo-tx-${m.id}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                              >
+                                <span>↩️ Undo</span>
+                              </button>
+                            )}
+                          </div>
                         )}
 
                         {m.pendingConfirm && !m.pendingConfirm.resolved && (
