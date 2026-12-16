@@ -28,6 +28,7 @@ import {
   setServerGeminiConfigured,
   isNativeAndroidApp,
   resolveDirectClientApiKey,
+  sanitizeApiKey,
   type AiProviderId,
   type HisabAiConfig,
 } from './apiOverride';
@@ -469,7 +470,28 @@ async function callDirectGeminiFallback(params: {
     };
   }
 
-  // Try OpenAI-compatible endpoint first, then standard REST :generateContent
+  // Try standard Google Gemini REST :generateContent?key=... FIRST
+  const restRes = await callDirectGeminiRestEndpoint({
+    baseUrl: params.baseUrl,
+    model: params.model,
+    apiKey: params.apiKey,
+    callParams: params.callParams,
+    signal: params.signal,
+  });
+  if (restRes.ok || params.signal.aborted) {
+    return restRes;
+  }
+
+  // Preserve real Gemini auth/validation errors (400/401/403) without masking them
+  if (
+    restRes.httpStatus &&
+    restRes.httpStatus >= 400 &&
+    restRes.httpStatus < 500 &&
+    restRes.httpStatus !== 404
+  ) {
+    return restRes;
+  }
+
   const openAiRes = await callOpenAiCompatibleEndpoint({
     provider: 'gemini',
     baseUrl: params.baseUrl,
@@ -478,22 +500,7 @@ async function callDirectGeminiFallback(params: {
     callParams: params.callParams,
     signal: params.signal,
   });
-  if (openAiRes.ok) {
-    return openAiRes;
-  }
-
-  if (params.signal.aborted) {
-    return openAiRes;
-  }
-
-  const restRes = await callDirectGeminiRestEndpoint({
-    baseUrl: params.baseUrl,
-    model: params.model,
-    apiKey: params.apiKey,
-    callParams: params.callParams,
-    signal: params.signal,
-  });
-  return restRes.ok ? restRes : restRes.error ? restRes : openAiRes;
+  return openAiRes.ok ? openAiRes : restRes.error ? restRes : openAiRes;
 }
 
 /**
@@ -595,11 +602,14 @@ export async function routeDirectAiRequest(
       return saveOutcome(directRes, 'direct');
     }
 
-    // Route 2: Standalone Android APK -> call direct Google Gemini immediately
+    // Route 2: Standalone Android APK OR user-entered custom Gemini key -> call direct Google Gemini REST immediately
     const directGeminiModel = resolveDirectGeminiModel(
-      configOverride?.model || stored.model
+      configOverride?.model !== undefined ? configOverride.model : stored.model
     );
-    if (isNativeAndroidApp()) {
+    const explicitUserKey = sanitizeApiKey(
+      configOverride?.apiKey !== undefined ? configOverride.apiKey : stored.apiKey
+    );
+    if (isNativeAndroidApp() || Boolean(explicitUserKey)) {
       const nativeRes = await callDirectGeminiFallback({
         baseUrl,
         model: directGeminiModel,
@@ -610,7 +620,7 @@ export async function routeDirectAiRequest(
       return saveOutcome(nativeRes, 'direct');
     }
 
-    // Route 3: Web Preview (`provider === 'gemini'`) -> AI Studio server route FIRST
+    // Route 3: Web Preview (`provider === 'gemini'` with no custom key entered) -> AI Studio server route FIRST
     const cleanBase64 = imageBase64
       ? imageBase64.includes(',')
         ? imageBase64.split(',')[1]
@@ -696,7 +706,7 @@ export async function routeDirectAiRequest(
       serverNotAvailable = true;
     }
 
-    if (serverNotAvailable && clientKey) {
+    if (serverNotAvailable) {
       const fallbackRes = await callDirectGeminiFallback({
         baseUrl,
         model: directGeminiModel,
@@ -960,12 +970,15 @@ export async function streamFastHisabAi({
       return await fallbackNonStreaming();
     }
 
-    // Route 2: Standalone Android APK -> direct Gemini SSE immediately
-    if (isNativeAndroidApp()) {
+    // Route 2: Standalone Android APK OR user-entered custom Gemini key -> direct Gemini SSE immediately
+    const explicitUserKey = sanitizeApiKey(
+      configOverride?.apiKey !== undefined ? configOverride.apiKey : stored.apiKey
+    );
+    if (isNativeAndroidApp() || Boolean(explicitUserKey)) {
       return await streamDirectGeminiSse();
     }
 
-    // Route 3: Web Preview (`provider === 'gemini'`) -> Server `/api/gemini/stream` FIRST
+    // Route 3: Web Preview (`provider === 'gemini'` with no custom key entered) -> Server `/api/gemini/stream` FIRST
     let res: Response | null = null;
     let serverUnreachable = false;
     try {
@@ -1197,7 +1210,7 @@ export async function testDirectAiConnection(
     return {
       ok: true,
       modelUsed: usedModel,
-      message: `✅ Ready (${label} · ${usedModel})`,
+      message: `✅ Active (${label} · ${usedModel})`,
     };
   }
 

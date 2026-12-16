@@ -31,7 +31,9 @@ jobs:
       - name: Build Web Assets
         env:
           VITE_CONFIG_NATIVE_IGNORE_WARNING: true
+          VITE_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          printf 'VITE_GEMINI_API_KEY=%s\n' "${VITE_GEMINI_API_KEY}" > .env.production
           npm install --legacy-peer-deps
           npm run build
 

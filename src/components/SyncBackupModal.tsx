@@ -47,7 +47,11 @@ import {
   getStoredUnlockExpiresAt,
   setStoredUnlockExpiresAt,
   normalizeAiModel,
+  isNativeAndroidApp,
+  isAcceptableApiKey,
+  sanitizeApiKey,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_APK_GEMINI_MODEL,
   type HonestAiStatusDisplay,
 } from '../utils/apiOverride';
 import { parseCsvRows } from '../utils/coreFixes';
@@ -147,6 +151,10 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [overrideModel, setOverrideModel] = useState<string>(
     initialAiConfig.model
   );
+  const [overrideApiKey, setOverrideApiKey] = useState<string>(
+    initialAiConfig.apiKey || ''
+  );
+  const [showOverrideApiKey, setShowOverrideApiKey] = useState<boolean>(false);
   const [isActivatingOverride, setIsActivatingOverride] = useState(false);
   const [overrideStatus, setOverrideStatus] = useState<{
     ok: boolean;
@@ -177,6 +185,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setOverrideProvider(latestCfg.provider);
       setOverrideBaseUrl(latestCfg.baseUrl);
       setOverrideModel(latestCfg.model);
+      setOverrideApiKey(latestCfg.apiKey || '');
+      setShowOverrideApiKey(false);
       setHonestAiStatus(getHonestAiStatusDisplay());
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
 
@@ -1369,7 +1379,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                             onClick={() => {
                               setOverrideProvider(prov);
                               setOverrideBaseUrl(PROVIDER_PRESETS[prov].baseUrl);
-                              setOverrideModel(PROVIDER_PRESETS[prov].defaultModel);
+                              setOverrideModel(
+                                prov === 'gemini' && isNativeAndroidApp()
+                                  ? DEFAULT_APK_GEMINI_MODEL
+                                  : PROVIDER_PRESETS[prov].defaultModel
+                              );
                               setOverrideStatus(null);
                             }}
                             className={`py-2 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer text-center ${
@@ -1434,11 +1448,46 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           placeholder={
                             overrideProvider === 'custom'
                               ? 'model-id'
+                              : overrideProvider === 'gemini' && isNativeAndroidApp()
+                              ? DEFAULT_APK_GEMINI_MODEL
                               : preset.defaultModel
                           }
                           aria-label="Override Model ID"
                           className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
                         />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          API Key
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showOverrideApiKey ? 'text' : 'password'}
+                            value={overrideApiKey}
+                            onChange={(e) => setOverrideApiKey(e.target.value)}
+                            placeholder={
+                              overrideProvider === 'gemini'
+                                ? 'AIza... or AQ.... (saved locally for direct API)'
+                                : overrideProvider === 'openrouter'
+                                ? 'sk-or-v1-...'
+                                : 'API Key'
+                            }
+                            aria-label="Override API Key"
+                            data-testid="override-api-key-input"
+                            className="w-full pl-2.5 pr-10 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowOverrideApiKey((prev) => !prev)}
+                            aria-label={showOverrideApiKey ? 'Hide API Key' : 'Show API Key'}
+                            data-testid="toggle-override-api-key-visibility"
+                            className="absolute right-2 px-1 py-0.5 text-sm leading-none text-slate-300 hover:text-white cursor-pointer"
+                            title={showOverrideApiKey ? 'Hide API Key' : 'Show API Key'}
+                          >
+                            {showOverrideApiKey ? '🙈' : '👁️'}
+                          </button>
+                        </div>
                       </div>
 
                       <p className="text-[10px] text-slate-400">
@@ -1467,15 +1516,28 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           setOverrideStatus(null);
                           setAiTestResult(null);
                           setImportStatus(null);
+
+                          const cleanKey = sanitizeApiKey(overrideApiKey);
+                          if (cleanKey.length > 0 && !isAcceptableApiKey(cleanKey)) {
+                            setOverrideStatus({
+                              ok: false,
+                              message:
+                                'API Key must be longer than 10 characters (supports AQ., AIza, sk-or-).',
+                            });
+                            return;
+                          }
+
                           setIsActivatingOverride(true);
 
                           const saved = saveHisabAiConfig({
                             provider: overrideProvider,
                             baseUrl: overrideBaseUrl,
                             model: overrideModel,
+                            apiKey: cleanKey,
                           });
                           setOverrideModel(saved.model);
                           setOverrideBaseUrl(saved.baseUrl);
+                          setOverrideApiKey(saved.apiKey || '');
                           setSelectedAiModel(saved.model || DEFAULT_GEMINI_MODEL);
 
                           const testRes = await testDirectAiConnection(
@@ -1505,6 +1567,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           setOverrideProvider(def.provider);
                           setOverrideBaseUrl(def.baseUrl);
                           setOverrideModel(def.model);
+                          setOverrideApiKey(def.apiKey || '');
                           setSelectedAiModel(def.model);
                           setHonestAiStatus(getHonestAiStatusDisplay());
                           setOverrideStatus({

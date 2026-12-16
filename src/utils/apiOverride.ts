@@ -82,9 +82,14 @@ let inMemoryAiConfig: HisabAiConfig | null = null;
 let inMemoryAiStatus: HisabAiTestStatus | null = null;
 let inMemoryServerConfigured: boolean | null = null;
 let inMemoryNativeOverrideForTest: boolean | null = null;
+let inMemoryEnvKeyOverrideForTest: string | null | undefined = undefined;
 
 export function setNativePlatformForTest(isNative: boolean | null): void {
   inMemoryNativeOverrideForTest = isNative;
+}
+
+export function setEnvGeminiApiKeyForTest(key: string | null | undefined): void {
+  inMemoryEnvKeyOverrideForTest = key;
 }
 
 export function isNativeAndroidApp(): boolean {
@@ -138,6 +143,9 @@ export function normalizeAiModel(
   if (provider === 'gemini') {
     if (!trimmed || isInvalidOrDeprecatedModel(trimmed)) {
       return isNativeAndroidApp() ? DEFAULT_APK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
+    }
+    if (isNativeAndroidApp() && trimmed === DEFAULT_GEMINI_MODEL) {
+      return DEFAULT_APK_GEMINI_MODEL;
     }
     return trimmed;
   }
@@ -270,13 +278,36 @@ export function clearHisabAiConfig(): void {
   resetHisabAiToDefault();
 }
 
+export function getBuildTimeViteGeminiApiKey(): string {
+  if (inMemoryEnvKeyOverrideForTest !== undefined) {
+    return sanitizeApiKey(inMemoryEnvKeyOverrideForTest);
+  }
+  try {
+    if (typeof import.meta !== 'undefined') {
+      const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> }).env;
+      if (metaEnv && typeof metaEnv.VITE_GEMINI_API_KEY === 'string') {
+        return sanitizeApiKey(metaEnv.VITE_GEMINI_API_KEY);
+      }
+    }
+  } catch {
+    // ignore in non-Vite runtimes
+  }
+  return '';
+}
+
 export function resolveDirectClientApiKey(configOverride?: Partial<HisabAiConfig>): string {
   const overrideKey = sanitizeApiKey(configOverride?.apiKey);
   if (overrideKey) return overrideKey;
 
+  // 1. User-saved hisab_ai_config.apiKey from localStorage (trimmed)
   const storedKey = sanitizeApiKey(getHisabAiConfig().apiKey);
   if (storedKey) return storedKey;
 
+  // 2. Build-time environment variable import.meta.env.VITE_GEMINI_API_KEY (trimmed)
+  const viteEnvKey = getBuildTimeViteGeminiApiKey();
+  if (viteEnvKey) return viteEnvKey;
+
+  // 3. Optional Android native bridge fallback if provided
   try {
     if (typeof window !== 'undefined') {
       const bridge = (
@@ -369,6 +400,7 @@ export function resetInMemoryAiCacheForTest(): void {
   inMemoryAiStatus = null;
   inMemoryServerConfigured = null;
   inMemoryNativeOverrideForTest = null;
+  inMemoryEnvKeyOverrideForTest = undefined;
 }
 
 export interface VersionTapOutcome {
@@ -508,27 +540,36 @@ export function getHonestAiStatusDisplay(): HonestAiStatusDisplay {
     config.model || (isNative ? DEFAULT_APK_GEMINI_MODEL : DEFAULT_GEMINI_MODEL);
   const storedStatus = getHisabAiStatus();
 
+  const hasCustomUserKey = Boolean(sanitizeApiKey(config.apiKey));
+
   const baseProviderLabel =
     config.provider === 'openrouter'
       ? 'OpenRouter'
       : config.provider === 'custom'
       ? 'Custom AI'
-      : storedStatus?.routeMode === 'direct' || isNative
+      : storedStatus?.routeMode === 'direct' || isNative || hasCustomUserKey
       ? 'Google Gemini'
       : 'Server Gemini';
+
+  const statusModelMatches =
+    storedStatus?.model === model ||
+    (config.provider === 'gemini' &&
+      model === DEFAULT_GEMINI_MODEL &&
+      storedStatus?.model === DEFAULT_APK_GEMINI_MODEL);
 
   // If either the server route or a direct client route succeeded for the active provider/model -> Green Active/Ready
   if (
     storedStatus &&
     storedStatus.status === 'active' &&
     storedStatus.provider === config.provider &&
-    storedStatus.model === model
+    statusModelMatches
   ) {
+    const displayModel = storedStatus.model || model;
     return {
       connected: true,
-      badgeText: `Active (${baseProviderLabel} · ${model})`,
+      badgeText: `Active (${baseProviderLabel} · ${displayModel})`,
       providerLabel: baseProviderLabel,
-      model,
+      model: displayModel,
     };
   }
 
@@ -572,7 +613,7 @@ export function getHonestAiStatusDisplay(): HonestAiStatusDisplay {
     };
   }
 
-  if (!isNative && inMemoryServerConfigured === false) {
+  if (!isNative && !hasCustomUserKey && inMemoryServerConfigured === false) {
     const errMsg = 'Server GEMINI_API_KEY not configured (check Settings > Secrets)';
     return {
       connected: false,

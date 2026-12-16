@@ -233,16 +233,20 @@ test('findPreviousItemRate & computeShopAndItemSummary: returns previous rate hi
   assert.equal(summary.itemSummary[0].totalAmount, 300);
 });
 
-test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRouter/Custom directly, and APK/404 fallback to direct Gemini', async () => {
+test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRouter/Custom directly, and APK/404/custom-key to direct Gemini REST', async () => {
   const {
     getPreferredGeminiModel,
     setPreferredGeminiModel,
     callGeminiVisionAndChat,
     routeDirectAiRequest,
+    testDirectAiConnection,
   } = await import('./geminiClient');
   const {
     saveHisabAiConfig,
     setNativePlatformForTest,
+    setEnvGeminiApiKeyForTest,
+    resolveDirectClientApiKey,
+    isAcceptableApiKey,
     getHonestAiStatusDisplay,
     resetInMemoryAiCacheForTest,
   } = await import('./apiOverride');
@@ -257,6 +261,12 @@ test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRo
   };
   resetInMemoryAiCacheForTest();
   setNativePlatformForTest(false);
+
+  // Verify acceptable key formats (AQ., AIza, sk-or-)
+  assert.equal(isAcceptableApiKey('AQ.Ab8RN6I0Hf3W7vI7EGOLGO'), true);
+  assert.equal(isAcceptableApiKey('AIzaSyTestKey12345'), true);
+  assert.equal(isAcceptableApiKey('sk-or-v1-test-key-123'), true);
+  assert.equal(isAcceptableApiKey('short'), false);
 
   setPreferredGeminiModel('gemini-2.0-flash');
   assert.equal(getPreferredGeminiModel(), 'gemini-4-hydrogen');
@@ -294,6 +304,15 @@ test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRo
       );
     }
 
+    if (url.includes(':generateContent?key=')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'DIRECT_REST_OK' }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
     return new Response(
       JSON.stringify({
         choices: [{ message: { content: 'DIRECT_COMPAT_OK' } }],
@@ -303,7 +322,10 @@ test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRo
   }) as typeof fetch;
 
   try {
-    // Branch 1: Web Preview (`provider === 'gemini'`) -> /api/gemini/generate FIRST
+    // Branch 1: Web Preview (`provider === 'gemini'` with NO custom key entered) -> /api/gemini/generate FIRST
+    setEnvGeminiApiKeyForTest('AIzaSyEnvFallbackKey123456');
+    assert.equal(resolveDirectClientApiKey(), 'AIzaSyEnvFallbackKey123456');
+
     const resGemini = await callGeminiVisionAndChat({ prompt: 'ping' });
     assert.equal(resGemini.ok, true);
     assert.equal(resGemini.text, 'SERVER_GEMINI_OK');
@@ -318,36 +340,50 @@ test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRo
       provider: 'openrouter',
       baseUrl: 'https://openrouter.ai/api/v1',
       model: 'openrouter/free',
+      apiKey: 'sk-or-v1-test-openrouter-key',
     });
+    assert.equal(resolveDirectClientApiKey(), 'sk-or-v1-test-openrouter-key');
     const resOr = await routeDirectAiRequest({
       prompt: 'ping',
-      configOverride: { apiKey: 'test-or-runtime-token' },
     });
     assert.equal(resOr.ok, true);
     assert.equal(resOr.text, 'DIRECT_COMPAT_OK');
     assert.deepEqual(calledUrls, ['https://openrouter.ai/api/v1/chat/completions']);
 
-    // Branch 3: Capacitor Native APK -> direct Google Gemini with gemini-3.5-flash-lite fallback
+    // Branch 3: Capacitor Native APK with baked VITE_GEMINI_API_KEY (no localStorage key) -> direct Gemini REST
     calledUrls = [];
     saveHisabAiConfig({
       provider: 'gemini',
       model: 'gemini-4-hydrogen',
+      apiKey: '',
     });
     setNativePlatformForTest(true);
-    const resNative = await routeDirectAiRequest({
-      prompt: 'ping',
-      configOverride: { apiKey: 'test-native-runtime-token' },
-    });
+    setEnvGeminiApiKeyForTest('  AIzaSyNativeBakedKey999  ');
+    assert.equal(resolveDirectClientApiKey(), 'AIzaSyNativeBakedKey999');
+
+    const resNative = await routeDirectAiRequest({ prompt: 'ping' });
     assert.equal(resNative.ok, true);
-    assert.equal(resNative.text, 'DIRECT_COMPAT_OK');
+    assert.equal(resNative.text, 'DIRECT_REST_OK');
     assert.equal(resNative.modelUsed, 'gemini-3.5-flash-lite');
     assert.deepEqual(calledUrls, [
-      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AIzaSyNativeBakedKey999',
     ]);
     assert.equal(getHonestAiStatusDisplay().connected, true);
+    assert.match(getHonestAiStatusDisplay().badgeText, /^Active \(Google Gemini · gemini-3\.5-flash-lite\)/);
 
-    // Branch 4: Web Preview where /api/gemini/generate returns 404 -> falls back to direct Gemini
+    // Branch 3b: Both localStorage key AND VITE_GEMINI_API_KEY missing -> exact error
+    setEnvGeminiApiKeyForTest('');
+    assert.equal(resolveDirectClientApiKey(), '');
+    const resMissing = await routeDirectAiRequest({ prompt: 'ping' });
+    assert.equal(resMissing.ok, false);
+    assert.match(
+      resMissing.error || '',
+      /Direct Gemini fallback requires an API key in native runtime config/
+    );
+
+    // Branch 4: Web Preview where /api/gemini/generate returns 404 -> falls back to VITE_GEMINI_API_KEY direct REST
     setNativePlatformForTest(false);
+    setEnvGeminiApiKeyForTest('AIzaSyFallbackAfter404');
     calledUrls = [];
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
@@ -357,22 +393,38 @@ test('Hybrid AI Router: routes Web Preview to /api/gemini/generate first, OpenRo
       }
       return new Response(
         JSON.stringify({
-          choices: [{ message: { content: 'FALLBACK_AFTER_404_OK' } }],
+          candidates: [{ content: { parts: [{ text: 'FALLBACK_AFTER_404_OK' }] } }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }) as typeof fetch;
 
-    const resFallback404 = await routeDirectAiRequest({
-      prompt: 'ping',
-      configOverride: { apiKey: 'test-fallback-runtime-token' },
-    });
+    const resFallback404 = await routeDirectAiRequest({ prompt: 'ping' });
     assert.equal(resFallback404.ok, true);
     assert.equal(resFallback404.text, 'FALLBACK_AFTER_404_OK');
     assert.deepEqual(calledUrls, [
       '/api/gemini/generate',
-      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AIzaSyFallbackAfter404',
     ]);
+
+    // Branch 5: User pastes a custom key in Google Gemini tab -> Save & Test API hits direct :generateContent?key=... and shows Active
+    calledUrls = [];
+    const customTestRes = await testDirectAiConnection(
+      {
+        provider: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        model: 'gemini-3.5-flash-lite',
+        apiKey: 'AQ.Ab8RN6UserCustomKey123',
+      },
+      'hi'
+    );
+    assert.equal(customTestRes.ok, true);
+    assert.match(customTestRes.message, /Active \(Google Gemini · gemini-3\.5-flash-lite\)/);
+    assert.deepEqual(calledUrls, [
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=AQ.Ab8RN6UserCustomKey123',
+    ]);
+    assert.equal(resolveDirectClientApiKey(), 'AQ.Ab8RN6UserCustomKey123');
+    assert.match(getHonestAiStatusDisplay().badgeText, /^Active \(Google Gemini · gemini-3\.5-flash-lite\)/);
   } finally {
     globalThis.fetch = originalFetch;
     resetInMemoryAiCacheForTest();
