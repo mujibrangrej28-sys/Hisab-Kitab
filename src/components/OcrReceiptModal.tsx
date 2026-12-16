@@ -33,10 +33,12 @@ import {
 } from '../utils/localHisabAI';
 import {
   scanBillWithGeminiRace,
-  hasGeminiApiKey,
   getPreferredGeminiModel,
-  checkServerGeminiStatus,
 } from '../utils/geminiClient';
+import {
+  getHonestAiStatusDisplay,
+  type HonestAiStatusDisplay,
+} from '../utils/apiOverride';
 
 interface OcrReceiptModalProps {
   isOpen: boolean;
@@ -99,8 +101,10 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   const [showRawOcrBox, setShowRawOcrBox] = useState(false);
   const [rawOcrText, setRawOcrText] = useState('');
 
-  const geminiActive = hasGeminiApiKey();
-  const preferredModel = getPreferredGeminiModel();
+  const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
+    getHonestAiStatusDisplay()
+  );
+  const preferredModel = honestStatus.model || getPreferredGeminiModel();
 
   // Reset to clean blank state whenever the modal opens or closes
   useEffect(() => {
@@ -109,7 +113,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         scanAbortRef.current.abort();
         scanAbortRef.current = null;
       }
-      checkServerGeminiStatus().catch(() => {});
+      setHonestStatus(getHonestAiStatusDisplay());
       setIsScanning(false);
       setScanStepText('');
       setScanSubText('');
@@ -190,12 +194,12 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
     setIsScanning(true);
     setScanError(null);
     setScanStepText(
-      `Step 2: Gemini AI से पढ़ा जा रहा है (${preferredModel})...`
+      `Step 2: ${honestStatus.providerLabel} से पढ़ा जा रहा है (${preferredModel})...`
     );
     setScanSubText(
       isHi
         ? `फोटो तैयार (${kbSize} KB) • हिंदी/अंग्रेजी लिखावट और रकम निकाली जा रही है...`
-        : `Photo ready (${kbSize} KB) • Extracting items & prices with Gemini AI...`
+        : `Photo ready (${kbSize} KB) • Extracting items & prices with ${honestStatus.providerLabel}...`
     );
 
     let hardTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -259,6 +263,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       );
     } finally {
       if (hardTimeoutId) clearTimeout(hardTimeoutId);
+      setHonestStatus(getHonestAiStatusDisplay());
       setIsScanning(false);
       setScanStepText('');
       setScanSubText('');
@@ -552,11 +557,16 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
                   {isHi ? 'स्मार्ट AI बिल स्कैनर' : 'Smart AI Bill Scanner'}
                 </h3>
-                {geminiActive && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
-                    <span>✨ {preferredModel} (Live Vision)</span>
-                  </span>
-                )}
+                <span
+                  data-testid="ocr-ai-status-badge"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black max-w-full truncate ${
+                    honestStatus.connected
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-rose-100 text-rose-800 border-rose-300'
+                  }`}
+                >
+                  <span className="truncate">{honestStatus.badgeText}</span>
+                </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {isHi

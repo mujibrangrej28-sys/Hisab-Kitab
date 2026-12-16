@@ -6,9 +6,13 @@ import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
 import {
   askGeminiHisabAssistant,
-  hasGeminiApiKey,
-  checkServerGeminiStatus,
 } from '../utils/geminiClient';
+import {
+  getHonestAiStatusDisplay,
+  resolveEffectiveApiKey,
+  isAcceptableApiKey,
+  type HonestAiStatusDisplay,
+} from '../utils/apiOverride';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -47,7 +51,9 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   const [isSending, setIsSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const geminiActive = hasGeminiApiKey();
+  const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
+    getHonestAiStatusDisplay()
+  );
 
   const buildWelcomeMessage = (wsName: string, currentLang: Language): ChatMessage => ({
     id: 'welcome',
@@ -76,7 +82,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   // Auto-scroll to latest message when opened or when messages change
   useEffect(() => {
     if (isOpen) {
-      checkServerGeminiStatus().catch(() => {});
+      setHonestStatus(getHonestAiStatusDisplay());
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isOpen]);
@@ -387,8 +393,9 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     const aiMsgId = `a-${Date.now() + 1}`;
     setQuestion('');
 
-    // Primary Path: Call real Gemini 3.8 Flash if key is detected and device is online
-    if (geminiActive && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    // Primary Path: Call configured Direct Client-Side AI Router if key is set and device is online
+    const hasConfiguredKey = isAcceptableApiKey(resolveEffectiveApiKey());
+    if (hasConfiguredKey && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       setIsSending(true);
       setMessages((prev) => [
         ...prev,
@@ -396,7 +403,10 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         {
           id: aiMsgId,
           sender: 'ai',
-          text: lang === 'hi' ? '✨ Gemini AI सोच रहा है...' : '✨ Gemini AI is thinking...',
+          text:
+            lang === 'hi'
+              ? `✨ ${honestStatus.providerLabel} सोच रहा है...`
+              : `✨ ${honestStatus.providerLabel} is thinking...`,
         },
       ]);
 
@@ -490,6 +500,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
         );
       } finally {
+        setHonestStatus(getHonestAiStatusDisplay());
         setIsSending(false);
       }
       return;
@@ -534,16 +545,21 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
                 <h3 className="text-sm font-bold text-slate-900 truncate">
                   {lang === 'hi' ? 'Ask AI · स्मार्ट हिसाब चैट' : 'Ask AI · Smart Hisab Assistant'}
                 </h3>
-                {geminiActive && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
-                    <span>✨ Gemini AI Active</span>
-                  </span>
-                )}
+                <span
+                  data-testid="ask-ai-status-badge"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black max-w-full truncate ${
+                    honestStatus.connected
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-rose-100 text-rose-800 border-rose-300'
+                  }`}
+                >
+                  <span className="truncate">{honestStatus.badgeText}</span>
+                </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {lang === 'hi'
-                  ? `सक्रिय खाता: ${workspace.name} (Gemini 4 Hydrogen + स्मार्ट कमांड)`
-                  : `Scoped to ${workspace.name} Space · Gemini 4 Hydrogen`}
+                  ? `सक्रिय खाता: ${workspace.name} · ${honestStatus.providerLabel} (${honestStatus.model})`
+                  : `Scoped to ${workspace.name} Space · ${honestStatus.providerLabel} (${honestStatus.model})`}
               </p>
             </div>
           </div>

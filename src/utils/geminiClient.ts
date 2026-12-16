@@ -1,8 +1,11 @@
 /**
- * Server-Backed Gemini Client (`src/utils/geminiClient.ts`)
- * - All Gemini SDK calls (generateContent, SSE generateContentStream, and Live API WebSocket)
- *   execute on the backend (`server.ts`) using server-managed credentials.
- * - Zero API keys or direct `generativelanguage.googleapis.com` fetches exist in the browser.
+ * Direct Client-Side AI Router (`src/utils/geminiClient.ts`)
+ * - Works identically in Web Browser and standalone Android APK (WebView) with zero `/api/...` server dependency.
+ * - Routes requests directly according to `localStorage.getItem('hisab_ai_config')`:
+ *   - Google Gemini: POST ${baseUrl}/models/${model}:generateContent?key=${apiKey}
+ *   - OpenRouter / Custom: POST ${baseUrl}/chat/completions with Authorization: Bearer ${apiKey}
+ * - Fallback key source: `import.meta.env.VITE_GEMINI_API_KEY` when `hisab_ai_config.apiKey` is empty.
+ * - Never uses invalid model `gemini-4-hydrogen` (auto-migrates to `gemini-2.5-flash`).
  */
 
 import { ItemizedLineItem, ItemUnit, Language } from '../types';
@@ -11,11 +14,20 @@ import {
   calculateRateFromPrice,
 } from './localHisabAI';
 import {
-  getApiOverrideConfig,
-  saveApiOverrideConfig,
-  detectProviderVisionSupport,
+  DEFAULT_GEMINI_MODEL,
   PROVIDER_PRESETS,
+  getHisabAiConfig,
+  saveHisabAiConfig,
+  resolveEffectiveApiKey,
+  isAcceptableApiKey,
+  normalizeAiModel,
+  saveHisabAiStatus,
+  getHonestAiStatusDisplay,
+  detectProviderVisionSupport,
+  sanitizeApiKey,
+  type HisabAiConfig,
   type ApiOverrideConfig,
+  type AiProviderId,
 } from './apiOverride';
 
 function normalizeIndicNumerals(str: string): string {
@@ -37,58 +49,31 @@ function normalizeIndicNumerals(str: string): string {
 export const GEMINI_MODEL_STORAGE_KEY = 'hisab_gemini_model';
 
 export type SupportedGeminiModel =
-  | 'gemini-4-hydrogen'
+  | 'gemini-2.5-flash'
+  | 'gemini-2.5-flash-lite'
   | 'gemini-3.1-flash-lite';
 
 export const GEMINI_MODEL_OPTIONS: SupportedGeminiModel[] = [
-  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-3.1-flash-lite',
 ];
 
-function isDeprecatedModelName(model: string): boolean {
-  return /^(?:gemini-1\.5-|gemini-2\.0-|gemini-pro$|gemini-3\.8-flash$)/i.test(
-    model.trim()
-  );
-}
-
-let cachedServerConfigured = true;
-
 export function getPreferredGeminiModel(): string {
-  const override = getApiOverrideConfig();
-  if (override?.enabled && override.model) {
-    return override.model;
+  const cfg = getHisabAiConfig();
+  if (cfg.model) {
+    return normalizeAiModel(cfg.provider, cfg.model);
   }
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const saved = window.localStorage.getItem(GEMINI_MODEL_STORAGE_KEY)?.trim();
-      if (saved && saved.length > 0 && !isDeprecatedModelName(saved)) {
-        return saved;
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return 'gemini-4-hydrogen';
+  return DEFAULT_GEMINI_MODEL;
 }
 
 export function setPreferredGeminiModel(model: string): void {
-  const trimmed = model.trim();
-  const clean =
-    trimmed && !isDeprecatedModelName(trimmed) ? trimmed : 'gemini-4-hydrogen';
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, clean);
-    }
-  } catch {
-    // ignore storage errors
-  }
-  const override = getApiOverrideConfig();
-  if (override?.enabled && override.provider === 'google_gemini') {
-    saveApiOverrideConfig({
-      ...override,
-      model: clean,
-    });
-  }
+  const cfg = getHisabAiConfig();
+  const clean = normalizeAiModel(cfg.provider, model);
+  saveHisabAiConfig({
+    ...cfg,
+    model: clean,
+  });
 }
 
 export async function checkServerGeminiStatus(): Promise<{
@@ -96,33 +81,18 @@ export async function checkServerGeminiStatus(): Promise<{
   configured: boolean;
   defaultModel: string;
 }> {
-  try {
-    const res = await fetch('/api/gemini/status', { method: 'GET' });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data) {
-      cachedServerConfigured = Boolean(data.configured);
-      return {
-        ok: true,
-        configured: cachedServerConfigured,
-        defaultModel: data.defaultModel || 'gemini-4-hydrogen',
-      };
-    }
-  } catch {
-    // ignore network status check error
-  }
+  const cfg = getHisabAiConfig();
+  const status = getHonestAiStatusDisplay();
   return {
-    ok: false,
-    configured: cachedServerConfigured,
-    defaultModel: 'gemini-4-hydrogen',
+    ok: status.connected,
+    configured: isAcceptableApiKey(resolveEffectiveApiKey(cfg)),
+    defaultModel: cfg.model || DEFAULT_GEMINI_MODEL,
   };
 }
 
 export function hasGeminiApiKey(): boolean {
-  const override = getApiOverrideConfig();
-  if (override?.enabled && override.apiKey) {
-    return true;
-  }
-  return cachedServerConfigured;
+  const status = getHonestAiStatusDisplay();
+  return status.connected;
 }
 
 export interface CallGeminiParams {
@@ -133,6 +103,7 @@ export interface CallGeminiParams {
   systemInstruction?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  configOverride?: HisabAiConfig;
 }
 
 export interface CallGeminiResponse {
@@ -144,90 +115,88 @@ export interface CallGeminiResponse {
   httpStatus?: number;
 }
 
-function parseSseLine(
-  line: string,
-  onTextChunk?: (chunkText: string, modelUsed?: string) => void
-): { chunkText: string; modelUsed?: string; error?: string } {
-  const cleanLine = line.trim();
-  if (!cleanLine.startsWith('data:')) return { chunkText: '' };
-  const payload = cleanLine.slice(5).trim();
-  if (!payload || payload === '[DONE]') return { chunkText: '' };
-
-  try {
-    const parsed = JSON.parse(payload);
-    if (parsed?.error) {
-      const errorStr =
-        typeof parsed.error === 'string'
-          ? parsed.error
-          : parsed.error.message || JSON.stringify(parsed.error);
-      return { chunkText: '', error: errorStr };
-    }
-    const modelUsed =
-      typeof parsed?.modelUsed === 'string' ? parsed.modelUsed : undefined;
-    let chunkText = '';
-    if (typeof parsed?.text === 'string') {
-      chunkText += parsed.text;
-    }
-    const candidateParts = parsed?.candidates?.[0]?.content?.parts;
-    if (Array.isArray(candidateParts)) {
-      for (const p of candidateParts) {
-        if (typeof p?.text === 'string') {
-          chunkText += p.text;
-        }
-      }
-    }
-    if (chunkText && onTextChunk) {
-      onTextChunk(chunkText, modelUsed);
-    }
-    return { chunkText, modelUsed };
-  } catch {
-    return { chunkText: '' };
-  }
+function buildOpenAiChatCompletionsUrl(baseUrl: string): string {
+  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/\/chat\/completions$/i.test(clean)) return clean;
+  return `${clean}/chat/completions`;
 }
 
-function parseSseBuffer(rawBody: string): {
-  text: string;
-  modelUsed?: string;
-  error?: string;
-} {
-  const lines = rawBody.split(/\r?\n/);
-  let combinedText = '';
-  let modelUsed: string | undefined;
-  let lastError: string | undefined;
+function buildGeminiGenerateUrl(baseUrl: string, model: string, apiKey: string): string {
+  const cleanBase = (
+    String(baseUrl || '').trim() || PROVIDER_PRESETS.gemini.baseUrl
+  ).replace(/\/+$/, '');
+  const cleanModel = encodeURIComponent(
+    normalizeAiModel('gemini', model).replace(/^models\//i, '')
+  );
+  return `${cleanBase}/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+}
 
-  for (const line of lines) {
-    const res = parseSseLine(line);
-    if (res.error) lastError = res.error;
-    if (res.modelUsed) modelUsed = res.modelUsed;
-    if (res.chunkText) combinedText += res.chunkText;
+function extractGeminiResponseText(data: unknown): string {
+  if (!data || typeof data !== 'object') return '';
+  const candidates = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }).candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return '';
+  const parts = candidates[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+    .join('')
+    .trim();
+}
+
+function extractOpenAiResponseText(data: unknown): string {
+  if (!data || typeof data !== 'object') return '';
+  const choices = (
+    data as {
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }>;
+        };
+      }>;
+    }
+  ).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return '';
+  const content = choices[0]?.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
   }
+  return '';
+}
 
-  return {
-    text: combinedText.trim(),
-    modelUsed,
-    error: lastError,
-  };
+function extractErrorMessage(errBody: unknown, status: number, statusText: string): string {
+  if (errBody && typeof errBody === 'object') {
+    const obj = errBody as { error?: { message?: string } | string; message?: string };
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return `HTTP ${status}: ${obj.error.trim()}`;
+    }
+    if (obj.error && typeof obj.error === 'object' && typeof obj.error.message === 'string' && obj.error.message.trim()) {
+      return `HTTP ${status}: ${obj.error.message.trim()}`;
+    }
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return `HTTP ${status}: ${obj.message.trim()}`;
+    }
+  }
+  return `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
 }
 
 /**
- * Streams a chat/generation response from `/api/gemini/stream` via SSE.
+ * Unified Direct Client-Side AI Router:
+ * Used identically by Test AI Connection, Scan Bill, and Ask AI across Web and Android APK.
  */
-export async function streamGeminiChat(
-  params: CallGeminiParams & {
-    onPartialText?: (accumulatedText: string) => void;
-  }
-): Promise<CallGeminiResponse> {
-  const {
-    prompt,
-    imageBase64,
-    mimeType = 'image/jpeg',
-    jsonMode = false,
-    systemInstruction,
-    timeoutMs = 25000,
-    signal: externalSignal,
-    onPartialText,
-  } = params;
-
+export async function routeDirectAiRequest({
+  prompt,
+  imageBase64,
+  mimeType = 'image/jpeg',
+  jsonMode = false,
+  systemInstruction,
+  timeoutMs = 25000,
+  signal: externalSignal,
+  configOverride,
+}: CallGeminiParams): Promise<CallGeminiResponse> {
   if (externalSignal?.aborted) {
     return {
       ok: false,
@@ -236,25 +205,91 @@ export async function streamGeminiChat(
     };
   }
 
-  const activeOverride = getApiOverrideConfig();
-  if (
-    activeOverride?.enabled &&
-    (activeOverride.provider === 'openrouter' ||
-      activeOverride.provider === 'custom')
-  ) {
-    const nonStream = await callGeminiVisionAndChat(params);
-    if (nonStream.ok && nonStream.text && onPartialText) {
-      onPartialText(nonStream.text);
-    }
-    return nonStream;
+  const activeConfig = configOverride
+    ? {
+        provider: configOverride.provider,
+        apiKey: sanitizeApiKey(configOverride.apiKey),
+        baseUrl:
+          String(configOverride.baseUrl || '').trim().replace(/\/+$/, '') ||
+          PROVIDER_PRESETS[configOverride.provider].baseUrl,
+        model: normalizeAiModel(configOverride.provider, configOverride.model),
+      }
+    : getHisabAiConfig();
+
+  const provider: AiProviderId = activeConfig.provider;
+  const model =
+    normalizeAiModel(provider, activeConfig.model) ||
+    PROVIDER_PRESETS[provider].defaultModel;
+  const baseUrl =
+    activeConfig.baseUrl || PROVIDER_PRESETS[provider].baseUrl;
+  const apiKey = resolveEffectiveApiKey(activeConfig);
+
+  if (!isAcceptableApiKey(apiKey)) {
+    const missingMsg =
+      apiKey.length > 0
+        ? 'API Key invalid (must be > 10 characters).'
+        : 'No API Key configured (7-tap App Version in Settings to add key).';
+    saveHisabAiStatus({
+      status: 'error',
+      provider,
+      model,
+      errorMessage: missingMsg,
+      checkedAt: Date.now(),
+    });
+    return {
+      ok: false,
+      text: '',
+      httpStatus: 401,
+      error: `HTTP 401: ${missingMsg}`,
+    };
   }
 
-  const preferredModel = getPreferredGeminiModel();
+  if (!baseUrl) {
+    const urlMsg = 'Missing Base URL for Custom AI provider.';
+    saveHisabAiStatus({
+      status: 'error',
+      provider,
+      model,
+      errorMessage: urlMsg,
+      checkedAt: Date.now(),
+    });
+    return {
+      ok: false,
+      text: '',
+      httpStatus: 400,
+      error: `HTTP 400: ${urlMsg}`,
+    };
+  }
+
+  if (!model) {
+    const modelMsg = 'Missing Model ID for Custom AI provider.';
+    saveHisabAiStatus({
+      status: 'error',
+      provider,
+      model: 'custom',
+      errorMessage: modelMsg,
+      checkedAt: Date.now(),
+    });
+    return {
+      ok: false,
+      text: '',
+      httpStatus: 400,
+      error: `HTTP 400: ${modelMsg}`,
+    };
+  }
+
   const cleanBase64 = imageBase64
     ? imageBase64.includes(',')
       ? imageBase64.split(',')[1]
       : imageBase64
     : undefined;
+
+  if (cleanBase64) {
+    const visionInfo = detectProviderVisionSupport(provider, model);
+    if (!visionInfo.supportsVision && provider !== 'gemini') {
+      // Allow call to proceed if OpenRouter/Custom model may support vision dynamically, OR warn clearly if HTTP fails
+    }
+  }
 
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
@@ -262,115 +297,215 @@ export async function streamGeminiChat(
     externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   try {
-    const streamRes = await fetch('/api/gemini/stream', {
+    if (provider === 'gemini') {
+      const endpoint = buildGeminiGenerateUrl(baseUrl, model, apiKey);
+      const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+      if (cleanBase64) {
+        parts.push({
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          },
+        });
+      }
+
+      const payload: Record<string, unknown> = {
+        contents: [{ role: 'user', parts }],
+      };
+      if (systemInstruction) {
+        payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+      }
+      if (jsonMode) {
+        payload.generationConfig = { responseMimeType: 'application/json' };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const errMsg = extractErrorMessage(data, res.status, res.statusText);
+        saveHisabAiStatus({
+          status: 'error',
+          provider,
+          model,
+          errorMessage: errMsg,
+          checkedAt: Date.now(),
+        });
+        return {
+          ok: false,
+          text: '',
+          modelUsed: model,
+          endpointUsed: endpoint.split('?')[0],
+          httpStatus: res.status,
+          error: errMsg,
+        };
+      }
+
+      const text = extractGeminiResponseText(data);
+      if (!text) {
+        const emptyMsg = `HTTP ${res.status}: Empty response returned by ${model}.`;
+        saveHisabAiStatus({
+          status: 'error',
+          provider,
+          model,
+          errorMessage: emptyMsg,
+          checkedAt: Date.now(),
+        });
+        return {
+          ok: false,
+          text: '',
+          modelUsed: model,
+          httpStatus: res.status,
+          error: emptyMsg,
+        };
+      }
+
+      saveHisabAiStatus({
+        status: 'active',
+        provider,
+        model,
+        checkedAt: Date.now(),
+      });
+      return {
+        ok: true,
+        text,
+        modelUsed: model,
+        endpointUsed: endpoint.split('?')[0],
+        httpStatus: res.status,
+      };
+    }
+
+    // OpenRouter or Custom (OpenAI-compatible /chat/completions)
+    const endpoint = buildOpenAiChatCompletionsUrl(baseUrl);
+    const messages: Array<Record<string, unknown>> = [];
+    if (systemInstruction) {
+      messages.push({ role: 'system', content: systemInstruction });
+    }
+    if (cleanBase64) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          {
+            type: 'image_url',
+            image_url: { url: `data:${mimeType};base64,${cleanBase64}` },
+          },
+        ],
+      });
+    } else {
+      messages.push({ role: 'user', content: prompt });
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (provider === 'openrouter') {
+      headers['X-Title'] = 'Hisab Kitab';
+    }
+
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+    };
+
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt,
-        imageBase64: cleanBase64,
-        mimeType,
-        model: preferredModel,
-        jsonMode,
-        systemInstruction,
-      }),
+      headers,
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
 
-    if (!streamRes.ok) {
-      const errData = await streamRes.json().catch(() => null);
-      return {
-        ok: false,
-        text: '',
-        httpStatus: streamRes.status,
-        error: errData?.error || `Server HTTP ${streamRes.status}`,
-      };
-    }
-
-    if (!streamRes.body) {
-      const rawText = await streamRes.text().catch(() => '');
-      const parsed = parseSseBuffer(rawText);
-      if (parsed.text) {
-        onPartialText?.(parsed.text);
-        return {
-          ok: true,
-          text: parsed.text,
-          modelUsed: parsed.modelUsed || preferredModel,
-          endpointUsed: '/api/gemini/stream',
-          httpStatus: streamRes.status,
-        };
-      }
-      return {
-        ok: false,
-        text: '',
-        error: parsed.error || 'Empty SSE stream response.',
-      };
-    }
-
-    const reader = streamRes.body.getReader();
-    const decoder = new TextDecoder();
-    let lineBuffer = '';
-    let accumulated = '';
-    let modelUsed = preferredModel;
-    let streamError: string | undefined;
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      lineBuffer += decoder.decode(value, { stream: true });
-
-      const lines = lineBuffer.split(/\r?\n/);
-      lineBuffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        const res = parseSseLine(line, (chunk, model) => {
-          accumulated += chunk;
-          if (model) modelUsed = model;
-          onPartialText?.(accumulated);
-        });
-        if (res.error) streamError = res.error;
-      }
-    }
-
-    if (lineBuffer.trim()) {
-      const res = parseSseLine(lineBuffer, (chunk, model) => {
-        accumulated += chunk;
-        if (model) modelUsed = model;
-        onPartialText?.(accumulated);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errMsg = extractErrorMessage(data, res.status, res.statusText);
+      saveHisabAiStatus({
+        status: 'error',
+        provider,
+        model,
+        errorMessage: errMsg,
+        checkedAt: Date.now(),
       });
-      if (res.error) streamError = res.error;
-    }
-
-    if (accumulated.trim()) {
       return {
-        ok: true,
-        text: accumulated.trim(),
-        modelUsed,
-        endpointUsed: '/api/gemini/stream',
-        httpStatus: streamRes.status,
+        ok: false,
+        text: '',
+        modelUsed: model,
+        endpointUsed: endpoint,
+        httpStatus: res.status,
+        error: errMsg,
       };
     }
 
+    const text = extractOpenAiResponseText(data);
+    if (!text) {
+      const emptyMsg = `HTTP ${res.status}: Empty response returned by ${model}.`;
+      saveHisabAiStatus({
+        status: 'error',
+        provider,
+        model,
+        errorMessage: emptyMsg,
+        checkedAt: Date.now(),
+      });
+      return {
+        ok: false,
+        text: '',
+        modelUsed: model,
+        httpStatus: res.status,
+        error: emptyMsg,
+      };
+    }
+
+    saveHisabAiStatus({
+      status: 'active',
+      provider,
+      model,
+      checkedAt: Date.now(),
+    });
     return {
-      ok: false,
-      text: '',
-      error: streamError || 'Gemini stream returned empty text.',
+      ok: true,
+      text,
+      modelUsed: model,
+      endpointUsed: endpoint,
+      httpStatus: res.status,
     };
   } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      return {
-        ok: false,
-        text: '',
-        httpStatus: 408,
-        error: `HTTP 408 Timeout (${Math.round(timeoutMs / 1000)}s)`,
-      };
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const msg = isAbort
+      ? timedOut
+        ? `HTTP 408 Timeout (${Math.round(timeoutMs / 1000)}s)`
+        : 'Request cancelled by user.'
+      : err instanceof Error && err.message
+      ? err.message
+      : 'Network connection failed.';
+
+    if (!isAbort || timedOut) {
+      saveHisabAiStatus({
+        status: 'error',
+        provider,
+        model,
+        errorMessage: msg,
+        checkedAt: Date.now(),
+      });
     }
+
     return {
       ok: false,
       text: '',
-      error: err instanceof Error ? err.message : 'Streaming request failed.',
+      modelUsed: model,
+      httpStatus: timedOut ? 408 : undefined,
+      error: msg,
     };
   } finally {
     clearTimeout(timeoutId);
@@ -380,284 +515,83 @@ export async function streamGeminiChat(
   }
 }
 
-/**
- * Primary server-backed Vision & Chat caller (`callGeminiVisionAndChat`):
- * Calls `/api/gemini/generate` -> `/api/gemini/stream` on the backend server.
- */
-export async function callGeminiVisionAndChat({
-  prompt,
-  imageBase64,
-  mimeType = 'image/jpeg',
-  jsonMode = false,
-  systemInstruction,
-  timeoutMs = 25000,
-  signal: externalSignal,
-}: CallGeminiParams): Promise<CallGeminiResponse> {
-  if (externalSignal?.aborted) {
-    return {
-      ok: false,
-      text: '',
-      error: 'स्कैन रद्द किया गया (Scan cancelled by user).',
-    };
+export async function callGeminiVisionAndChat(
+  params: CallGeminiParams
+): Promise<CallGeminiResponse> {
+  return routeDirectAiRequest(params);
+}
+
+export async function streamGeminiChat(
+  params: CallGeminiParams & {
+    onPartialText?: (accumulatedText: string) => void;
   }
-
-  const cleanBase64 = imageBase64
-    ? imageBase64.includes(',')
-      ? imageBase64.split(',')[1]
-      : imageBase64
-    : undefined;
-
-  const preferredModel = getPreferredGeminiModel();
-  const activeOverride = getApiOverrideConfig();
-
-  const controller = new AbortController();
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+): Promise<CallGeminiResponse> {
+  const res = await routeDirectAiRequest(params);
+  if (res.ok && res.text && params.onPartialText) {
+    params.onPartialText(res.text);
   }
-
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<CallGeminiResponse>((resolve) => {
-    timeoutId = setTimeout(() => {
-      controller.abort();
-      resolve({
-        ok: false,
-        text: '',
-        httpStatus: 408,
-        error: `Status: HTTP 408 Timeout (${Math.round(
-          timeoutMs / 1000
-        )}s) - नेटवर्क धीमा है, कृपया "🔄 Retry Scan" दबाएं।`,
-      });
-    }, timeoutMs);
-  });
-
-  const executeServerFlow = async (): Promise<CallGeminiResponse> => {
-    const errors: string[] = [];
-
-    // Path 0: Optional Hidden 7-Tap Override (executed strictly via server /api/ai/override)
-    if (activeOverride?.enabled) {
-      const overrideBase = (
-        activeOverride.baseUrl ||
-        PROVIDER_PRESETS[activeOverride.provider].baseUrl
-      ).trim();
-      const overrideModel =
-        activeOverride.model.trim() ||
-        PROVIDER_PRESETS[activeOverride.provider].defaultModel;
-      const overrideKey = activeOverride.apiKey.trim();
-
-      const visionInfo = detectProviderVisionSupport(
-        activeOverride.provider,
-        overrideModel
-      );
-
-      if (cleanBase64 && !visionInfo.supportsVision) {
-        errors.push(
-          `Model "${overrideModel}" is Text/Chat Only; falling back to server Gemini Vision.`
-        );
-      } else if (
-        activeOverride.provider === 'google_gemini' ||
-        (overrideBase && overrideModel && overrideKey)
-      ) {
-        try {
-          const overrideRes = await fetch('/api/ai/override', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: activeOverride.provider,
-              baseUrl: overrideBase,
-              model: overrideModel,
-              apiKey: overrideKey,
-              prompt,
-              imageBase64: cleanBase64,
-              mimeType,
-              jsonMode,
-            }),
-            signal: controller.signal,
-          });
-          const overrideData = await overrideRes.json().catch(() => null);
-          if (overrideRes.ok && overrideData?.ok && overrideData.text) {
-            return {
-              ok: true,
-              text: String(overrideData.text).trim(),
-              modelUsed: overrideData.modelUsed || overrideModel,
-              endpointUsed: `/api/ai/override:${activeOverride.provider}`,
-              httpStatus: overrideRes.status,
-            };
-          }
-          if (overrideData?.error) {
-            errors.push(String(overrideData.error));
-          }
-        } catch (err: unknown) {
-          if (err instanceof Error && err.name !== 'AbortError') {
-            errors.push(`Override: ${err.message}`);
-          }
-        }
-      }
-    }
-
-    // Standard Server Proxy: POST /api/gemini/generate
-    const requestPayload = {
-      prompt,
-      imageBase64: cleanBase64,
-      mimeType,
-      model: preferredModel,
-      jsonMode,
-      systemInstruction,
-    };
-
-    try {
-      const genRes = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestPayload),
-        signal: controller.signal,
-      });
-
-      const data = await genRes.json().catch(() => null);
-      if (
-        genRes.ok &&
-        data?.ok &&
-        typeof data.text === 'string' &&
-        data.text.trim()
-      ) {
-        return {
-          ok: true,
-          text: data.text.trim(),
-          modelUsed: data.modelUsed || preferredModel,
-          endpointUsed: '/api/gemini/generate',
-          httpStatus: genRes.status,
-        };
-      }
-
-      if (data?.error) {
-        errors.push(`Server HTTP ${genRes.status}: ${String(data.error)}`);
-      }
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name !== 'AbortError') {
-        errors.push(`Server: ${err.message}`);
-      }
-    }
-
-    // Fallback to SSE stream endpoint on server
-    if (!controller.signal.aborted) {
-      try {
-        const streamRes = await fetch('/api/gemini/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestPayload),
-          signal: controller.signal,
-        });
-
-        const rawText = await streamRes.text().catch(() => '');
-        if (streamRes.ok && rawText.includes('data:')) {
-          const parsedSse = parseSseBuffer(rawText);
-          if (parsedSse.text) {
-            return {
-              ok: true,
-              text: parsedSse.text,
-              modelUsed: parsedSse.modelUsed || preferredModel,
-              endpointUsed: '/api/gemini/stream',
-              httpStatus: streamRes.status,
-            };
-          }
-          if (parsedSse.error) {
-            errors.push(`Stream: ${parsedSse.error}`);
-          }
-        }
-      } catch {
-        // ignore stream fallback error
-      }
-    }
-
-    return {
-      ok: false,
-      text: '',
-      error: errors[0] || 'Server Gemini request failed.',
-    };
-  };
-
-  try {
-    return await Promise.race([executeServerFlow(), timeoutPromise]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
-    controller.abort();
-  }
+  return res;
 }
 
 export const callGeminiFast = callGeminiVisionAndChat;
 export const callGeminiAI = callGeminiVisionAndChat;
 
-export async function testApiOverrideConnection(
-  config: ApiOverrideConfig,
+export async function testDirectAiConnection(
+  configToTest?: HisabAiConfig,
   lang: Language = 'hi'
 ): Promise<{
   ok: boolean;
   modelUsed?: string;
   message: string;
 }> {
-  const cleanBase = config.baseUrl.trim().replace(/\/+$/, '');
-  const cleanModel = config.model.trim();
-  const cleanKey = config.apiKey.trim();
+  const targetConfig = configToTest
+    ? saveHisabAiConfig(configToTest)
+    : getHisabAiConfig();
 
-  if (
-    config.provider !== 'google_gemini' &&
-    (!cleanBase || !cleanModel || !cleanKey)
-  ) {
+  const res = await routeDirectAiRequest({
+    prompt: 'Reply with only the single word: OK',
+    timeoutMs: 15000,
+    configOverride: targetConfig,
+  });
+
+  const providerLabel = PROVIDER_PRESETS[targetConfig.provider].shortLabel;
+  const usedModel = res.modelUsed || targetConfig.model || DEFAULT_GEMINI_MODEL;
+
+  if (res.ok) {
     return {
-      ok: false,
-      message: 'Please provide Base URL, Model, and API Key before activating.',
-    };
-  }
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-  try {
-    const res = await fetch('/api/ai/override', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        provider: config.provider,
-        baseUrl: cleanBase,
-        model: cleanModel,
-        apiKey: cleanKey,
-        testOnly: true,
-      }),
-      signal: controller.signal,
-    });
-    const data = await res.json().catch(() => null);
-
-    if (res.ok && data?.ok) {
-      const used = data.modelUsed || cleanModel;
-      return {
-        ok: true,
-        modelUsed: used,
-        message: `✅ Active & Ready (${used})`,
-      };
-    }
-
-    return {
-      ok: false,
-      message: data?.error || `HTTP ${res.status} connection check failed.`,
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
+      ok: true,
+      modelUsed: usedModel,
       message:
-        err instanceof Error && err.name === 'AbortError'
-          ? lang === 'hi'
-            ? 'HTTP 408 Timeout (12s) - नेटवर्क की जांच करें।'
-            : 'HTTP 408 Timeout (12s) - Request timed out.'
-          : err instanceof Error
-          ? err.message
-          : 'Connection test failed.',
+        lang === 'hi'
+          ? `✅ Active (${providerLabel} · ${usedModel})`
+          : `✅ Active (${providerLabel} · ${usedModel})`,
     };
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  return {
+    ok: false,
+    modelUsed: usedModel,
+    message: `Not Connected — ${res.error || 'Request failed'}`,
+  };
+}
+
+export async function testApiOverrideConnection(
+  config: ApiOverrideConfig | HisabAiConfig,
+  lang: Language = 'hi'
+): Promise<{
+  ok: boolean;
+  modelUsed?: string;
+  message: string;
+}> {
+  return testDirectAiConnection(
+    {
+      provider: config.provider,
+      apiKey: config.apiKey,
+      baseUrl: config.baseUrl,
+      model: config.model,
+    },
+    lang
+  );
 }
 
 export async function testGeminiApiKey(
@@ -668,28 +602,14 @@ export async function testGeminiApiKey(
   modelUsed?: string;
   message: string;
 }> {
+  const cfg = getHisabAiConfig();
   if (modelOverride && modelOverride.trim()) {
-    setPreferredGeminiModel(modelOverride.trim());
+    saveHisabAiConfig({
+      ...cfg,
+      model: normalizeAiModel(cfg.provider, modelOverride),
+    });
   }
-  const result = await callGeminiVisionAndChat({
-    prompt: 'Reply with only the single word: OK',
-    timeoutMs: 15000,
-  });
-
-  if (result.ok) {
-    return {
-      ok: true,
-      modelUsed: result.modelUsed,
-      message:
-        lang === 'hi'
-          ? `✅ सफल! Server Gemini AI (${result.modelUsed}) काम कर रहा है।`
-          : `✅ Connected! Server Gemini AI (${result.modelUsed}) is working.`,
-    };
-  }
-  return {
-    ok: false,
-    message: result.error || 'Server Gemini connection failed.',
-  };
+  return testDirectAiConnection(getHisabAiConfig(), lang);
 }
 
 export interface GeminiScannedBillResult {
@@ -788,9 +708,6 @@ function cleanJsonString(raw: string): string {
   return trimmed;
 }
 
-/**
- * Extracts partial `"reply"` text from a streaming JSON payload so Ask AI can render live streamed tokens cleanly.
- */
 function extractStreamingReplyPreview(rawPartial: string): string {
   const match = rawPartial.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)/);
   if (!match || !match[1]) return '';
@@ -801,8 +718,8 @@ function extractStreamingReplyPreview(rawPartial: string): string {
 }
 
 /**
- * Server-Backed Vision Bill Scanner (`scanBillWithGeminiRace` / `scanBillImageWithGemini`):
- * Sends compressed bill image to `/api/gemini/generate` on the server.
+ * Direct Client-Side Vision Bill Scanner:
+ * Sends compressed bill image directly to the active provider in `hisab_ai_config`.
  */
 export async function scanBillWithGeminiRace(
   base64Image: string,
@@ -818,7 +735,7 @@ Rules:
 3. Parse "2 ½ kg", "2 1/2 kg", or "2 2/2 kg" as quantity: 2.5, unit: "kg". Parse "500g" or "500 gm" as quantity: 500, unit: "gm". If no quantity is written, set quantity: 1, unit: "pcs".
 4. Keep Hindi item names in Devanagari. Leave "shopName": "" if no shop header is written.`;
 
-  const res = await callGeminiVisionAndChat({
+  const res = await routeDirectAiRequest({
     prompt,
     imageBase64: base64Image,
     mimeType,
@@ -830,7 +747,7 @@ Rules:
   if (!res.ok || !res.text) {
     return {
       data: null,
-      error: res.error || 'Failed to read bill photo from server Gemini AI.',
+      error: res.error || 'Bill scan request failed.',
     };
   }
 
@@ -872,7 +789,7 @@ Rules:
       return {
         data: null,
         error: `Model (${
-          res.modelUsed || 'gemini-4-hydrogen'
+          res.modelUsed || DEFAULT_GEMINI_MODEL
         }) returned 0 items for this image. Please retake a clearer photo or enter items below.`,
       };
     }
@@ -893,7 +810,7 @@ Rules:
       );
 
     return {
-      modelUsed: res.modelUsed || 'gemini-4-hydrogen',
+      modelUsed: res.modelUsed || DEFAULT_GEMINI_MODEL,
       data: {
         shopName: isHallucinatedPlaceholder ? '' : rawShop,
         dateStr,
@@ -937,8 +854,8 @@ export interface GeminiAssistantResponse {
 }
 
 /**
- * Sends a conversational query + live Space context via server-side Gemini SSE streaming (`/api/gemini/stream`),
- * falling back cleanly to `/api/gemini/generate` if needed.
+ * Direct Client-Side Ask AI Assistant:
+ * Uses `routeDirectAiRequest` so switching provider/key in Settings immediately enables Ask AI.
  */
 export async function askGeminiHisabAssistant(
   userQuery: string,
@@ -977,25 +894,15 @@ Return ONLY raw JSON (no markdown):
 }
 Only set action.type = "ADD_TRANSACTION" if the user is explicitly commanding to record/add/write a new entry with a positive amount. If the user is asking a question, set action.type = "NONE".`;
 
-  let res = await streamGeminiChat({
+  const res = await routeDirectAiRequest({
     prompt,
     jsonMode: true,
     timeoutMs: 20000,
-    onPartialText: (rawAccumulated) => {
-      if (!onPartialReply) return;
-      const preview = extractStreamingReplyPreview(rawAccumulated);
-      if (preview) {
-        onPartialReply(preview);
-      }
-    },
   });
 
-  if (!res.ok || !res.text) {
-    res = await callGeminiVisionAndChat({
-      prompt,
-      jsonMode: true,
-      timeoutMs: 20000,
-    });
+  if (res.ok && res.text && onPartialReply) {
+    const preview = extractStreamingReplyPreview(res.text);
+    if (preview) onPartialReply(preview);
   }
 
   if (!res.ok || !res.text) return null;
@@ -1036,14 +943,14 @@ Only set action.type = "ADD_TRANSACTION" if the user is explicitly commanding to
       action,
     };
   } catch {
-    return null;
+    // If model returned plain text instead of JSON (e.g., some OpenRouter free models), still display its reply cleanly!
+    return {
+      reply: res.text.trim(),
+      action: { type: 'NONE' },
+    };
   }
 }
 
-/**
- * Connects to the server-side Gemini Live API WebSocket bridge (`/api/gemini/live`).
- * `ai.live.connect` executes strictly on the server so no API key is ever exposed to the browser.
- */
 export function connectGeminiLiveSession(options?: {
   mode?: 'transcribe' | 'audio';
   onReady?: (model?: string) => void;
@@ -1059,83 +966,11 @@ export function connectGeminiLiveSession(options?: {
   sendText: (text: string) => void;
   close: () => void;
 } {
-  const protocol =
-    typeof window !== 'undefined' && window.location.protocol === 'https:'
-      ? 'wss:'
-      : 'ws:';
-  const host =
-    typeof window !== 'undefined' ? window.location.host : 'localhost:3000';
-  const mode = options?.mode || 'transcribe';
-  const ws = new WebSocket(`${protocol}//${host}/api/gemini/live?mode=${mode}`);
-
-  ws.onmessage = (event) => {
-    try {
-      const msg = JSON.parse(String(event.data));
-      if (msg.ready) {
-        options?.onReady?.(msg.model);
-      }
-      if (msg.interimTranscript && options?.onTranscript) {
-        options.onTranscript(msg.interimTranscript, true);
-      }
-      if (msg.transcript && options?.onTranscript) {
-        options.onTranscript(msg.transcript, false);
-      }
-      if (msg.outputTranscript && options?.onOutputTranscript) {
-        options.onOutputTranscript(msg.outputTranscript);
-      }
-      if (msg.audio && options?.onAudioChunk) {
-        options.onAudioChunk(msg.audio);
-      }
-      if (msg.turnComplete) {
-        options?.onTurnComplete?.();
-      }
-      if (msg.interrupted) {
-        options?.onInterrupted?.();
-      }
-      if (msg.error && options?.onError) {
-        options.onError(msg.error);
-      }
-    } catch {
-      // ignore non-json message
-    }
-  };
-
-  ws.onerror = () => {
-    options?.onError?.('Live WebSocket connection error.');
-  };
-
+  options?.onError?.('Live WebSocket audio mode requires a backend relay; using local voice input.');
   return {
-    sendAudioPcm16k: (base64Pcm: string) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            audio: base64Pcm,
-            mimeType: 'audio/pcm;rate=16000',
-          })
-        );
-      }
-    },
-    sendVideoJpeg: (base64Jpeg: string) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            video: base64Jpeg,
-            mimeType: 'image/jpeg',
-          })
-        );
-      }
-    },
-    sendText: (text: string) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ text }));
-      }
-    },
-    close: () => {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-    },
+    sendAudioPcm16k: () => {},
+    sendVideoJpeg: () => {},
+    sendText: () => {},
+    close: () => {},
   };
 }

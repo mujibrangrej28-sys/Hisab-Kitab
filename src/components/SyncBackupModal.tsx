@@ -27,27 +27,28 @@ import { LocalStorageDB } from '../db/storage';
 import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
 import {
-  hasGeminiApiKey,
-  checkServerGeminiStatus,
-  testGeminiApiKey,
-  testApiOverrideConnection,
   getPreferredGeminiModel,
   setPreferredGeminiModel,
+  testDirectAiConnection,
   GEMINI_MODEL_OPTIONS,
 } from '../utils/geminiClient';
 import {
-  ApiOverrideProvider,
+  AiProviderId,
   PROVIDER_PRESETS,
   handleVersionTap,
   getRemainingUnlockMs,
   formatCountdownMmSs,
   detectProviderVisionSupport,
-  getApiOverrideConfig,
-  saveApiOverrideConfig,
-  clearApiOverrideConfig,
+  getHisabAiConfig,
+  saveHisabAiConfig,
+  clearHisabAiConfig,
+  getHonestAiStatusDisplay,
   getStoredUnlockExpiresAt,
   setStoredUnlockExpiresAt,
   sanitizeApiKey,
+  normalizeAiModel,
+  DEFAULT_GEMINI_MODEL,
+  type HonestAiStatusDisplay,
 } from '../utils/apiOverride';
 import { parseCsvRows } from '../utils/coreFixes';
 
@@ -102,14 +103,16 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [isTestingAi, setIsTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [selectedAiModel, setSelectedAiModel] = useState<string>(() => getPreferredGeminiModel());
-  const [serverAiActive, setServerAiActive] = useState<boolean>(() => hasGeminiApiKey());
+  const [honestAiStatus, setHonestAiStatus] = useState<HonestAiStatusDisplay>(() =>
+    getHonestAiStatusDisplay()
+  );
 
   const [isExportingSource, setIsExportingSource] = useState(false);
   const [sourceExportMsg, setSourceExportMsg] = useState<string | null>(null);
   const [showSkillPreview, setShowSkillPreview] = useState(false);
   const [skillPreviewText, setSkillPreviewText] = useState<string>('');
 
-  // Hidden Free API Override (7-tap version unlock + 10-minute auto-lock)
+  // Hidden 7-Tap API Switcher Unlock + 10-minute auto-lock
   const [versionTapCount, setVersionTapCount] = useState(0);
   const [versionTapHint, setVersionTapHint] = useState<string | null>(null);
   const [overrideExpiresAt, setOverrideExpiresAt] = useState<number | null>(() => {
@@ -121,21 +124,18 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     return getRemainingUnlockMs(stored);
   });
 
-  const initialOverride = getApiOverrideConfig();
-  const [overrideProvider, setOverrideProvider] = useState<ApiOverrideProvider>(
-    initialOverride?.provider || 'google_gemini'
+  const initialAiConfig = getHisabAiConfig();
+  const [overrideProvider, setOverrideProvider] = useState<AiProviderId>(
+    initialAiConfig.provider
   );
   const [overrideBaseUrl, setOverrideBaseUrl] = useState<string>(
-    initialOverride?.baseUrl ?? PROVIDER_PRESETS.google_gemini.baseUrl
+    initialAiConfig.baseUrl
   );
   const [overrideModel, setOverrideModel] = useState<string>(
-    initialOverride?.model ?? PROVIDER_PRESETS.google_gemini.defaultModel
+    initialAiConfig.model
   );
   const [overrideApiKey, setOverrideApiKey] = useState<string>(
-    initialOverride?.apiKey || ''
-  );
-  const [overrideEnabled, setOverrideEnabled] = useState<boolean>(
-    Boolean(initialOverride?.enabled)
+    initialAiConfig.apiKey
   );
   const [isActivatingOverride, setIsActivatingOverride] = useState(false);
   const [overrideStatus, setOverrideStatus] = useState<{
@@ -162,13 +162,13 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setPinMsg(null);
       setAiTestResult(null);
       setSourceExportMsg(null);
-      setSelectedAiModel(getPreferredGeminiModel());
-      setServerAiActive(hasGeminiApiKey());
-      checkServerGeminiStatus()
-        .then((s) => {
-          if (s.ok) setServerAiActive(s.configured || hasGeminiApiKey());
-        })
-        .catch(() => {});
+      const latestCfg = getHisabAiConfig();
+      setSelectedAiModel(latestCfg.model || DEFAULT_GEMINI_MODEL);
+      setOverrideProvider(latestCfg.provider);
+      setOverrideBaseUrl(latestCfg.baseUrl);
+      setOverrideModel(latestCfg.model);
+      setOverrideApiKey(latestCfg.apiKey);
+      setHonestAiStatus(getHonestAiStatusDisplay());
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
 
       const storedExpiry = getStoredUnlockExpiresAt();
@@ -639,8 +639,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
           </button>
         </div>
 
-        {/* Scrollable Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        {/* Scrollable Body (pt-3 top padding prevents Simple/Pro mode cards clipping below tab bar) */}
+        <div className="flex-1 overflow-y-auto px-5 pb-5 pt-3 space-y-4">
           {importStatus && (
             <div className="p-3 bg-emerald-600 text-white text-xs font-semibold rounded-lg text-center">
               {importStatus}
@@ -831,7 +831,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </div>
               </div>
 
-              {/* Server-Side Gemini AI Status, Model Selector & Connection Test Card */}
+              {/* Direct Client-Side AI Status, Model Selector & Connection Test Card */}
               <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -841,24 +841,30 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         Gemini AI Vision &amp; Smart Assistant
                       </div>
                       <div className="text-[11px] text-slate-600">
-                        Handwritten Hindi kirana bill scanner &amp; live streaming Ask AI
+                        Direct client-side AI router for Bill Scan &amp; Ask AI (Web &amp; APK)
                       </div>
                     </div>
                   </div>
-                  {serverAiActive ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-black shrink-0">
-                      <span>✨ Gemini AI Active</span>
+                  {honestAiStatus.connected ? (
+                    <span
+                      data-testid="ai-honest-status-badge"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-black shrink-0"
+                    >
+                      <span>{honestAiStatus.badgeText}</span>
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold shrink-0">
-                      <span>Offline Local Mode</span>
+                    <span
+                      data-testid="ai-honest-status-badge"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-bold max-w-full break-words"
+                    >
+                      <span>{honestAiStatus.badgeText}</span>
                     </span>
                   )}
                 </div>
 
                 {aiTestResult && (
                   <div
-                    className={`p-2.5 rounded-lg text-xs font-bold border ${
+                    className={`p-2.5 rounded-lg text-xs font-bold border break-words ${
                       aiTestResult.ok
                         ? 'bg-emerald-100/80 text-emerald-900 border-emerald-300'
                         : 'bg-rose-100/80 text-rose-900 border-rose-300'
@@ -878,10 +884,13 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       list="gemini-model-options"
                       value={selectedAiModel}
                       onChange={(e) => {
-                        setSelectedAiModel(e.target.value);
-                        setPreferredGeminiModel(e.target.value);
+                        const val = e.target.value;
+                        setSelectedAiModel(val);
+                        setOverrideModel(val);
+                        setPreferredGeminiModel(val);
+                        setHonestAiStatus(getHonestAiStatusDisplay());
                       }}
-                      placeholder="gemini-4-hydrogen"
+                      placeholder="gemini-2.5-flash"
                       aria-label="AI Model"
                       className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
                     />
@@ -899,16 +908,18 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       onClick={async () => {
                         setIsTestingAi(true);
                         setAiTestResult(null);
-                        const res = await testGeminiApiKey(
-                          LocalStorageDB.getLanguage(),
-                          selectedAiModel
+                        const current = getHisabAiConfig();
+                        const nextModel = normalizeAiModel(
+                          current.provider,
+                          selectedAiModel || current.model
                         );
-                        if (res.modelUsed) {
-                          setSelectedAiModel(res.modelUsed);
-                        }
-                        if (res.ok) {
-                          setServerAiActive(true);
-                        }
+                        const res = await testDirectAiConnection(
+                          { ...current, model: nextModel },
+                          LocalStorageDB.getLanguage()
+                        );
+                        setSelectedAiModel(res.modelUsed || nextModel);
+                        setOverrideModel(res.modelUsed || nextModel);
+                        setHonestAiStatus(getHonestAiStatusDisplay());
                         setAiTestResult(res);
                         setIsTestingAi(false);
                       }}
@@ -1223,7 +1234,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </button>
               </div>
 
-              {/* Hidden Free API Override Panel (Unlocked for 10 minutes after 7 taps on App Version) */}
+              {/* Hidden API Switcher Panel (Unlocked for 10 minutes after 7 taps on App Version) */}
               {overrideExpiresAt !== null && overrideRemainingMs > 0 && (() => {
                 const visionInfo = detectProviderVisionSupport(
                   overrideProvider,
@@ -1240,12 +1251,12 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         <Terminal className="w-4 h-4 text-teal-400 shrink-0" />
                         <div>
                           <div className="text-xs font-black text-white">
-                            Hidden Free API Override
+                            API Switcher Panel
                           </div>
                           <div className="text-[10px] text-slate-400">
-                            {overrideEnabled
-                              ? `Active: ${preset.label} (${overrideModel || preset.defaultModel})`
-                              : 'Configure custom free endpoint & key'}
+                            {honestAiStatus.connected
+                              ? honestAiStatus.badgeText
+                              : 'Configure direct provider, Base URL, Model & Key'}
                           </div>
                         </div>
                       </div>
@@ -1263,14 +1274,14 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           onClick={lockAndResetOverridePanel}
                           className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
                         >
-                          Lock &amp; Reset
+                          Lock Now
                         </button>
                       </div>
                     </div>
 
                     {/* Provider Tabs */}
                     <div className="grid grid-cols-3 gap-1.5">
-                      {(['google_gemini', 'openrouter', 'custom'] as ApiOverrideProvider[]).map(
+                      {(['gemini', 'openrouter', 'custom'] as AiProviderId[]).map(
                         (prov) => (
                           <button
                             key={prov}
@@ -1279,9 +1290,6 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                               setOverrideProvider(prov);
                               setOverrideBaseUrl(PROVIDER_PRESETS[prov].baseUrl);
                               setOverrideModel(PROVIDER_PRESETS[prov].defaultModel);
-                              if (prov === 'custom') {
-                                setOverrideApiKey('');
-                              }
                               setOverrideStatus(null);
                             }}
                             className={`py-2 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer text-center ${
@@ -1338,7 +1346,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                            Model ID
+                            Model
                           </label>
                           <input
                             type="text"
@@ -1400,39 +1408,22 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           const trimmedKey = sanitizeApiKey(overrideApiKey);
                           setOverrideApiKey(trimmedKey);
 
-                          const saved = saveApiOverrideConfig({
-                            enabled: true,
+                          const saved = saveHisabAiConfig({
                             provider: overrideProvider,
                             baseUrl: overrideBaseUrl,
                             model: overrideModel,
                             apiKey: trimmedKey,
                           });
-                          setOverrideEnabled(true);
+                          setOverrideModel(saved.model);
+                          setOverrideBaseUrl(saved.baseUrl);
+                          setSelectedAiModel(saved.model || DEFAULT_GEMINI_MODEL);
 
-                          if (overrideProvider === 'google_gemini') {
-                            setSelectedAiModel(saved.model);
-                          }
-
-                          const testRes = await testApiOverrideConnection(
+                          const testRes = await testDirectAiConnection(
                             saved,
                             LocalStorageDB.getLanguage()
                           );
 
-                          if (
-                            testRes.ok &&
-                            testRes.modelUsed &&
-                            testRes.modelUsed !== saved.model
-                          ) {
-                            saveApiOverrideConfig({
-                              ...saved,
-                              model: testRes.modelUsed,
-                            });
-                            setOverrideModel(testRes.modelUsed);
-                            if (overrideProvider === 'google_gemini') {
-                              setSelectedAiModel(testRes.modelUsed);
-                            }
-                          }
-
+                          setHonestAiStatus(getHonestAiStatusDisplay());
                           setOverrideStatus({
                             ok: testRes.ok,
                             message: testRes.message,
@@ -1442,33 +1433,36 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         className="flex-1 py-2.5 px-3 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 text-xs font-black transition-colors cursor-pointer"
                       >
                         {isActivatingOverride
-                          ? 'Testing & Activating...'
-                          : 'Save & Activate'}
+                          ? 'Testing API...'
+                          : 'Save & Test API'}
                       </button>
 
-                      {overrideEnabled && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearApiOverrideConfig();
-                            setOverrideEnabled(false);
-                            setSelectedAiModel(getPreferredGeminiModel());
-                            setOverrideStatus({
-                              ok: true,
-                              message: 'Override disabled. Using default app settings.',
-                            });
-                          }}
-                          className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          Disable
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearHisabAiConfig();
+                          const def = getHisabAiConfig();
+                          setOverrideProvider(def.provider);
+                          setOverrideBaseUrl(def.baseUrl);
+                          setOverrideModel(def.model);
+                          setOverrideApiKey('');
+                          setSelectedAiModel(def.model);
+                          setHonestAiStatus(getHonestAiStatusDisplay());
+                          setOverrideStatus({
+                            ok: false,
+                            message: 'Saved API config cleared.',
+                          });
+                        }}
+                        className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
                     </div>
                   </div>
                 );
               })()}
 
-              {/* App / Android Version Label (7-Tap Secret Unlock Trigger) */}
+              {/* App Version Label (7-Tap Secret Unlock Trigger) */}
               <div className="pt-2 text-center space-y-1">
                 <button
                   type="button"
@@ -1489,9 +1483,9 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                     }
                   }}
                   aria-label="App Android Version"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-mono text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer select-none"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-mono text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer select-none"
                 >
-                  <span>Hisab Kitab v1.0.0 • Android Build</span>
+                  <span>App Version 1.0.0 (Android)</span>
                 </button>
                 {versionTapHint && (
                   <p className="text-[11px] font-medium text-teal-700">

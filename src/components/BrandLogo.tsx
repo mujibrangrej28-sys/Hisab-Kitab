@@ -2,7 +2,7 @@ import React from 'react';
 
 interface BrandLogoProps {
   className?: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'compact' | 'md' | 'lg';
 }
 
 /**
@@ -10,7 +10,13 @@ interface BrandLogoProps {
  */
 export const BrandLogo: React.FC<BrandLogoProps> = ({ className = '', size = 'md' }) => {
   const dimensions =
-    size === 'sm' ? 'w-6 h-6 rounded-md' : size === 'lg' ? 'w-12 h-12 rounded-2xl' : 'w-10 h-10 rounded-xl';
+    size === 'sm'
+      ? 'w-6 h-6 rounded-md'
+      : size === 'compact'
+      ? 'w-8 h-8 rounded-lg'
+      : size === 'lg'
+      ? 'w-12 h-12 rounded-2xl'
+      : 'w-10 h-10 rounded-xl';
 
   return (
     <div

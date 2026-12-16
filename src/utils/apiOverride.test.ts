@@ -7,11 +7,29 @@ import {
   PROVIDER_PRESETS,
   detectProviderVisionSupport,
   sanitizeApiKey,
-  saveApiOverrideConfig,
-  getApiOverrideConfig,
-  clearApiOverrideConfig,
+  isAcceptableApiKey,
+  saveHisabAiConfig,
+  getHisabAiConfig,
+  clearHisabAiConfig,
+  saveHisabAiStatus,
+  getHonestAiStatusDisplay,
+  resetInMemoryAiCacheForTest,
+  HISAB_AI_CONFIG_KEY,
   OVERRIDE_UNLOCK_DURATION_MS,
 } from './apiOverride';
+
+function installMockLocalStorage() {
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+  resetInMemoryAiCacheForTest();
+  return store;
+}
 
 test('handleVersionTap: silent for taps 1-3, hint from tap 4, unlocks & resets on tap 7', () => {
   const t1 = handleVersionTap(0, 1_000_000);
@@ -27,15 +45,15 @@ test('handleVersionTap: silent for taps 1-3, hint from tap 4, unlocks & resets o
   const t4 = handleVersionTap(3, 1_000_000);
   assert.equal(t4.nextTapCount, 4);
   assert.equal(t4.unlocked, false);
-  assert.equal(t4.hint, '3 more taps to unlock API Override');
+  assert.equal(t4.hint, '3 more taps to open API Settings');
 
   const t5 = handleVersionTap(4, 1_000_000);
   assert.equal(t5.nextTapCount, 5);
-  assert.equal(t5.hint, '2 more taps to unlock API Override');
+  assert.equal(t5.hint, '2 more taps to open API Settings');
 
   const t6 = handleVersionTap(5, 1_000_000);
   assert.equal(t6.nextTapCount, 6);
-  assert.equal(t6.hint, '1 more tap to unlock API Override');
+  assert.equal(t6.hint, '1 more tap to open API Settings');
 
   const t7 = handleVersionTap(6, 1_000_000);
   assert.equal(t7.nextTapCount, 0);
@@ -61,12 +79,12 @@ test('10-minute timer countdown and auto-lock expiry math', () => {
 });
 
 test('PROVIDER_PRESETS: Google Gemini Free, OpenRouter Free, and Custom defaults match specification', () => {
-  assert.equal(PROVIDER_PRESETS.google_gemini.label, 'Google Gemini (Free)');
+  assert.equal(PROVIDER_PRESETS.gemini.label, 'Google Gemini (Free)');
   assert.equal(
-    PROVIDER_PRESETS.google_gemini.baseUrl,
+    PROVIDER_PRESETS.gemini.baseUrl,
     'https://generativelanguage.googleapis.com/v1beta'
   );
-  assert.equal(PROVIDER_PRESETS.google_gemini.defaultModel, 'gemini-2.5-flash');
+  assert.equal(PROVIDER_PRESETS.gemini.defaultModel, 'gemini-2.5-flash');
 
   assert.equal(PROVIDER_PRESETS.openrouter.label, 'OpenRouter (Free)');
   assert.equal(PROVIDER_PRESETS.openrouter.baseUrl, 'https://openrouter.ai/api/v1');
@@ -78,7 +96,7 @@ test('PROVIDER_PRESETS: Google Gemini Free, OpenRouter Free, and Custom defaults
 });
 
 test('detectProviderVisionSupport: accurately distinguishes Vision vs Text/Chat Only', () => {
-  const gem = detectProviderVisionSupport('google_gemini', 'gemini-2.5-flash');
+  const gem = detectProviderVisionSupport('gemini', 'gemini-2.5-flash');
   assert.equal(gem.supportsVision, true);
   assert.match(gem.badgeText, /Vision/i);
 
@@ -100,38 +118,87 @@ test('detectProviderVisionSupport: accurately distinguishes Vision vs Text/Chat 
   assert.equal(customVision.supportsVision, true);
 });
 
-test('sanitizeApiKey & saveApiOverrideConfig: preserves AQ. and AIza... keys and trims whitespace', () => {
-  const store = new Map<string, string>();
-  (globalThis as Record<string, unknown>).window = {
-    localStorage: {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => store.set(k, v),
-      removeItem: (k: string) => store.delete(k),
-    },
-  };
+test('hisab_ai_config: accepts AQ./AIza.../sk-or-... keys, trims whitespace, and auto-migrates gemini-4-hydrogen to gemini-2.5-flash', () => {
+  const store = installMockLocalStorage();
 
   assert.equal(
     sanitizeApiKey('  "AQ.Ab8RN6KrZcN7SZfiV999"  '),
     'AQ.Ab8RN6KrZcN7SZfiV999'
   );
+  assert.equal(isAcceptableApiKey('AQ.Ab8RN6KrZc'), true);
+  assert.equal(isAcceptableApiKey('AIzaSyTest12345'), true);
+  assert.equal(isAcceptableApiKey('sk-or-v1-test123'), true);
+  assert.equal(isAcceptableApiKey('short'), false);
 
-  const saved = saveApiOverrideConfig({
-    enabled: true,
-    provider: 'google_gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/',
-    model: 'gemini-2.5-flash',
-    apiKey: '  AQ.Ab8RN6KrZcN7SZfiV999  ',
+  // Auto-migration from invalid legacy gemini-4-hydrogen in hisab_ai_config
+  store.set(
+    HISAB_AI_CONFIG_KEY,
+    JSON.stringify({
+      provider: 'gemini',
+      apiKey: '  AQ.Ab8RN6KrZcN7SZfiV999  ',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-4-hydrogen',
+    })
+  );
+
+  const migrated = getHisabAiConfig();
+  assert.equal(migrated.provider, 'gemini');
+  assert.equal(migrated.model, 'gemini-2.5-flash');
+  assert.equal(migrated.apiKey, 'AQ.Ab8RN6KrZcN7SZfiV999');
+
+  const saved = saveHisabAiConfig({
+    provider: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1/',
+    model: 'openrouter/free',
+    apiKey: '  sk-or-v1-abc12345678  ',
   });
+  assert.equal(saved.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(saved.apiKey, 'sk-or-v1-abc12345678');
 
-  assert.equal(saved.enabled, true);
-  assert.equal(saved.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
-  assert.equal(saved.model, 'gemini-2.5-flash');
-  assert.equal(saved.apiKey, 'AQ.Ab8RN6KrZcN7SZfiV999');
-  assert.equal(store.get('hisab_gemini_model'), 'gemini-2.5-flash');
+  clearHisabAiConfig();
+});
 
-  const loaded = getApiOverrideConfig();
-  assert.ok(loaded);
-  assert.equal(loaded.apiKey, 'AQ.Ab8RN6KrZcN7SZfiV999');
+test('getHonestAiStatusDisplay: green Active only when key > 10 chars & last test passed, else red Not Connected', () => {
+  installMockLocalStorage();
 
-  clearApiOverrideConfig();
+  // No key configured -> red Not Connected
+  const missingStatus = getHonestAiStatusDisplay();
+  assert.equal(missingStatus.connected, false);
+  assert.match(missingStatus.badgeText, /^Not Connected —/);
+
+  // Key configured but untested -> still red Not Connected
+  saveHisabAiConfig({
+    provider: 'gemini',
+    apiKey: 'AQ.Ab8RN6KrZcN7SZfiV999',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-flash',
+  });
+  const untestedStatus = getHonestAiStatusDisplay();
+  assert.equal(untestedStatus.connected, false);
+  assert.match(untestedStatus.badgeText, /^Not Connected —/);
+
+  // Test passed -> green Active
+  saveHisabAiStatus({
+    status: 'active',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    checkedAt: Date.now(),
+  });
+  const activeStatus = getHonestAiStatusDisplay();
+  assert.equal(activeStatus.connected, true);
+  assert.equal(activeStatus.badgeText, 'Active (Google Gemini · gemini-2.5-flash)');
+
+  // Test failed -> red Not Connected with exact error
+  saveHisabAiStatus({
+    status: 'error',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    errorMessage: 'HTTP 401: API key not valid',
+    checkedAt: Date.now(),
+  });
+  const errorStatus = getHonestAiStatusDisplay();
+  assert.equal(errorStatus.connected, false);
+  assert.equal(errorStatus.badgeText, 'Not Connected — HTTP 401: API key not valid');
+
+  clearHisabAiConfig();
 });

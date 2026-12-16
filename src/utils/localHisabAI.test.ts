@@ -233,12 +233,15 @@ test('findPreviousItemRate & computeShopAndItemSummary: returns previous rate hi
   assert.equal(summary.itemSummary[0].totalAmount, 300);
 });
 
-test('getPreferredGeminiModel & setPreferredGeminiModel: upgrades deprecated models and routes generation to server /api/gemini/generate', async () => {
+test('Direct Client-Side AI Router: upgrades deprecated models to gemini-2.5-flash and routes directly to Gemini & OpenRouter', async () => {
   const {
     getPreferredGeminiModel,
     setPreferredGeminiModel,
     callGeminiVisionAndChat,
   } = await import('./geminiClient');
+  const { saveHisabAiConfig, resetInMemoryAiCacheForTest } = await import(
+    './apiOverride'
+  );
 
   const store = new Map<string, string>();
   (globalThis as Record<string, unknown>).window = {
@@ -248,30 +251,73 @@ test('getPreferredGeminiModel & setPreferredGeminiModel: upgrades deprecated mod
       removeItem: (k: string) => store.delete(k),
     },
   };
+  resetInMemoryAiCacheForTest();
+
+  setPreferredGeminiModel('gemini-4-hydrogen');
+  assert.equal(getPreferredGeminiModel(), 'gemini-2.5-flash');
 
   setPreferredGeminiModel('gemini-3.8-flash');
-  assert.equal(getPreferredGeminiModel(), 'gemini-4-hydrogen');
+  assert.equal(getPreferredGeminiModel(), 'gemini-2.5-flash');
 
-  setPreferredGeminiModel('gemini-3.1-flash-lite');
-  assert.equal(getPreferredGeminiModel(), 'gemini-3.1-flash-lite');
+  saveHisabAiConfig({
+    provider: 'gemini',
+    apiKey: 'AIzaSyDirectTestKey12345',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-flash',
+  });
 
   const originalFetch = globalThis.fetch;
   let calledUrl = '';
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  let calledAuth = '';
+
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
     calledUrl = String(input);
+    const headers = init?.headers as Record<string, string> | undefined;
+    calledAuth = headers?.Authorization || '';
+    if (calledUrl.includes('openrouter.ai')) {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'OR_OK' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response(
-      JSON.stringify({ ok: true, text: 'OK', modelUsed: 'gemini-3.1-flash-lite' }),
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'GEMINI_OK' }] } }],
+      }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );
   }) as typeof fetch;
 
   try {
-    const res = await callGeminiVisionAndChat({ prompt: 'ping' });
-    assert.equal(res.ok, true);
-    assert.equal(res.text, 'OK');
-    assert.equal(calledUrl, '/api/gemini/generate');
+    const resGemini = await callGeminiVisionAndChat({ prompt: 'ping' });
+    assert.equal(resGemini.ok, true);
+    assert.equal(resGemini.text, 'GEMINI_OK');
+    assert.equal(
+      calledUrl,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSyDirectTestKey12345'
+    );
+
+    saveHisabAiConfig({
+      provider: 'openrouter',
+      apiKey: 'sk-or-v1-testkey123456',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'openrouter/free',
+    });
+
+    const resOr = await callGeminiVisionAndChat({ prompt: 'ping' });
+    assert.equal(resOr.ok, true);
+    assert.equal(resOr.text, 'OR_OK');
+    assert.equal(calledUrl, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(calledAuth, 'Bearer sk-or-v1-testkey123456');
   } finally {
     globalThis.fetch = originalFetch;
+    resetInMemoryAiCacheForTest();
   }
 });
+
 

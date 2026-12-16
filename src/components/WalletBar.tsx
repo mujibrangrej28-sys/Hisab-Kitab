@@ -285,7 +285,7 @@ export const WalletBar: React.FC<WalletBarProps> = ({
         </div>
 
         {/* Row 3: Customizable Wallet Pills per Space (Edit Name/Balance, Delete, + Add Wallet) */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 w-full max-w-full">
+        <div className="flex items-center gap-2 overflow-x-auto flex-nowrap no-scrollbar pb-0.5 pr-3 w-full max-w-full">
           <span className="text-xs font-medium text-slate-500 shrink-0">
             {getTranslation(lang, 'walletsLabel')}
           </span>

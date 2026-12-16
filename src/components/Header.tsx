@@ -1,5 +1,5 @@
 import React from 'react';
-import { Smartphone, Settings, Share2, ChevronDown } from 'lucide-react';
+import { Smartphone, Settings, BarChart3, ChevronDown } from 'lucide-react';
 import { Language, AppMode } from '../types';
 import { getTranslation } from '../utils/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -36,87 +36,69 @@ export const Header: React.FC<HeaderProps> = ({
       : activeWorkspaceName;
 
   return (
-    <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-2xs">
-      {/* Row 1: Brand Logo + Hisab Kitab + Language Toggle + PDF / Share (or Settings) */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 min-h-13 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <BrandLogo size="md" />
-          <span className="text-sm sm:text-base font-black tracking-tight text-slate-900 leading-tight whitespace-nowrap">
+    <header className="border-b border-slate-200 bg-white sticky top-0 z-30 shadow-2xs w-full max-w-full overflow-x-hidden">
+      {/* Row 1: Anti-Collision Flexbox Header */}
+      <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 px-3 py-2 w-full sm:px-6">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <BrandLogo size="compact" className="w-8 h-8 shrink-0" />
+          <span className="text-base font-bold truncate whitespace-nowrap text-slate-900 leading-tight">
             {lang === 'hi' ? 'हिसाब किताब' : 'Hisab Kitab'}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {appMode === 'PROFESSIONAL' && (
             <button
               type="button"
               onClick={onOpenWidget}
               title="Home Screen Quick-Add Widget"
               aria-label="Quick Widget"
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             >
               <Smartphone className="w-4 h-4 text-emerald-600" />
-              <span className="hidden md:inline">
+              <span className="hidden lg:inline">
                 {lang === 'hi' ? 'क्विक विजेट' : 'Quick Widget'}
               </span>
             </button>
           )}
 
-          {/* True Language Toggle: हिन्दी / EN */}
+          {/* Compact Language Toggle Pill: EN / हि */}
           <button
             type="button"
             onClick={onToggleLang}
             title="Switch Hindi / English"
             aria-label="Toggle Language"
-            className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+            className="px-2 py-1 text-xs font-medium whitespace-nowrap rounded-lg border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
           >
-            {lang === 'hi' ? 'हिन्दी / EN' : 'EN / हिन्दी'}
+            {lang === 'hi' ? 'हि / EN' : 'EN / हि'}
           </button>
 
-          {appMode === 'SIMPLE' ? (
-            /* Simple Mode: 📊 रिपोर्ट / PDF Share button on Row 1 */
-            <button
-              type="button"
-              onClick={onOpenShareReport}
-              title={
-                lang === 'hi'
-                  ? 'दुकान व सामान खर्च रिपोर्ट और व्हाट्सएप शेयर'
-                  : 'Shop & Item Summary Report / Share'
-              }
-              aria-label="Shop and Item Summary Report"
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5 text-emerald-700" />
-              <span>{lang === 'hi' ? '📊 रिपोर्ट' : '📊 रिपोर्ट / PDF'}</span>
-            </button>
-          ) : (
-            /* Professional Mode: 📊 रिपोर्ट + Settings Gear */
-            <>
-              <button
-                type="button"
-                onClick={onOpenShareReport}
-                title={
-                  lang === 'hi'
-                    ? 'दुकान व सामान खर्च रिपोर्ट'
-                    : 'Shop & Item Summary Report'
-                }
-                aria-label="Shop and Item Summary Report"
-                className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <span>{lang === 'hi' ? '📊 रिपोर्ट' : '📊 Summary'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title={getTranslation(lang, 'settings')}
-                aria-label="Settings"
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
-              >
-                <Settings className="w-4 h-4 text-slate-700" />
-                <span className="hidden sm:inline">{getTranslation(lang, 'settings')}</span>
-              </button>
-            </>
-          )}
+          {/* Compact Summary Button */}
+          <button
+            type="button"
+            onClick={onOpenShareReport}
+            title={
+              lang === 'hi'
+                ? 'दुकान व सामान खर्च रिपोर्ट'
+                : 'Shop & Item Summary Report'
+            }
+            aria-label="Shop and Item Summary Report"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <span>{lang === 'hi' ? 'रिपोर्ट' : 'Summary'}</span>
+          </button>
+
+          {/* Compact Settings Gear Icon Button */}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={getTranslation(lang, 'settings')}
+            aria-label="Settings"
+            className="w-8 h-8 shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+          >
+            <Settings className="w-4 h-4 text-slate-700" />
+          </button>
 
           <PWAInstallButton />
         </div>
