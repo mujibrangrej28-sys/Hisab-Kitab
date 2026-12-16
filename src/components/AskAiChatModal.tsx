@@ -1,23 +1,43 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Sparkles, Send, Bot, User } from 'lucide-react';
-import { Wallet, Category, Transaction, Workspace, Language } from '../types';
+import { X, Send, User, Mic, MicOff, Palette } from 'lucide-react';
+import { Wallet, Category, Transaction, Workspace, Language, TransactionType } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
 import {
-  askGeminiHisabAssistant,
+  streamFastHisabAi,
+  checkServerGeminiStatus,
 } from '../utils/geminiClient';
 import {
   getHonestAiStatusDisplay,
-  resolveEffectiveApiKey,
-  isAcceptableApiKey,
   type HonestAiStatusDisplay,
 } from '../utils/apiOverride';
+import {
+  FAST_BOT_SYSTEM_PROMPT,
+  routeLayer1Local,
+  stripCmdTagForDisplay,
+  parseCmdEndTag,
+  buildCompactFastAiContext,
+  findTargetTransactionsForCommand,
+  type FastBotCommand,
+  type FastBotNavTab,
+} from '../utils/fastBotRouter';
+import {
+  BOT_ACCENT_STYLES,
+  BOT_ICON_OPTIONS,
+  saveBotProfile,
+  type BotProfile,
+  type BotIconId,
+  type BotAccentId,
+} from '../utils/botProfile';
+import { BotBadge } from './BotAvatar';
+import { startVoiceRecognition } from '../utils/voiceInput';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
   onClose: () => void;
   workspace: Workspace;
+  workspaces: Workspace[];
   wallets: Wallet[];
   categories: Category[];
   transactions: Transaction[];
@@ -25,19 +45,47 @@ interface AskAiChatModalProps {
   monthlyExpense: number;
   monthlyIncome: number;
   lang: Language;
+  botProfile: BotProfile;
+  onBotProfileChange: (profile: BotProfile) => void;
   onAddTransaction?: (tx: Transaction) => void;
+  onUpdateTransaction?: (tx: Transaction) => void;
+  onDeleteTransaction?: (id: string) => void;
+  onNavigate?: (tab: FastBotNavTab) => void;
+  onSwitchSpace?: (spaceName: string) => Workspace | null;
+  onChangeSetting?: (setting: 'lang' | 'appMode', value: string) => boolean;
+  onOpenScanner?: () => void;
+}
+
+interface PendingConfirmState {
+  type: 'SETTLE_UDHAAR' | 'DELETE_ENTRY';
+  targets: Transaction[];
+  resolved?: 'confirmed' | 'cancelled';
 }
 
 interface ChatMessage {
   id: string;
   sender: 'ai' | 'user';
   text: string;
+  undoTx?: {
+    id: string;
+    label: string;
+    undone?: boolean;
+  };
+  pendingConfirm?: PendingConfirmState;
 }
+
+const QUICK_TAP_PILLS = [
+  'बैलेंस बताओ',
+  'आज का खर्च',
+  '₹100 चाय कैश',
+  'बिल स्कैन करो',
+];
 
 export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   isOpen,
   onClose,
   workspace,
+  workspaces,
   wallets,
   categories,
   transactions,
@@ -45,116 +93,246 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   monthlyExpense,
   monthlyIncome,
   lang,
+  botProfile,
+  onBotProfileChange,
   onAddTransaction,
+  onUpdateTransaction,
+  onDeleteTransaction,
+  onNavigate,
+  onSwitchSpace,
+  onChangeSetting,
+  onOpenScanner,
 }) => {
   const [question, setQuestion] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [showCustomizer, setShowCustomizer] = useState(false);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const stopMicRef = useRef<(() => void) | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
   );
 
-  const buildWelcomeMessage = (wsName: string, currentLang: Language): ChatMessage => ({
+  const theme = BOT_ACCENT_STYLES[botProfile.accentColor] || BOT_ACCENT_STYLES.emerald;
+
+  const buildWelcomeMessage = (
+    wsName: string,
+    currentLang: Language,
+    botName: string
+  ): ChatMessage => ({
     id: 'welcome',
     sender: 'ai',
     text:
       currentLang === 'hi'
-        ? `नमस्ते! मैं आपके "${wsName}" स्पेस का स्मार्ट हिसाब सहायक हूँ। आप मुझसे अपने बैलेंस, इस महीने के खर्च, किसी सामान ("शक्कर कितने की लाए?") या उधार के बारे में पूछ सकते हैं, या सीधे कहें: "300 रुपये शक्कर के लिख दो"।`
-        : `Hi! I'm your Hisab AI assistant for the "${wsName}" space. Ask me about your balances, monthly spending, item costs ("शक्कर कितने की लाए?"), or Udhaar, or say "300 रुपये शक्कर के लिख दो" to log an entry directly.`,
+        ? `नमस्ते! मैं ${botName} हूँ (${wsName})। टाइप या बोलकर पूछें — "150 दूध कैश", "बैलेंस बताओ", "उधार खाता", या कोई भी हिसाब सवाल।`
+        : `Hi! I'm ${botName} (${wsName}). Try "150 milk cash", "balance", "udhaar", or ask any Hisab question.`,
   });
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    buildWelcomeMessage(workspace.name, lang),
+    buildWelcomeMessage(workspace.name, lang, botProfile.name),
   ]);
 
-  // Dynamically keep the welcome message synced to the active Space name & language
   useEffect(() => {
     setMessages((prev) => {
-      const updatedWelcome = buildWelcomeMessage(workspace.name, lang);
-      if (prev.length <= 1) {
-        return [updatedWelcome];
-      }
+      const updatedWelcome = buildWelcomeMessage(workspace.name, lang, botProfile.name);
+      if (prev.length <= 1) return [updatedWelcome];
       return [updatedWelcome, ...prev.slice(1)];
     });
-  }, [workspace.id, workspace.name, lang]);
+  }, [workspace.id, workspace.name, lang, botProfile.name]);
 
-  // Auto-scroll to latest message when opened or when messages change
   useEffect(() => {
     if (isOpen) {
       setHonestStatus(getHonestAiStatusDisplay());
+      void checkServerGeminiStatus().then(() => {
+        setHonestStatus(getHonestAiStatusDisplay());
+      });
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      stopMicRef.current?.();
+      stopMicRef.current = null;
+      setIsListening(false);
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setSpeakingMsgId(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
   }, [messages, isOpen]);
 
+  useEffect(() => {
+    return () => {
+      stopMicRef.current?.();
+      streamAbortRef.current?.abort();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
   if (!isOpen) return null;
 
-  /**
-   * Builds a rich live context string of the active Space's wallet balances,
-   * monthly totals, pending Udhaar, and itemized transactions (including item details & shop names).
-   */
-  const buildLiveSpaceContext = (): string => {
-    const walletStr = wallets
-      .map((w) => `${w.name} (${w.type}): ₹${w.initialBalance}`)
-      .join(', ');
+  const createAndSaveEntry = (params: {
+    txType: TransactionType;
+    amount: number;
+    label: string;
+    paymentMode: 'CASH' | 'UPI';
+    shopName?: string;
+    rawNote: string;
+    isVoice?: boolean;
+  }): Transaction | null => {
+    if (!onAddTransaction || !params.amount || params.amount <= 0) return null;
 
-    const givenUdhaar = transactions
-      .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
-      .reduce((acc, t) => acc + t.amount, 0);
-    const takenUdhaar = transactions
-      .filter((t) => t.type === 'UDHAAR_TAKEN' && !t.isSettled)
-      .reduce((acc, t) => acc + t.amount, 0);
+    const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
+    const onlineWallet = wallets.find((w) => w.type !== 'CASH') || cashWallet;
+    const chosenWallet = params.paymentMode === 'UPI' ? onlineWallet : cashWallet;
+    const generalCat =
+      categories.find((c) => c.name.toLowerCase().includes('general')) || categories[0];
 
-    const recentTxLines = transactions
-      .slice(0, 40)
-      .map((tx) => {
-        const d = new Date(tx.timestamp).toISOString().split('T')[0];
-        const itemsStr =
-          tx.items && tx.items.length > 0
-            ? tx.items
-                .map(
-                  (it) =>
-                    `${it.itemName} (${it.quantity}${it.unit}, rate ₹${it.rate}, price ₹${it.amount})`
-                )
-                .join(' + ')
-            : tx.itemName
-            ? `${tx.itemName} (${tx.quantity || 1}${tx.unit || 'pcs'}, ₹${tx.amount})`
-            : tx.vendor || tx.note || 'Entry';
-        const shopStr = tx.shopName ? ` [Shop: ${tx.shopName}]` : '';
-        return `- [${d}] ${tx.type}: ₹${tx.amount} | ${itemsStr}${shopStr}`;
-      })
-      .join('\n');
+    const isUdhaar =
+      params.txType === 'UDHAAR_GIVEN' || params.txType === 'UDHAAR_TAKEN';
 
-    return [
-      `Active Space/Khata: "${workspace.name}"`,
-      `Total Balance: ₹${totalBalance}`,
-      `Wallets: ${walletStr || 'None'}`,
-      `Monthly Expense: ₹${monthlyExpense} | Monthly Income: ₹${monthlyIncome}`,
-      `Pending Udhaar — To Receive (Lent): ₹${givenUdhaar} | To Pay (Borrowed): ₹${takenUdhaar}`,
-      `Live Transactions (${transactions.length} total):\n${recentTxLines || 'No transactions recorded yet.'}`,
-    ].join('\n');
+    const newTx: Transaction = {
+      id: `tx-fast-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      workspaceId: workspace.id,
+      amount: Math.round(params.amount),
+      type: params.txType,
+      timestamp: Date.now(),
+      walletId: chosenWallet?.id || 'w-cash',
+      categoryId: generalCat?.id || 'c-general',
+      vendor: params.label,
+      shopName: params.shopName || undefined,
+      itemName: isUdhaar ? undefined : params.label,
+      quantity: isUdhaar ? undefined : 1,
+      unit: isUdhaar ? undefined : 'pcs',
+      rate: isUdhaar ? undefined : Math.round(params.amount),
+      note: params.rawNote,
+      isVoiceLogged: Boolean(params.isVoice),
+      isSmsParsed: false,
+      isSettled: isUdhaar ? false : undefined,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    onAddTransaction(newTx);
+    return newTx;
   };
 
-  const generateSmartAnswer = (q: string): string => {
-    const trimmed = q.trim();
-    const lower = trimmed.toLowerCase();
-    const catMap = new Map(categories.map((c) => [c.id, c]));
+  const executeLayer2Command = (
+    cmd: FastBotCommand,
+    rawQuery: string
+  ): {
+    undoTx?: ChatMessage['undoTx'];
+    pendingConfirm?: PendingConfirmState;
+  } => {
+    const payload = cmd.payload || {};
 
-    // 1. Friendly Greeting Intent ("Hi", "Hello", "Namaste", "Hey")
-    if (
-      /^(\s*)(hi+|hello+|hey+|namaste|namaskar|hola|ram ram|jai shree krishna|salam|नमस्ते|हेलो|हाय)(\s*[!.,?]*)$/i.test(
-        trimmed
-      )
-    ) {
-      return lang === 'hi'
-        ? `नमस्ते! 👋 मैं आपके "${workspace.name}" स्पेस के लिए तैयार हूँ। आप पूछ सकते हैं:\n• "मेरा कुल खर्च कितना है?"\n• "शक्कर कितने की लाए?"\n• या सीधे लिखें: "300 रुपये शक्कर के लिख दो"`
-        : `Hello! 👋 I'm ready to help with your "${workspace.name}" space. Try asking:\n• "Is mahine kitna kharch hua?"\n• "Shakkar kitne ki laye?"\n• Or log directly: "300 rupaye shakkar ke likh do"`;
+    if (cmd.type === 'ADD_ENTRY') {
+      const amt = Math.round(Number(payload.amount) || 0);
+      const label = String(payload.itemName || payload.vendor || rawQuery).trim();
+      const txType: TransactionType =
+        payload.txType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+      const mode: 'CASH' | 'UPI' =
+        String(payload.paymentMode || '').toUpperCase() === 'UPI' ? 'UPI' : 'CASH';
+      const shopName =
+        typeof payload.shopName === 'string' && payload.shopName.trim()
+          ? payload.shopName.trim()
+          : undefined;
+      const created = createAndSaveEntry({
+        txType,
+        amount: amt,
+        label,
+        paymentMode: mode,
+        shopName,
+        rawNote: rawQuery,
+      });
+      if (created) {
+        return { undoTx: { id: created.id, label: `₹${created.amount} ${label}` } };
+      }
+      return {};
     }
 
-    // 2. Action Command Intent (e.g., "300 रुपये शक्कर के लिख दो", "200 chai ke likho")
+    if (cmd.type === 'ADD_UDHAAR') {
+      const amt = Math.round(Number(payload.amount) || 0);
+      const person = String(payload.personName || payload.vendor || 'Person').trim();
+      const txType: TransactionType =
+        payload.txType === 'UDHAAR_TAKEN' ? 'UDHAAR_TAKEN' : 'UDHAAR_GIVEN';
+      const mode: 'CASH' | 'UPI' =
+        String(payload.paymentMode || '').toUpperCase() === 'UPI' ? 'UPI' : 'CASH';
+      const created = createAndSaveEntry({
+        txType,
+        amount: amt,
+        label: person,
+        paymentMode: mode,
+        rawNote: rawQuery,
+      });
+      if (created) {
+        return { undoTx: { id: created.id, label: `₹${created.amount} ${person}` } };
+      }
+      return {};
+    }
+
+    if (cmd.type === 'SETTLE_UDHAAR' || cmd.type === 'DELETE_ENTRY') {
+      const targets = findTargetTransactionsForCommand(cmd, transactions);
+      if (targets.length > 0) {
+        return {
+          pendingConfirm: {
+            type: cmd.type,
+            targets,
+          },
+        };
+      }
+      return {};
+    }
+
+    if (cmd.type === 'OPEN_SCANNER') {
+      onOpenScanner?.();
+      return {};
+    }
+
+    if (cmd.type === 'NAVIGATE') {
+      const tab = String(payload.tab || 'dashboard') as FastBotNavTab;
+      onNavigate?.(tab);
+      return {};
+    }
+
+    if (cmd.type === 'SWITCH_SPACE') {
+      const spaceName = String(payload.spaceName || '').trim();
+      if (spaceName) onSwitchSpace?.(spaceName);
+      return {};
+    }
+
+    if (cmd.type === 'CHANGE_SETTING') {
+      const setting = String(payload.setting || '') as 'lang' | 'appMode';
+      const value = String(payload.value || '');
+      if (setting && value) onChangeSetting?.(setting, value);
+      return {};
+    }
+
+    return {};
+  };
+
+  /**
+   * Offline / unconfigured fallback parser so Ask AI remains useful even without a key.
+   */
+  const generateLocalFallbackAnswer = (q: string): { reply: string; undoTx?: ChatMessage['undoTx'] } => {
+    const trimmed = q.trim();
+    const lower = trimmed.toLowerCase();
+
     const isQuestion =
       /[?？]/.test(trimmed) ||
-      /\b(kitna|kitne|kaha|kahan|kis|kaun|kya|kab|how much|which|what|where|summary|status|batao|बताओ|कितना|कितने|किस|कहाँ)\b/i.test(
+      /\b(kitna|kitne|kaha|kahan|kis|kaun|kya|kab|how much|which|what|where|summary|status|batao)\b/i.test(
         lower
       );
     const hasActionVerb =
@@ -164,223 +342,51 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 
     const parsed = parseHinglishText(trimmed);
     if (!isQuestion && parsed.amount && parsed.amount > 0 && (hasActionVerb || parsed.confidence >= 0.7)) {
-      const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
-      const matchedWallet =
-        (parsed.walletSuggestion &&
-          wallets.find((w) =>
-            w.name.toLowerCase().includes(parsed.walletSuggestion!.toLowerCase())
-          )) ||
-        cashWallet;
-
-      const generalCat =
-        categories.find((c) => c.name.toLowerCase().includes('general')) ||
-        categories[0];
-      const matchedCat =
-        (parsed.categorySuggestion &&
-          categories.find((c) =>
-            c.name.toLowerCase().includes(parsed.categorySuggestion!.toLowerCase())
-          )) ||
-        generalCat;
-
-      const entryNote =
+      const label =
         parsed.itemName ||
         parsed.vendor ||
         parsed.categorySuggestion ||
-        trimmed
-          .replace(/\b(likho|likh|add|karo|jodo|save|entry|rs\.?|inr|₹|\d+)\b/gi, '')
-          .trim() ||
         'Hisab Entry';
-
-      if (onAddTransaction) {
-        const newTx: Transaction = {
-          id: `tx-ai-${Date.now()}`,
-          workspaceId: workspace.id,
-          amount: parsed.amount,
-          type: parsed.type,
-          timestamp: Date.now(),
-          walletId: matchedWallet?.id || 'w-cash',
-          categoryId: matchedCat?.id || 'c-general',
-          vendor: entryNote,
-          shopName: parsed.shopName || undefined,
-          itemName: parsed.itemName || undefined,
-          quantity: parsed.quantity ?? undefined,
-          unit: parsed.unit ?? undefined,
-          rate: parsed.rate ?? undefined,
-          items: parsed.items,
-          note: trimmed,
-          isVoiceLogged: false,
-          isSmsParsed: false,
-          isSettled:
-            parsed.type === 'UDHAAR_GIVEN' || parsed.type === 'UDHAAR_TAKEN' ? false : undefined,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        onAddTransaction(newTx);
-
-        const typeLabel =
-          parsed.type === 'INCOME'
-            ? lang === 'hi'
-              ? 'पैसा आया'
-              : 'Income'
-            : parsed.type === 'UDHAAR_GIVEN'
-            ? lang === 'hi'
-              ? 'उधार दिया'
-              : 'Udhaar Given'
-            : parsed.type === 'UDHAAR_TAKEN'
-            ? lang === 'hi'
-              ? 'उधार लिया'
-              : 'Udhaar Taken'
-            : lang === 'hi'
-            ? 'खर्च'
-            : 'Expense';
-
-        const qtyBadge =
+      const created = createAndSaveEntry({
+        txType: parsed.type,
+        amount: parsed.amount,
+        label,
+        paymentMode: parsed.paymentMode === 'UPI' ? 'UPI' : 'CASH',
+        shopName: parsed.shopName || undefined,
+        rawNote: trimmed,
+      });
+      if (created) {
+        const qtyStr =
           parsed.quantity && parsed.unit
-            ? ` (${parsed.quantity} ${formatUnitShort(parsed.unit, lang)})`
+            ? ` (${parsed.quantity}${formatUnitShort(parsed.unit, lang)})`
             : '';
-        const shopBadge = parsed.shopName ? ` · 🏪 ${parsed.shopName}` : '';
-
-        return lang === 'hi'
-          ? `✅ "${workspace.name}" में ${formatIndianCurrency(parsed.amount)} (${typeLabel}) — "${entryNote}${qtyBadge}"${shopBadge} [${matchedWallet?.name || 'नकद'}] सफलतापूर्वक दर्ज कर लिया गया है!`
-          : `✅ Added ${formatIndianCurrency(parsed.amount)} (${typeLabel}) for "${entryNote}${qtyBadge}"${shopBadge} via ${matchedWallet?.name || 'Cash'} in "${workspace.name}"!`;
+        return {
+          reply: `✅ ${formatIndianCurrency(created.amount)} ${label}${qtyStr} (${
+            parsed.paymentMode === 'UPI' ? 'UPI' : 'Cash'
+          }) जुड़ गया`,
+          undoTx: { id: created.id, label: `₹${created.amount} ${label}` },
+        };
       }
     }
 
-    // 3. Item-specific lookup (e.g., "शक्कर कितने की लाए?", "नमकीन पर कितना खर्च हुआ?")
-    const matchedItemRecords: { itemName: string; qty: number; unit: string; amount: number; shop?: string }[] = [];
-    for (const tx of transactions) {
-      if (tx.items && tx.items.length > 0) {
-        for (const it of tx.items) {
-          if (it.itemName && lower.includes(it.itemName.toLowerCase())) {
-            matchedItemRecords.push({
-              itemName: it.itemName,
-              qty: it.quantity,
-              unit: formatUnitShort(it.unit, lang),
-              amount: it.amount,
-              shop: tx.shopName,
-            });
-          }
-        }
-      } else if (tx.itemName && lower.includes(tx.itemName.toLowerCase())) {
-        matchedItemRecords.push({
-          itemName: tx.itemName,
-          qty: tx.quantity || 1,
-          unit: formatUnitShort(tx.unit, lang),
-          amount: tx.amount,
-          shop: tx.shopName,
-        });
-      }
-    }
-    if (matchedItemRecords.length > 0) {
-      const totalItemAmt = matchedItemRecords.reduce((s, r) => s + r.amount, 0);
-      const details = matchedItemRecords
-        .map((r) => `${r.itemName} ${r.qty}${r.unit} = ₹${r.amount}${r.shop ? ` (${r.shop})` : ''}`)
-        .join(', ');
-      return lang === 'hi'
-        ? `"${workspace.name}" में पाया गया विवरण: ${details} (कुल: ${formatIndianCurrency(totalItemAmt)})।`
-        : `Found in "${workspace.name}": ${details} (Total: ${formatIndianCurrency(totalItemAmt)}).`;
-    }
-
-    // 4. Top Category Query
-    if (
-      lower.includes('category') ||
-      lower.includes('zyada') ||
-      lower.includes('jyada') ||
-      lower.includes('most') ||
-      lower.includes('highest') ||
-      lower.includes('कहाँ') ||
-      lower.includes('किस') ||
-      lower.includes('कैटेगरी') ||
-      lower.includes('श्रेणी')
-    ) {
-      const expenses = transactions.filter((t) => t.type === 'EXPENSE');
-      if (expenses.length === 0) {
-        return lang === 'hi'
-          ? `अभी "${workspace.name}" में कोई खर्च दर्ज नहीं है।`
-          : `No expenses have been logged in "${workspace.name}" yet.`;
-      }
-      const totals = new Map<string, number>();
-      expenses.forEach((t) => {
-        totals.set(t.categoryId, (totals.get(t.categoryId) || 0) + t.amount);
-      });
-      let topCatId = '';
-      let topAmt = 0;
-      totals.forEach((amt, cid) => {
-        if (amt > topAmt) {
-          topAmt = amt;
-          topCatId = cid;
-        }
-      });
-      const topCat = catMap.get(topCatId);
-      const catName =
-        lang === 'hi'
-          ? topCat?.hindiName || topCat?.name || 'सामान्य'
-          : topCat?.name || 'General';
-      return lang === 'hi'
-        ? `"${workspace.name}" में आपका सबसे अधिक खर्च "${catName}" श्रेणी में ${formatIndianCurrency(topAmt)} हुआ है (कुल मासिक खर्च: ${formatIndianCurrency(monthlyExpense)})।`
-        : `Your highest spending category in "${workspace.name}" is "${catName}" at ${formatIndianCurrency(topAmt)} (Total monthly spent: ${formatIndianCurrency(monthlyExpense)}).`;
-    }
-
-    // 5. Udhaar / Lending Query
-    if (
-      lower.includes('udhaar') ||
-      lower.includes('udhar') ||
-      lower.includes('lent') ||
-      lower.includes('borrow') ||
-      lower.includes('उधार') ||
-      lower.includes('लेना') ||
-      lower.includes('देना')
-    ) {
-      const given = transactions
-        .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
-        .reduce((acc, t) => acc + t.amount, 0);
-      const taken = transactions
-        .filter((t) => t.type === 'UDHAAR_TAKEN' && !t.isSettled)
-        .reduce((acc, t) => acc + t.amount, 0);
-      return lang === 'hi'
-        ? `"${workspace.name}" उधार खाता स्थिति — आपको लेने हैं: ${formatIndianCurrency(given)} · आपको देने हैं: ${formatIndianCurrency(taken)}।`
-        : `Udhaar Status in "${workspace.name}" — You Lent (to receive): ${formatIndianCurrency(given)} · You Borrowed (to pay): ${formatIndianCurrency(taken)}.`;
-    }
-
-    // 6. Monthly Spending Query
-    if (
-      lower.includes('kharch') ||
-      lower.includes('spent') ||
-      lower.includes('expense') ||
-      lower.includes('mahine') ||
-      lower.includes('month') ||
-      lower.includes('खर्च') ||
-      lower.includes('महीने')
-    ) {
-      const expenseCount = transactions.filter((t) => t.type === 'EXPENSE').length;
-      return lang === 'hi'
-        ? `"${workspace.name}" में इस महीने कुल खर्च ${formatIndianCurrency(monthlyExpense)} है (${expenseCount} खर्च एंट्री) और कुल आमदनी ${formatIndianCurrency(monthlyIncome)} है।`
-        : `In "${workspace.name}", your spending this month is ${formatIndianCurrency(monthlyExpense)} across ${expenseCount} expense entries, and total income is ${formatIndianCurrency(monthlyIncome)}.`;
-    }
-
-    // 7. Balance / Wallets Query
-    if (
-      lower.includes('balance') ||
-      lower.includes('wallet') ||
-      lower.includes('बैलेंस') ||
-      lower.includes('kitna paisa')
-    ) {
-      const walletSummary = wallets
-        .map((w) => `${w.name}: ${formatIndianCurrency(w.initialBalance)}`)
-        .join(' · ');
-      return lang === 'hi'
-        ? `"${workspace.name}" में आपका कुल बैलेंस ${formatIndianCurrency(totalBalance)} है। वॉलेट अनुसार विवरण: ${walletSummary || 'कोई वॉलेट नहीं'}।`
-        : `Your current "${workspace.name}" Balance is ${formatIndianCurrency(totalBalance)}. Breakdown by wallet: ${walletSummary || 'No wallets'}.`;
-    }
-
-    // 8. Helpful Contextual Fallback
     const net = monthlyIncome - monthlyExpense;
-    return lang === 'hi'
-      ? `"${workspace.name}" का सारांश: कुल बैलेंस ${formatIndianCurrency(totalBalance)} · इस महीने का खर्च ${formatIndianCurrency(monthlyExpense)} · आमदनी ${formatIndianCurrency(monthlyIncome)} · शुद्ध बचत ${formatIndianCurrency(net)}। (नया हिसाब जोड़ने के लिए लिखें: "300 रुपये शक्कर के लिख दो")`
-      : `Summary for "${workspace.name}": Total Balance is ${formatIndianCurrency(totalBalance)} · Spent: ${formatIndianCurrency(monthlyExpense)} · Income: ${formatIndianCurrency(monthlyIncome)} · Net Savings: ${formatIndianCurrency(net)}. (Tip: Type "300 rupaye shakkar ke likh do" to log an expense directly!)`;
+    return {
+      reply:
+        lang === 'hi'
+          ? `${workspace.name} सारांश: बैलेंस ${formatIndianCurrency(
+              totalBalance
+            )} · माह खर्च ${formatIndianCurrency(
+              monthlyExpense
+            )} · आमदनी ${formatIndianCurrency(monthlyIncome)} · बचत ${formatIndianCurrency(net)}`
+          : `${workspace.name}: Balance ${formatIndianCurrency(
+              totalBalance
+            )} · Month Out ${formatIndianCurrency(
+              monthlyExpense
+            )} · In ${formatIndianCurrency(monthlyIncome)}`,
+    };
   };
 
-  const handleAsk = async (textToAsk: string) => {
+  const handleAsk = async (textToAsk: string, isVoice = false) => {
     const clean = textToAsk.trim();
     if (!clean || isSending) return;
 
@@ -389,142 +395,290 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       sender: 'user',
       text: clean,
     };
-
     const aiMsgId = `a-${Date.now() + 1}`;
     setQuestion('');
 
-    // Primary Path: Call configured Direct Client-Side AI Router if key is set and device is online
-    const hasConfiguredKey = isAcceptableApiKey(resolveEffectiveApiKey());
-    if (hasConfiguredKey && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      setIsSending(true);
+    // LAYER 1: 0ms Instant Local Command Router (Zero Network Wait)
+    const layer1 = routeLayer1Local({
+      query: clean,
+      lang,
+      wallets,
+      transactions,
+      monthlyExpense,
+      monthlyIncome,
+      totalBalance,
+      activeWorkspaceName: workspace.name,
+    });
+
+    if (layer1.handled) {
+      let undoTx: ChatMessage['undoTx'] | undefined;
+
+      if (layer1.action?.type === 'ADD_ENTRY') {
+        const p = layer1.action.payload || {};
+        const amt = Number(p.amount) || 0;
+        const label = String(p.itemName || clean);
+        const mode: 'CASH' | 'UPI' = p.paymentMode === 'UPI' ? 'UPI' : 'CASH';
+        const created = createAndSaveEntry({
+          txType: 'EXPENSE',
+          amount: amt,
+          label,
+          paymentMode: mode,
+          rawNote: clean,
+          isVoice,
+        });
+        if (created && layer1.undoable) {
+          undoTx = { id: created.id, label: `₹${created.amount} ${label}` };
+        }
+      } else if (layer1.action?.type === 'OPEN_SCANNER') {
+        onOpenScanner?.();
+      } else if (layer1.action?.type === 'NAVIGATE') {
+        const tab = String(layer1.action.payload?.tab || 'dashboard') as FastBotNavTab;
+        onNavigate?.(tab);
+      }
+
       setMessages((prev) => [
         ...prev,
         userMsg,
         {
           id: aiMsgId,
           sender: 'ai',
-          text:
-            lang === 'hi'
-              ? `✨ ${honestStatus.providerLabel} सोच रहा है...`
-              : `✨ ${honestStatus.providerLabel} is thinking...`,
+          text: layer1.reply,
+          undoTx,
+        },
+      ]);
+      return;
+    }
+
+    // LAYER 2: Ultra-Fast Server Streaming AI (when online)
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      setIsSending(true);
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+
+      // Keep only last 2 chat turns (up to 4 prior messages)
+      const recentHistory = messages
+        .filter((m) => m.id !== 'welcome')
+        .slice(-4)
+        .map((m) => ({
+          role: m.sender === 'user' ? ('user' as const) : ('model' as const),
+          text: m.text,
+        }));
+
+      setMessages((prev) => [
+        ...prev,
+        userMsg,
+        {
+          id: aiMsgId,
+          sender: 'ai',
+          text: '...',
         },
       ]);
 
       try {
-        const liveContext = buildLiveSpaceContext();
-        const timeoutPromise = new Promise<null>((resolve) =>
-          setTimeout(() => resolve(null), 25000)
-        );
-        const geminiRes = await Promise.race([
-          askGeminiHisabAssistant(clean, liveContext, lang, (partialReply) => {
+        const compactContext = buildCompactFastAiContext({
+          workspaceName: workspace.name,
+          workspaces,
+          wallets,
+          transactions,
+          monthlyIncome,
+          monthlyExpense,
+        });
+
+        const res = await streamFastHisabAi({
+          systemPrompt: FAST_BOT_SYSTEM_PROMPT,
+          contextText: compactContext,
+          userMessage: clean,
+          history: recentHistory,
+          signal: controller.signal,
+          onChunk: (visibleSoFar) => {
+            if (!visibleSoFar) return;
             setMessages((prev) =>
-              prev.map((m) => (m.id === aiMsgId ? { ...m, text: partialReply } : m))
+              prev.map((m) => (m.id === aiMsgId ? { ...m, text: visibleSoFar } : m))
             );
-          }),
-          timeoutPromise,
-        ]);
+          },
+        });
 
-        if (geminiRes) {
-          if (
-            geminiRes.action &&
-            geminiRes.action.type === 'ADD_TRANSACTION' &&
-            onAddTransaction
-          ) {
-            const act = geminiRes.action;
-            const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
-            const onlineWallet = wallets.find((w) => w.type !== 'CASH') || cashWallet;
-            const chosenWallet = act.paymentMode === 'UPI' ? onlineWallet : cashWallet;
-            const generalCat =
-              categories.find((c) => c.name.toLowerCase().includes('general')) ||
-              categories[0];
+        if (res.ok && res.text) {
+          const parsed = parseCmdEndTag(res.text);
+          const extra = parsed.command
+            ? executeLayer2Command(parsed.command, clean)
+            : {};
 
-            const q = act.quantity && act.quantity > 0 ? act.quantity : 1;
-            const u = act.unit || 'kg';
-            const r =
-              act.rate && act.rate > 0
-                ? act.rate
-                : Number(((act.amount || 0) / q).toFixed(2));
-            const itemLabel = act.itemName || act.vendor || clean;
-
-            const newTx: Transaction = {
-              id: `tx-gemini-ai-${Date.now()}`,
-              workspaceId: workspace.id,
-              amount: act.amount || 0,
-              type: act.txType || 'EXPENSE',
-              timestamp: Date.now(),
-              walletId: chosenWallet?.id || 'w-cash',
-              categoryId: generalCat?.id || 'c-general',
-              vendor: itemLabel,
-              shopName: act.shopName || undefined,
-              itemName: act.itemName || itemLabel,
-              quantity: q,
-              unit: u,
-              rate: r,
-              items: [
-                {
-                  id: `item-ai-${Date.now()}`,
-                  itemName: act.itemName || itemLabel,
-                  quantity: q,
-                  unit: u,
-                  rate: r,
-                  amount: act.amount || 0,
-                },
-              ],
-              note: clean,
-              isVoiceLogged: false,
-              isSmsParsed: false,
-              isSettled:
-                act.txType === 'UDHAAR_GIVEN' || act.txType === 'UDHAAR_TAKEN'
-                  ? false
-                  : undefined,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            };
-            onAddTransaction(newTx);
-          }
+          const finalReply =
+            parsed.visibleText ||
+            (parsed.command?.type === 'ADD_ENTRY' || parsed.command?.type === 'ADD_UDHAAR'
+              ? `✅ ${extra.undoTx?.label || 'Entry'} जुड़ गया`
+              : stripCmdTagForDisplay(res.text) || '✅ Done');
 
           setMessages((prev) =>
-            prev.map((m) => (m.id === aiMsgId ? { ...m, text: geminiRes.reply } : m))
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    text: finalReply,
+                    undoTx: extra.undoTx,
+                    pendingConfirm: extra.pendingConfirm,
+                  }
+                : m
+            )
           );
-          return;
+        } else {
+          const fallback = generateLocalFallbackAnswer(clean);
+          const errNote = res.error ? `(${res.error})` : '';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiMsgId
+                ? {
+                    ...m,
+                    text: `${fallback.reply}${errNote ? `\n⚠️ ${errNote}` : ''}`,
+                    undoTx: fallback.undoTx,
+                  }
+                : m
+            )
+          );
         }
-
-        // If Gemini call failed or timed out, fall back immediately to local smart parser
-        const fallbackReply = generateSmartAnswer(clean);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
-        );
       } catch {
-        const fallbackReply = generateSmartAnswer(clean);
+        const fallback = generateLocalFallbackAnswer(clean);
         setMessages((prev) =>
-          prev.map((m) => (m.id === aiMsgId ? { ...m, text: fallbackReply } : m))
+          prev.map((m) =>
+            m.id === aiMsgId
+              ? { ...m, text: fallback.reply, undoTx: fallback.undoTx }
+              : m
+          )
         );
       } finally {
+        streamAbortRef.current = null;
         setHonestStatus(getHonestAiStatusDisplay());
         setIsSending(false);
       }
       return;
     }
 
-    // Offline Fallback: Local intent & analytics engine
-    const localReply = generateSmartAnswer(clean);
-    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, sender: 'ai', text: localReply }]);
+    // Offline / No Key Fallback
+    const fallback = generateLocalFallbackAnswer(clean);
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      { id: aiMsgId, sender: 'ai', text: fallback.reply, undoTx: fallback.undoTx },
+    ]);
   };
 
-  const suggestions =
-    lang === 'hi'
-      ? [
-          'मेरा कुल खर्च कितना है?',
-          'शक्कर कितने की लाए?',
-          '300 रुपये शक्कर के लिख दो',
-          'मेरा उधार कितना है?',
-        ]
-      : [
-          'Is mahine kitna kharch hua?',
-          'Shakkar kitne ki laye?',
-          '300 rupaye shakkar ke likh do',
-          'Udhaar kitna hai?',
-        ];
+  const handleToggleMic = async () => {
+    if (isListening) {
+      stopMicRef.current?.();
+      stopMicRef.current = null;
+      setIsListening(false);
+      return;
+    }
+
+    setIsListening(true);
+    const stop = await startVoiceRecognition({
+      language: 'hi-IN',
+      onPartialResult: (partial) => {
+        setQuestion(partial);
+      },
+      onResult: (finalText) => {
+        setIsListening(false);
+        stopMicRef.current = null;
+        if (finalText.trim()) {
+          handleAsk(finalText.trim(), true);
+        }
+      },
+      onFallbackToKeyboard: () => {
+        setIsListening(false);
+        stopMicRef.current = null;
+        inputRef.current?.focus();
+      },
+      onEnd: () => {
+        setIsListening(false);
+      },
+    });
+    stopMicRef.current = stop;
+  };
+
+  const handleSpeakMessage = (msgId: string, text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (speakingMsgId === msgId) {
+      window.speechSynthesis.cancel();
+      setSpeakingMsgId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const cleanText = text.replace(/[✅↩️💰📅📆🤝📷⚙️📒📊🏠🔁⚠️]/g, '').trim();
+    if (!cleanText) return;
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    utterance.lang = /[\u0900-\u097F]/.test(cleanText) ? 'hi-IN' : 'en-IN';
+    utterance.rate = 1.05;
+    utterance.onend = () => setSpeakingMsgId(null);
+    utterance.onerror = () => setSpeakingMsgId(null);
+    setSpeakingMsgId(msgId);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleUndoTransaction = (msgId: string, txId: string) => {
+    onDeleteTransaction?.(txId);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.undoTx
+          ? {
+              ...m,
+              undoTx: { ...m.undoTx, undone: true },
+              text: `${m.text}\n↩️ Undone (${m.undoTx.label})`,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleConfirmPendingAction = (msgId: string, approve: boolean) => {
+    const targetMsg = messages.find((m) => m.id === msgId);
+    const pending = targetMsg?.pendingConfirm;
+    if (!pending || pending.resolved) return;
+
+    if (!approve) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.pendingConfirm
+            ? {
+                ...m,
+                pendingConfirm: { ...m.pendingConfirm, resolved: 'cancelled' },
+              }
+            : m
+        )
+      );
+      return;
+    }
+
+    if (pending.type === 'SETTLE_UDHAAR') {
+      pending.targets.forEach((tx) => {
+        onUpdateTransaction?.({
+          ...tx,
+          isSettled: true,
+          updatedAt: Date.now(),
+        });
+      });
+    } else if (pending.type === 'DELETE_ENTRY') {
+      pending.targets.forEach((tx) => {
+        onDeleteTransaction?.(tx.id);
+      });
+    }
+
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.pendingConfirm
+          ? {
+              ...m,
+              pendingConfirm: { ...m.pendingConfirm, resolved: 'confirmed' },
+            }
+          : m
+      )
+    );
+  };
+
+  const handleUpdateBotProfile = (patch: Partial<BotProfile>) => {
+    const saved = saveBotProfile(patch);
+    onBotProfileChange(saved);
+  };
 
   return (
     <div
@@ -535,19 +689,24 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     >
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[88vh] overflow-hidden">
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between shrink-0 gap-2">
+        <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between shrink-0 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <BotBadge
+              iconId={botProfile.iconId}
+              accentColor={botProfile.accentColor}
+              size="md"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-slate-900 truncate">
-                  {lang === 'hi' ? 'Ask AI · स्मार्ट हिसाब चैट' : 'Ask AI · Smart Hisab Assistant'}
+                <h3
+                  data-testid="fast-bot-title"
+                  className="text-sm font-bold text-slate-900 truncate"
+                >
+                  {botProfile.name}
                 </h3>
                 <span
                   data-testid="ask-ai-status-badge"
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black max-w-full truncate ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-full truncate ${
                     honestStatus.connected
                       ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                       : 'bg-rose-100 text-rose-800 border-rose-300'
@@ -557,24 +716,120 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
-                {lang === 'hi'
-                  ? `सक्रिय खाता: ${workspace.name} · ${honestStatus.providerLabel} (${honestStatus.model})`
-                  : `Scoped to ${workspace.name} Space · ${honestStatus.providerLabel} (${honestStatus.model})`}
+                {workspace.name} · {honestStatus.providerLabel} · {honestStatus.model}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Ask AI Chat"
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowCustomizer((v) => !v)}
+              aria-label="Customize Bot"
+              title="Customize Bot Icon & Color"
+              data-testid="toggle-bot-customizer"
+              className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border text-xs transition-colors cursor-pointer ${
+                showCustomizer
+                  ? `${theme.softBg} ${theme.softBorder} ${theme.softText}`
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Palette className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Ask AI Chat"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Messages Feed (with pt-4 overflow-y-auto so top chat bubble is never clipped) */}
-        <div className="flex-1 overflow-y-auto pt-4 px-4 pb-4 space-y-3 bg-slate-50/50 max-h-[55vh]">
+        {/* Fast Bot Icon, Color & Name Switcher */}
+        {showCustomizer && (
+          <div
+            data-testid="bot-customizer-panel"
+            className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-2.5 shrink-0"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-bold text-slate-700 shrink-0">
+                Bot Name
+              </label>
+              <input
+                type="text"
+                value={botProfile.name}
+                maxLength={24}
+                onChange={(e) => handleUpdateBotProfile({ name: e.target.value })}
+                aria-label="Bot Name"
+                className="flex-1 max-w-[200px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-900"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700 shrink-0">
+                Icon
+              </span>
+              <div className="flex items-center gap-1.5">
+                {BOT_ICON_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleUpdateBotProfile({ iconId: opt.id as BotIconId })}
+                    data-testid={`bot-icon-option-${opt.id}`}
+                    aria-label={`Select ${opt.label} icon`}
+                    title={opt.label}
+                    className={`p-1.5 rounded-xl border cursor-pointer ${
+                      botProfile.iconId === opt.id
+                        ? `${theme.softBg} ${theme.softBorder} ring-2 ring-offset-1 ring-slate-300`
+                        : 'bg-white border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <BotBadge
+                      iconId={opt.id}
+                      accentColor={botProfile.accentColor}
+                      size="sm"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700 shrink-0">
+                Accent
+              </span>
+              <div className="flex items-center gap-1.5">
+                {(['emerald', 'indigo', 'violet', 'amber'] as BotAccentId[]).map(
+                  (col) => {
+                    const cTheme = BOT_ACCENT_STYLES[col];
+                    return (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => handleUpdateBotProfile({ accentColor: col })}
+                        data-testid={`bot-color-option-${col}`}
+                        aria-label={`Select ${cTheme.label} color`}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer ${
+                          botProfile.accentColor === col
+                            ? `${cTheme.solidBg} ${cTheme.solidText} border-transparent`
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${cTheme.dotColor}`} />
+                        <span>{cTheme.label}</span>
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Messages Feed */}
+        <div className="flex-1 overflow-y-auto pt-4 px-4 pb-4 space-y-3 bg-slate-50/50 max-h-[54vh]">
           {messages.map((m) => (
             <div
               key={m.id}
@@ -582,71 +837,175 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
                 m.sender === 'user' ? 'flex-row-reverse' : ''
               }`}
             >
-              <div
-                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-xs ${
-                  m.sender === 'ai'
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : 'bg-slate-900 text-white'
-                }`}
-              >
-                {m.sender === 'ai' ? <Bot className="w-4 h-4" /> : <User className="w-3.5 h-3.5" />}
-              </div>
-              <div
-                className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed max-w-[82%] whitespace-pre-line ${
-                  m.sender === 'ai'
-                    ? 'bg-white border border-slate-200 text-slate-800 shadow-2xs'
-                    : 'bg-emerald-600 text-white font-medium'
-                }`}
-              >
-                {m.text}
+              {m.sender === 'ai' ? (
+                <BotBadge
+                  iconId={botProfile.iconId}
+                  accentColor={botProfile.accentColor}
+                  size="sm"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-xs bg-slate-900 text-white">
+                  <User className="w-3.5 h-3.5" />
+                </div>
+              )}
+
+              <div className="max-w-[82%] space-y-1.5">
+                <div
+                  className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed whitespace-pre-line ${
+                    m.sender === 'ai'
+                      ? 'bg-white border border-slate-200 text-slate-800 shadow-2xs'
+                      : `${theme.solidBg} ${theme.solidText} font-medium`
+                  }`}
+                >
+                  <span>{m.text}</span>
+                </div>
+
+                {/* Bot Message Utility Row: Optional 🔊 TTS + 1-Tap ↩️ Undo */}
+                {m.sender === 'ai' && m.text && m.text !== '...' && (
+                  <div className="flex items-center gap-1.5 flex-wrap pl-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSpeakMessage(m.id, m.text)}
+                      aria-label="Speak message"
+                      title="Listen"
+                      data-testid={`speak-msg-${m.id}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                        speakingMsgId === m.id
+                          ? `${theme.softBg} ${theme.softText} ${theme.softBorder}`
+                          : 'bg-white border-slate-200 text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <span>{speakingMsgId === m.id ? '⏹️ Stop' : '🔊'}</span>
+                    </button>
+
+                    {m.undoTx && !m.undoTx.undone && onDeleteTransaction && (
+                      <button
+                        type="button"
+                        onClick={() => handleUndoTransaction(m.id, m.undoTx!.id)}
+                        data-testid={`undo-tx-${m.id}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors cursor-pointer"
+                      >
+                        <span>↩️ Undo</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Safe Inline Confirm / Cancel Card for SETTLE_UDHAAR or DELETE_ENTRY */}
+                {m.pendingConfirm && !m.pendingConfirm.resolved && (
+                  <div
+                    data-testid="confirm-action-card"
+                    className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-[11px]"
+                  >
+                    <div className="font-bold text-amber-950">
+                      {m.pendingConfirm.type === 'SETTLE_UDHAAR'
+                        ? 'Confirm Udhaar Settlement:'
+                        : 'Confirm Entry Deletion:'}
+                    </div>
+                    <div className="space-y-1 text-amber-900 font-mono text-[10px]">
+                      {m.pendingConfirm.targets.map((tx) => (
+                        <div key={tx.id}>
+                          • {tx.vendor || tx.itemName || tx.note || tx.type} —{' '}
+                          {formatIndianCurrency(tx.amount)}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmPendingAction(m.id, true)}
+                        data-testid="confirm-action-yes"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>✅ Confirm</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmPendingAction(m.id, false)}
+                        data-testid="confirm-action-no"
+                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold cursor-pointer"
+                      >
+                        ❌ Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {m.pendingConfirm?.resolved === 'confirmed' && (
+                  <div className="text-[10px] font-bold text-emerald-700 pl-1">
+                    ✅ Action confirmed &amp; applied.
+                  </div>
+                )}
+                {m.pendingConfirm?.resolved === 'cancelled' && (
+                  <div className="text-[10px] font-bold text-slate-500 pl-1">
+                    ❌ Action cancelled — nothing changed.
+                  </div>
+                )}
               </div>
             </div>
           ))}
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Suggested Prompts */}
-        <div className="px-4 py-2.5 border-t border-slate-100 bg-white flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
-          {suggestions.map((s) => (
+        {/* 4 Quick-Tap Action Pills */}
+        <div className="px-3.5 py-2 border-t border-slate-100 bg-white flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+          {QUICK_TAP_PILLS.map((pill) => (
             <button
-              key={s}
+              key={pill}
               type="button"
               disabled={isSending}
-              onClick={() => handleAsk(s)}
-              className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-[11px] font-medium text-slate-700 whitespace-nowrap transition-colors shrink-0 cursor-pointer"
+              onClick={() => handleAsk(pill)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-800 whitespace-nowrap transition-colors shrink-0 cursor-pointer"
             >
-              {s}
+              {pill}
             </button>
           ))}
         </div>
 
-        {/* Input Bar */}
+        {/* Input Bar with 1-Tap 🎙️ Mic (hi-IN) */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleAsk(question);
           }}
-          className="p-3.5 border-t border-slate-100 bg-white flex items-center gap-2 shrink-0"
+          className="p-3 border-t border-slate-100 bg-white flex items-center gap-1.5 shrink-0"
         >
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            aria-label={isListening ? 'Stop voice input' : 'Voice input'}
+            title={isListening ? 'Listening (hi-IN)... Tap to stop' : 'Speak in Hindi / Hinglish (hi-IN)'}
+            data-testid="fast-bot-mic-btn"
+            className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center border transition-colors shrink-0 cursor-pointer ${
+              isListening
+                ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
+            }`}
+          >
+            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
+
           <input
+            ref={inputRef}
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder={
               lang === 'hi'
-                ? 'पूछें या लिखें: "300 रुपये शक्कर के लिख दो"...'
-                : 'Ask a question or type "300 rupaye shakkar ke likh do"...'
+                ? 'जैसे: "150 दूध कैश", "बैलेंस", "उधार"...'
+                : 'Try "150 milk cash", "balance", "udhaar"...'
             }
-            className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
+            className={`flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 text-slate-900 ${theme.ringFocus}`}
           />
+
           <button
             type="submit"
             disabled={!question.trim() || isSending}
             aria-label="Send question"
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+            className={`min-h-[40px] px-3.5 py-2 rounded-xl disabled:opacity-40 text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer ${theme.solidBg} ${theme.solidHoverBg} ${theme.solidText}`}
           >
             <Send className="w-3.5 h-3.5" />
-            <span>{lang === 'hi' ? 'पूछें' : 'Ask'}</span>
+            <span>{lang === 'hi' ? 'भेजें' : 'Ask'}</span>
           </button>
         </form>
       </div>

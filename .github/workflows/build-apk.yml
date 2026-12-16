@@ -30,12 +30,9 @@ jobs:
 
       - name: Build Web Assets
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          VITE_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VITE_CONFIG_NATIVE_IGNORE_WARNING: true
         run: |
           npm install --legacy-peer-deps
-          printf "GEMINI_API_KEY=%s\nVITE_GEMINI_API_KEY=%s\n" "${{ secrets.GEMINI_API_KEY }}" "${{ secrets.GEMINI_API_KEY }}" > .env.production
           npm run build
 
       - name: Generate & Sync Android Project

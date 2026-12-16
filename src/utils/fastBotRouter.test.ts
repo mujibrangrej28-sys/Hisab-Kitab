@@ -1,0 +1,625 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  FAST_BOT_SYSTEM_PROMPT,
+  routeLayer1Local,
+  stripCmdTagForDisplay,
+  parseCmdEndTag,
+  buildCompactFastAiContext,
+  findTargetTransactionsForCommand,
+} from './fastBotRouter';
+import {
+  getBotProfile,
+  saveBotProfile,
+  resetBotProfileForTest,
+  getBotAutoSpeak,
+  saveBotAutoSpeak,
+  HISAB_BOT_PROFILE_KEY,
+} from './botProfile';
+import {
+  DEFAULT_VISIBLE_FEATURES,
+  getVisibleFeatures,
+  saveVisibleFeatures,
+  resetVisibleFeaturesForTest,
+  HISAB_VISIBLE_FEATURES_KEY,
+} from './visibleFeatures';
+import {
+  cleanTextForSpeech,
+  sanitizeTextForSpeech,
+  detectSpeechLang,
+  selectBestVoiceForLang,
+  getSelectableBotVoices,
+  saveBotVoice,
+  getSavedBotVoice,
+  speakBotReply,
+  setVoicesForTest,
+  resetBotSpeechForTest,
+  HISAB_BOT_VOICE_KEY,
+} from './botSpeech';
+import { Transaction, Wallet, Workspace } from '../types';
+
+const now = new Date('2026-12-16T10:00:00').getTime();
+
+const mockWallets: Wallet[] = [
+  {
+    id: 'w-cash',
+    workspaceId: 'ws-personal',
+    name: 'Cash',
+    type: 'CASH',
+    initialBalance: 1200,
+    colorHex: '#10B981',
+    iconName: 'Banknote',
+    isExcludedFromTotal: false,
+    isArchived: false,
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'w-upi',
+    workspaceId: 'ws-personal',
+    name: 'UPI',
+    type: 'UPI',
+    initialBalance: 3800,
+    colorHex: '#8B5CF6',
+    iconName: 'Smartphone',
+    isExcludedFromTotal: false,
+    isArchived: false,
+    createdAt: now,
+    updatedAt: now,
+  },
+];
+
+const mockWorkspaces: Workspace[] = [
+  {
+    id: 'ws-personal',
+    name: 'Personal',
+    type: 'PERSONAL',
+    currencyCode: 'INR',
+    currencySymbol: '₹',
+    isDefault: true,
+    createdAt: now,
+    updatedAt: now,
+  },
+  {
+    id: 'ws-shop',
+    name: 'Dukan',
+    type: 'BUSINESS',
+    currencyCode: 'INR',
+    currencySymbol: '₹',
+    isDefault: false,
+    createdAt: now,
+    updatedAt: now,
+  },
+];
+
+const mockTxs: Transaction[] = Array.from({ length: 12 }, (_, idx) => ({
+  id: `tx-${idx + 1}`,
+  workspaceId: 'ws-personal',
+  amount: (idx + 1) * 100,
+  type: idx === 0 ? 'UDHAAR_GIVEN' : idx === 1 ? 'UDHAAR_TAKEN' : 'EXPENSE',
+  timestamp: idx === 2 ? now : now - (idx + 1) * 86_400_000,
+  walletId: 'w-cash',
+  categoryId: 'c-general',
+  vendor: idx === 0 ? 'Ramesh' : idx === 1 ? 'Suresh' : `Item ${idx + 1}`,
+  itemName: idx >= 2 ? `Item ${idx + 1}` : undefined,
+  isVoiceLogged: false,
+  isSmsParsed: false,
+  isSettled: false,
+  createdAt: now,
+  updatedAt: now,
+}));
+
+test('Layer 1 instant navigation routes screen commands in 0ms', () => {
+  const cases: Array<[string, string]> = [
+    ['उधार', 'udhaar'],
+    ['settings', 'settings'],
+    ['कैलेंडर', 'calendar'],
+    ['लेजर', 'transactions'],
+    ['summary', 'summary'],
+    ['होम', 'dashboard'],
+  ];
+
+  for (const [query, expectedTab] of cases) {
+    const res = routeLayer1Local({
+      query,
+      lang: 'hi',
+      wallets: mockWallets,
+      transactions: mockTxs,
+      monthlyExpense: 2500,
+      monthlyIncome: 10000,
+      totalBalance: 5000,
+      activeWorkspaceName: 'Personal',
+      now,
+    });
+    assert.equal(res.handled, true, `Failed on ${query}`);
+    assert.equal(res.action?.type, 'NAVIGATE');
+    assert.equal(res.action?.payload?.tab, expectedTab);
+  }
+
+  const scanRes = routeLayer1Local({
+    query: 'बिल स्कैन करो',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(scanRes.handled, true);
+  assert.equal(scanRes.action?.type, 'OPEN_SCANNER');
+});
+
+test('Layer 1 instant balance & totals queries compute exact ₹ amounts', () => {
+  const bal = routeLayer1Local({
+    query: 'बैलेंस बताओ',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(bal.handled, true);
+  assert.match(bal.reply, /5,000/);
+  assert.match(bal.reply, /1,200/);
+  assert.match(bal.reply, /3,800/);
+
+  const today = routeLayer1Local({
+    query: 'आज का खर्च',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(today.handled, true);
+  assert.match(today.reply, /300/);
+
+  const month = routeLayer1Local({
+    query: 'इस महीने',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(month.handled, true);
+  assert.match(month.reply, /2,500/);
+  assert.match(month.reply, /10,000/);
+
+  const udhaar = routeLayer1Local({
+    query: 'उधार कितना',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(udhaar.handled, true);
+  assert.match(udhaar.reply, /100/);
+  assert.match(udhaar.reply, /200/);
+});
+
+test('Layer 1 instant simple entry logs Cash & UPI directly and falls back on complex queries', () => {
+  const cashEntry = routeLayer1Local({
+    query: '150 दूध कैश',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(cashEntry.handled, true);
+  assert.equal(cashEntry.reply, '✅ ₹150 दूध (Cash) जुड़ गया');
+  assert.equal(cashEntry.undoable, true);
+  assert.equal(cashEntry.action?.type, 'ADD_ENTRY');
+  assert.equal(cashEntry.action?.payload?.paymentMode, 'CASH');
+
+  const upiEntry = routeLayer1Local({
+    query: '50 chai upi',
+    lang: 'en',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(upiEntry.handled, true);
+  assert.equal(upiEntry.reply, '✅ ₹50 chai (UPI) जुड़ गया');
+  assert.equal(upiEntry.action?.payload?.paymentMode, 'UPI');
+
+  // Complex analytical & settlement queries must pass through to Layer 2 (handled: false)
+  const complex = routeLayer1Local({
+    query: 'पिछले हफ्ते से ज्यादा खर्च क्यों हुआ?',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(complex.handled, false);
+
+  const settleQuery = routeLayer1Local({
+    query: 'Ramesh ka udhaar settle karo',
+    lang: 'en',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(settleQuery.handled, false);
+});
+
+test('Layer 2 system prompt is <120 words and compact context limits to last 8 transactions', () => {
+  const wordCount = FAST_BOT_SYSTEM_PROMPT.trim().split(/\s+/).length;
+  assert.ok(wordCount < 120, `System prompt word count was ${wordCount}`);
+
+  const ctx = buildCompactFastAiContext({
+    workspaceName: 'Personal',
+    workspaces: mockWorkspaces,
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyIncome: 10000,
+    monthlyExpense: 2500,
+  });
+  assert.match(ctx, /Cash=₹1200/);
+  assert.match(ctx, /Bank\/UPI=₹3800/);
+  assert.match(ctx, /tx-8\|/);
+  assert.doesNotMatch(ctx, /tx-9\|/);
+});
+
+test('stripCmdTagForDisplay & parseCmdEndTag cleanly hide streaming tags and parse actions', () => {
+  assert.equal(stripCmdTagForDisplay('रमेश का उधार दर्ज किया [[CMD:{"type'), 'रमेश का उधार दर्ज किया');
+  assert.equal(stripCmdTagForDisplay('हो गया [[C'), 'हो गया');
+
+  const parsed = parseCmdEndTag(
+    'रमेश को ₹500 उधार जोड़ा।\n[[CMD:{"type":"ADD_UDHAAR","payload":{"txType":"UDHAAR_GIVEN","amount":500,"personName":"Ramesh","paymentMode":"CASH"}}]]'
+  );
+  assert.equal(parsed.visibleText, 'रमेश को ₹500 उधार जोड़ा।');
+  assert.equal(parsed.command?.type, 'ADD_UDHAAR');
+  assert.equal(parsed.command?.payload?.personName, 'Ramesh');
+
+  const targets = findTargetTransactionsForCommand(
+    { type: 'SETTLE_UDHAAR', payload: { personName: 'ramesh' } },
+    mockTxs
+  );
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].id, 'tx-1');
+});
+
+test('streamFastHisabAi streams SSE from server /api/gemini/stream on Web Preview and falls back to direct Gemini SSE on Capacitor Native APK', async () => {
+  const { streamFastHisabAi } = await import('./geminiClient');
+  const {
+    saveHisabAiConfig,
+    setNativePlatformForTest,
+    resetInMemoryAiCacheForTest,
+  } = await import('./apiOverride');
+
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+  resetInMemoryAiCacheForTest();
+  setNativePlatformForTest(false);
+
+  saveHisabAiConfig({
+    provider: 'gemini',
+    model: 'gemini-4-hydrogen',
+  });
+
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = '';
+  let capturedBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedBody = JSON.parse(String(init?.body || '{}'));
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        if (capturedUrl.includes('streamGenerateContent')) {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"candidates":[{"content":{"parts":[{"text":"APK SSE OK"}]}}]}\n\n'
+            )
+          );
+        } else {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"text":"रमेश को ₹500 ","modelUsed":"gemini-4-hydrogen"}\n\n'
+            )
+          );
+          controller.enqueue(
+            encoder.encode(
+              'data: {"text":"उधार जुड़ा। [[CMD:{\\"type\\":\\"ADD_UDHAAR\\",\\"payload\\":{\\"amount\\":500,\\"personName\\":\\"Ramesh\\"}}]","modelUsed":"gemini-4-hydrogen"}\n\n'
+            )
+          );
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }) as typeof fetch;
+
+  const observedVisibleChunks: string[] = [];
+  try {
+    const res = await streamFastHisabAi({
+      systemPrompt: FAST_BOT_SYSTEM_PROMPT,
+      contextText: 'Space:Personal',
+      userMessage: 'Ramesh ko 500 udhaar likho',
+      history: [{ role: 'user', text: 'hi' }, { role: 'model', text: 'hello' }],
+      onChunk: (visible) => observedVisibleChunks.push(visible),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(capturedUrl, '/api/gemini/stream');
+    assert.equal(capturedBody.model, 'gemini-4-hydrogen');
+    assert.equal(capturedBody.temperature, 0.2);
+    assert.equal(capturedBody.maxOutputTokens, 180);
+    assert.ok(observedVisibleChunks.length >= 2);
+    assert.ok(observedVisibleChunks.every((v) => !v.includes('[[CMD:')));
+
+    // Native APK SSE fallback
+    setNativePlatformForTest(true);
+    const nativeRes = await streamFastHisabAi({
+      systemPrompt: FAST_BOT_SYSTEM_PROMPT,
+      contextText: 'Space:Personal',
+      userMessage: 'Balance?',
+      configOverride: { apiKey: 'test-native-sse-token' },
+    });
+    assert.equal(nativeRes.ok, true);
+    assert.equal(nativeRes.text, 'APK SSE OK');
+    assert.equal(nativeRes.modelUsed, 'gemini-3.5-flash-lite');
+    assert.match(capturedUrl, /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetInMemoryAiCacheForTest();
+  }
+});
+
+
+test('botProfile stores robot face traits, colorTheme, name, position bounds, and autospeak default', () => {
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+  resetBotProfileForTest();
+
+  const def = getBotProfile();
+  assert.equal(def.name, 'Hisab AI');
+  assert.equal(def.headShape, 'round');
+  assert.equal(def.eyeStyle, 'dots');
+  assert.equal(def.mouthStyle, 'eq');
+  assert.equal(def.accessory, 'single');
+  assert.equal(def.colorTheme, 'emerald');
+  assert.equal(def.iconId, 'spark');
+  assert.equal(def.accentColor, 'emerald');
+
+  const updated = saveBotProfile({
+    name: 'Munim Ji',
+    headShape: 'hex',
+    eyeStyle: 'visor',
+    mouthStyle: 'wave',
+    accessory: 'headset',
+    colorTheme: 'indigo',
+    iconId: 'munim',
+    accentColor: 'indigo',
+  });
+  assert.equal(updated.name, 'Munim Ji');
+  assert.equal(updated.headShape, 'hex');
+  assert.equal(updated.eyeStyle, 'visor');
+  assert.equal(updated.mouthStyle, 'wave');
+  assert.equal(updated.accessory, 'headset');
+  assert.equal(updated.colorTheme, 'indigo');
+  assert.ok(store.get(HISAB_BOT_PROFILE_KEY)?.includes('Munim Ji'));
+
+  resetBotProfileForTest();
+  const reloaded = getBotProfile();
+  assert.equal(reloaded.name, 'Munim Ji');
+  assert.equal(reloaded.headShape, 'hex');
+  assert.equal(reloaded.accessory, 'headset');
+
+  // Auto-speak defaults to true and persists false when muted
+  assert.equal(getBotAutoSpeak(), true);
+  saveBotAutoSpeak(false);
+  resetBotProfileForTest();
+  assert.equal(getBotAutoSpeak(), false);
+});
+
+test('visibleFeatures defaults to minimal Home layout and persists toggles in hisab_visible_features', () => {
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+  resetVisibleFeaturesForTest();
+
+  const def = getVisibleFeatures();
+  assert.deepEqual(def, DEFAULT_VISIBLE_FEATURES);
+  assert.equal(def.spaces, false);
+  assert.equal(def.walletsSplit, false);
+  assert.equal(def.bankSms, false);
+  assert.equal(def.monthlyBudget, false);
+  assert.equal(def.calendar, false);
+  assert.equal(def.recurring, false);
+  assert.equal(def.udhaarTab, true);
+
+  const toggled = saveVisibleFeatures({ walletsSplit: true, monthlyBudget: true });
+  assert.equal(toggled.walletsSplit, true);
+  assert.equal(toggled.monthlyBudget, true);
+  assert.equal(toggled.spaces, false);
+  assert.ok(store.get(HISAB_VISIBLE_FEATURES_KEY)?.includes('"walletsSplit":true'));
+
+  resetVisibleFeaturesForTest();
+  const reloaded = getVisibleFeatures();
+  assert.equal(reloaded.walletsSplit, true);
+  assert.equal(reloaded.monthlyBudget, true);
+});
+
+test('cleanTextForSpeech normalizes Hindi & English TTS text, detects Devanagari vs Latin, and picks best hi-IN/en-IN voice with rate 0.94', () => {
+  // 1. Hindi normalization: ₹ / Rs., markdown, brackets, slashes, emojis, [[CMD:...]], and mixed loanwords
+  const dirtyHi =
+    '✅ **₹150** दूध (`Cash`/`UPI`) जुड़ गया! Rs. 500 Balance, 2kg, 500gm, 1Ltr, 3Pcs Bill Record Entry Scan Udhaar [[CMD:{"type":"ADD_ENTRY"}]]';
+  const cleanHi = cleanTextForSpeech(dirtyHi);
+  assert.equal(sanitizeTextForSpeech(dirtyHi), cleanHi);
+  assert.doesNotMatch(cleanHi, /\[|\]|\(|\)|\*|`|₹|✅|CMD|\//);
+  assert.match(cleanHi, /150 रुपये/);
+  assert.match(cleanHi, /500 रुपये/);
+  assert.match(cleanHi, /कैश या यू पी आई/);
+  assert.match(cleanHi, /2 किलो/);
+  assert.match(cleanHi, /500 ग्राम/);
+  assert.match(cleanHi, /1 लीटर/);
+  assert.match(cleanHi, /3 पीस/);
+  assert.match(cleanHi, /बैलेंस/);
+  assert.match(cleanHi, /बिल/);
+  assert.match(cleanHi, /रिकॉर्ड/);
+  assert.match(cleanHi, /एंट्री/);
+  assert.match(cleanHi, /स्कैन/);
+  assert.match(cleanHi, /उधार/);
+
+  // 2. English normalization: ₹500 / Rs. 500 -> rupees without Devanagari mixing
+  const cleanEn = cleanTextForSpeech('Your Balance is ₹1,200 (Cash/UPI) and Rs. 500 Udhaar.');
+  assert.equal(cleanEn, 'Your Balance is 1200 rupees Cash or UPI and 500 rupees Udhaar');
+
+  // 3. Script detection: Devanagari -> hi-IN, pure English/Latin -> en-IN
+  assert.equal(detectSpeechLang(cleanHi), 'hi-IN');
+  assert.equal(detectSpeechLang('Your balance is ₹5,000 today.'), 'en-IN');
+  assert.equal(detectSpeechLang('Aaj 500 kharch hua.'), 'en-IN');
+
+  // 4. Priority voice selection + hisab_bot_voice persistence + speakBotReply rate/pitch
+  const store = new Map<string, string>();
+  const spokenUtterances: Array<{
+    text: string;
+    lang: string;
+    rate: number;
+    pitch: number;
+    voice: SpeechSynthesisVoice | null;
+  }> = [];
+
+  class MockUtterance {
+    text: string;
+    lang = '';
+    rate = 1;
+    pitch = 1;
+    volume = 1;
+    voice: SpeechSynthesisVoice | null = null;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = MockUtterance;
+
+  const mockVoices = [
+    { name: 'Generic Hindi', lang: 'hi-IN', voiceURI: 'hi-generic' },
+    { name: 'Google हिन्दी', lang: 'hi-IN', voiceURI: 'hi-google' },
+    { name: 'Google UK English', lang: 'en-GB', voiceURI: 'en-gb-google' },
+    { name: 'Google India English', lang: 'en-IN', voiceURI: 'en-in-google' },
+  ] as unknown as SpeechSynthesisVoice[];
+
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+    speechSynthesis: {
+      getVoices: () => mockVoices,
+      addEventListener: () => {},
+      onvoiceschanged: null,
+      resume: () => {},
+      cancel: () => {},
+      speak: (u: MockUtterance) => {
+        spokenUtterances.push({
+          text: u.text,
+          lang: u.lang,
+          rate: u.rate,
+          pitch: u.pitch,
+          voice: u.voice,
+        });
+        u.onstart?.();
+        u.onend?.();
+      },
+    },
+  };
+
+  resetBotSpeechForTest();
+  setVoicesForTest(mockVoices);
+
+  // Selectable dropdown excludes en-GB and keeps hi-IN & en-IN voices
+  const selectable = getSelectableBotVoices();
+  assert.equal(selectable.length, 3);
+  assert.equal(selectable.some((v) => v.lang === 'en-GB'), false);
+
+  // Priority picks Google हिन्दी for hi-IN and Google India English for en-IN
+  assert.equal(selectBestVoiceForLang('hi-IN', mockVoices)?.name, 'Google हिन्दी');
+  assert.equal(selectBestVoiceForLang('en-IN', mockVoices)?.name, 'Google India English');
+
+  // Saved hisab_bot_voice overrides when compatible
+  saveBotVoice('hi-generic');
+  assert.equal(store.get(HISAB_BOT_VOICE_KEY), 'hi-generic');
+  assert.equal(getSavedBotVoice(), 'hi-generic');
+  assert.equal(selectBestVoiceForLang('hi-IN', mockVoices)?.name, 'Generic Hindi');
+
+  // Speak Devanagari Hindi -> uses saved hi-IN voice with rate 0.94 & pitch 1.0
+  const okHi = speakBotReply('₹500 दूध कैश जुड़ गया');
+  assert.equal(okHi, true);
+  assert.equal(spokenUtterances[0].lang, 'hi-IN');
+  assert.equal(spokenUtterances[0].rate, 0.94);
+  assert.equal(spokenUtterances[0].pitch, 1.0);
+  assert.equal(spokenUtterances[0].voice?.name, 'Generic Hindi');
+
+  // Speak pure English -> picks en-IN voice instead of forcing Hindi voice
+  const okEn = speakBotReply('Balance is ₹500.');
+  assert.equal(okEn, true);
+  assert.equal(spokenUtterances[1].lang, 'en-IN');
+  assert.equal(spokenUtterances[1].rate, 0.94);
+  assert.equal(spokenUtterances[1].pitch, 1.0);
+  assert.equal(spokenUtterances[1].voice?.name, 'Google India English');
+
+  resetBotSpeechForTest();
+});
+

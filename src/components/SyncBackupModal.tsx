@@ -22,7 +22,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import JSZip from 'jszip';
-import { SyncStatus, Transaction, AppMode } from '../types';
+import { SyncStatus, Transaction, AppMode, Language } from '../types';
 import { LocalStorageDB } from '../db/storage';
 import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
@@ -30,6 +30,7 @@ import {
   getPreferredGeminiModel,
   setPreferredGeminiModel,
   testDirectAiConnection,
+  checkServerGeminiStatus,
   GEMINI_MODEL_OPTIONS,
 } from '../utils/geminiClient';
 import {
@@ -41,16 +42,20 @@ import {
   detectProviderVisionSupport,
   getHisabAiConfig,
   saveHisabAiConfig,
-  clearHisabAiConfig,
+  resetHisabAiToDefault,
   getHonestAiStatusDisplay,
   getStoredUnlockExpiresAt,
   setStoredUnlockExpiresAt,
-  sanitizeApiKey,
   normalizeAiModel,
   DEFAULT_GEMINI_MODEL,
   type HonestAiStatusDisplay,
 } from '../utils/apiOverride';
 import { parseCsvRows } from '../utils/coreFixes';
+import {
+  VISIBLE_FEATURE_ITEMS,
+  type VisibleFeatures,
+  type VisibleFeatureKey,
+} from '../utils/visibleFeatures';
 
 interface SyncBackupModalProps {
   isOpen: boolean;
@@ -68,6 +73,10 @@ interface SyncBackupModalProps {
   onChangeAppMode: (mode: AppMode) => void;
   onOpenManageSpaces?: () => void;
   onOpenWalletTransfer?: () => void;
+  visibleFeatures?: VisibleFeatures;
+  onToggleVisibleFeature?: (key: VisibleFeatureKey) => void;
+  onOpenShareReport?: () => void;
+  lang?: Language;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -86,6 +95,10 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onChangeAppMode,
   onOpenManageSpaces,
   onOpenWalletTransfer,
+  visibleFeatures,
+  onToggleVisibleFeature,
+  onOpenShareReport,
+  lang = 'hi',
 }) => {
   const [activeTab, setActiveTab] = useState<'SYNC' | 'SETTINGS'>(initialTab);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -112,7 +125,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const [showSkillPreview, setShowSkillPreview] = useState(false);
   const [skillPreviewText, setSkillPreviewText] = useState<string>('');
 
-  // Hidden 7-Tap API Switcher Unlock + 10-minute auto-lock
+  // Hidden 7-Tap Provider & Endpoint Switcher Unlock + 10-minute auto-lock
   const [versionTapCount, setVersionTapCount] = useState(0);
   const [versionTapHint, setVersionTapHint] = useState<string | null>(null);
   const [overrideExpiresAt, setOverrideExpiresAt] = useState<number | null>(() => {
@@ -133,9 +146,6 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   );
   const [overrideModel, setOverrideModel] = useState<string>(
     initialAiConfig.model
-  );
-  const [overrideApiKey, setOverrideApiKey] = useState<string>(
-    initialAiConfig.apiKey
   );
   const [isActivatingOverride, setIsActivatingOverride] = useState(false);
   const [overrideStatus, setOverrideStatus] = useState<{
@@ -167,7 +177,6 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       setOverrideProvider(latestCfg.provider);
       setOverrideBaseUrl(latestCfg.baseUrl);
       setOverrideModel(latestCfg.model);
-      setOverrideApiKey(latestCfg.apiKey);
       setHonestAiStatus(getHonestAiStatusDisplay());
       setAppLockOnStart(LocalStorageDB.getAppLockEnabled());
 
@@ -183,10 +192,13 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
         setVersionTapCount(0);
         setVersionTapHint(null);
       }
+
+      void checkServerGeminiStatus().then(() => {
+        setHonestAiStatus(getHonestAiStatusDisplay());
+      });
     }
   }, [isOpen, initialTab]);
 
-  // Live 1-second countdown + automatic lock & reset on expiry or visibilitychange/app resume
   useEffect(() => {
     if (!overrideExpiresAt) {
       setOverrideRemainingMs(0);
@@ -793,6 +805,74 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
             </>
           ) : (
             <div className="space-y-4">
+              {/* Visible Home Features Checklist */}
+              {visibleFeatures && onToggleVisibleFeature && (
+                <div
+                  data-testid="settings-feature-toggles"
+                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {lang === 'hi'
+                          ? 'होम स्क्रीन फीचर चुनें (Show/Hide Features)'
+                          : 'Home Screen Feature Toggles'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {lang === 'hi'
+                          ? 'जरूरत के हिसाब से विकल्प चालू या बंद करें'
+                          : 'Keep Home clean or enable extra ledger tools'}
+                      </div>
+                    </div>
+                    {onOpenShareReport && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenShareReport();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 whitespace-nowrap cursor-pointer"
+                      >
+                        📊 {lang === 'hi' ? 'रिपोर्ट' : 'Summary'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    {VISIBLE_FEATURE_ITEMS.map((item) => {
+                      const isEnabled = visibleFeatures[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => onToggleVisibleFeature(item.key)}
+                          data-testid={`settings-feature-toggle-${item.key}`}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-left cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                              <span>{item.emoji}</span>
+                              <span className="truncate">
+                                {lang === 'hi' ? item.labelHi : item.labelEn}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                              isEnabled
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {isEnabled ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* App Experience Mode Toggle (Strictly Inside Settings) */}
               <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -831,7 +911,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </div>
               </div>
 
-              {/* Direct Client-Side AI Status, Model Selector & Connection Test Card */}
+              {/* Server-Backed AI Status, Model Selector & Connection Test Card */}
               <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -841,7 +921,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         Gemini AI Vision &amp; Smart Assistant
                       </div>
                       <div className="text-[11px] text-slate-600">
-                        Direct client-side AI router for Bill Scan &amp; Ask AI (Web &amp; APK)
+                        Hybrid AI router (AI Studio Server on Web + Standalone Android APK fallback)
                       </div>
                     </div>
                   </div>
@@ -890,7 +970,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         setPreferredGeminiModel(val);
                         setHonestAiStatus(getHonestAiStatusDisplay());
                       }}
-                      placeholder="gemini-2.5-flash"
+                      placeholder="gemini-4-hydrogen"
                       aria-label="AI Model"
                       className="w-full px-2.5 py-2 text-xs font-mono font-bold rounded-lg border border-teal-300 bg-white text-slate-900"
                     />
@@ -1234,7 +1314,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </button>
               </div>
 
-              {/* Hidden API Switcher Panel (Unlocked for 10 minutes after 7 taps on App Version) */}
+              {/* Hidden 7-Tap Provider & Endpoint Switcher Panel (10-Min Auto-Lock) */}
               {overrideExpiresAt !== null && overrideRemainingMs > 0 && (() => {
                 const visionInfo = detectProviderVisionSupport(
                   overrideProvider,
@@ -1251,12 +1331,12 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         <Terminal className="w-4 h-4 text-teal-400 shrink-0" />
                         <div>
                           <div className="text-xs font-black text-white">
-                            API Switcher Panel
+                            Hybrid API Switcher Panel
                           </div>
                           <div className="text-[10px] text-slate-400">
                             {honestAiStatus.connected
                               ? honestAiStatus.badgeText
-                              : 'Configure direct provider, Base URL, Model & Key'}
+                              : 'Switch provider, Base URL & Model'}
                           </div>
                         </div>
                       </div>
@@ -1323,7 +1403,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Base URL, Model, and API Key */}
+                    {/* Base URL & Model */}
                     <div className="space-y-2">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-300 mb-1">
@@ -1343,38 +1423,22 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                         />
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                            Model
-                          </label>
-                          <input
-                            type="text"
-                            value={overrideModel}
-                            onChange={(e) => setOverrideModel(e.target.value)}
-                            placeholder={
-                              overrideProvider === 'custom'
-                                ? 'model-id'
-                                : preset.defaultModel
-                            }
-                            aria-label="Override Model ID"
-                            className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                            API Key
-                          </label>
-                          <input
-                            type="text"
-                            value={overrideApiKey}
-                            onChange={(e) => setOverrideApiKey(e.target.value)}
-                            placeholder={preset.apiKeyPlaceholder}
-                            aria-label="Override API Key"
-                            className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
-                          />
-                        </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          Model
+                        </label>
+                        <input
+                          type="text"
+                          value={overrideModel}
+                          onChange={(e) => setOverrideModel(e.target.value)}
+                          placeholder={
+                            overrideProvider === 'custom'
+                              ? 'model-id'
+                              : preset.defaultModel
+                          }
+                          aria-label="Override Model ID"
+                          className="w-full px-2.5 py-2 text-xs font-mono rounded-lg border border-slate-700 bg-slate-800 text-white"
+                        />
                       </div>
 
                       <p className="text-[10px] text-slate-400">
@@ -1405,14 +1469,10 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                           setImportStatus(null);
                           setIsActivatingOverride(true);
 
-                          const trimmedKey = sanitizeApiKey(overrideApiKey);
-                          setOverrideApiKey(trimmedKey);
-
                           const saved = saveHisabAiConfig({
                             provider: overrideProvider,
                             baseUrl: overrideBaseUrl,
                             model: overrideModel,
-                            apiKey: trimmedKey,
                           });
                           setOverrideModel(saved.model);
                           setOverrideBaseUrl(saved.baseUrl);
@@ -1439,23 +1499,22 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
                       <button
                         type="button"
+                        data-testid="reset-api-default-btn"
                         onClick={() => {
-                          clearHisabAiConfig();
-                          const def = getHisabAiConfig();
+                          const def = resetHisabAiToDefault();
                           setOverrideProvider(def.provider);
                           setOverrideBaseUrl(def.baseUrl);
                           setOverrideModel(def.model);
-                          setOverrideApiKey('');
                           setSelectedAiModel(def.model);
                           setHonestAiStatus(getHonestAiStatusDisplay());
                           setOverrideStatus({
-                            ok: false,
-                            message: 'Saved API config cleared.',
+                            ok: true,
+                            message: `Restored built-in default (${def.model}).`,
                           });
                         }}
-                        className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+                        className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
                       >
-                        Clear
+                        Reset to Default
                       </button>
                     </div>
                   </div>

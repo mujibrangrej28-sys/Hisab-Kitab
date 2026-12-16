@@ -34,6 +34,7 @@ import {
 import {
   scanBillWithGeminiRace,
   getPreferredGeminiModel,
+  checkServerGeminiStatus,
 } from '../utils/geminiClient';
 import {
   getHonestAiStatusDisplay,
@@ -114,6 +115,9 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         scanAbortRef.current = null;
       }
       setHonestStatus(getHonestAiStatusDisplay());
+      void checkServerGeminiStatus().then(() => {
+        setHonestStatus(getHonestAiStatusDisplay());
+      });
       setIsScanning(false);
       setScanStepText('');
       setScanSubText('');

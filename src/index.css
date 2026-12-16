@@ -39,3 +39,98 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Living Animated Robot Keyframes */
+@keyframes robot-bob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes robot-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes robot-think-scan {
+  0%, 100% {
+    transform: translateX(-2px);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+}
+
+@keyframes robot-eq-pulse {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes robot-halo-pulse {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.25;
+  }
+}
+
+.robot-bob {
+  animation: robot-bob 2.8s ease-in-out infinite;
+}
+
+.robot-eye-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: robot-blink 4.2s ease-in-out infinite;
+}
+
+.robot-think-scan {
+  animation: robot-think-scan 0.9s ease-in-out infinite;
+}
+
+.robot-eq-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: robot-eq-pulse 0.42s ease-in-out infinite;
+}
+
+.robot-eq-bar-delay-1 {
+  animation-delay: 0.1s;
+}
+
+.robot-eq-bar-delay-2 {
+  animation-delay: 0.22s;
+}
+
+.robot-eq-bar-delay-3 {
+  animation-delay: 0.32s;
+}
+
+.robot-halo-pulse {
+  transform-origin: center;
+  animation: robot-halo-pulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .robot-bob,
+  .robot-eye-blink,
+  .robot-think-scan,
+  .robot-eq-bar,
+  .robot-halo-pulse {
+    animation: none !important;
+  }
+}

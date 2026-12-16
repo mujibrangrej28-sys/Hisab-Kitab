@@ -2,12 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Check,
-  Plus,
   ArrowUpRight,
   ArrowDownLeft,
   ArrowRightLeft,
   PenLine,
   Calendar,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   Wallet,
@@ -84,10 +85,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 }) => {
   const isHi = lang === 'hi';
 
-  // 3 Top Tabs: Expense | Income | Transfer
   const [activeTab, setActiveTab] = useState<'EXPENSE' | 'INCOME' | 'TRANSFER'>('EXPENSE');
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
 
-  // Structured Itemized State
+  // Core 3 Upfront Fields: Item Name, Qty + Unit, Price ₹
   const [itemName, setItemName] = useState<string>('');
   const [quantity, setQuantity] = useState<string>('1');
   const [unit, setUnit] = useState<ItemUnit>('kg');
@@ -155,18 +156,24 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     }
 
     if (editingTransaction) {
-      setEditingUdhaarType(
-        editingTransaction.type === 'UDHAAR_GIVEN' || editingTransaction.type === 'UDHAAR_TAKEN'
-          ? editingTransaction.type
-          : null
-      );
       const editTab =
         editingTransaction.type === 'INCOME'
           ? 'INCOME'
           : editingTransaction.type === 'TRANSFER'
           ? 'TRANSFER'
           : 'EXPENSE';
+      setEditingUdhaarType(
+        editingTransaction.type === 'UDHAAR_GIVEN' || editingTransaction.type === 'UDHAAR_TAKEN'
+          ? editingTransaction.type
+          : null
+      );
       setActiveTab(editTab);
+      setShowMoreDetails(
+        editTab === 'TRANSFER' ||
+          Boolean(editingTransaction.shopName) ||
+          Boolean(editingTransaction.note) ||
+          Boolean(editingTransaction.items && editingTransaction.items.length > 1)
+      );
       setCustomWalletName('');
       setCustomDestWalletName('');
       setCustomCategoryName('');
@@ -220,6 +227,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ? 'TRANSFER'
           : 'EXPENSE';
       setActiveTab(preTab);
+      setShowMoreDetails(preTab !== 'EXPENSE' || Boolean(initialPrefill.shopName));
       setAddedItems([]);
       setItemName(initialPrefill.itemName || initialPrefill.vendor || '');
       setQuantity(String(initialPrefill.quantity || 1));
@@ -231,7 +239,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ? String(initialPrefill.amount)
           : ''
       );
-      setAmountExpr(initialPrefill.amount !== undefined && initialPrefill.amount !== '' ? String(initialPrefill.amount) : '');
+      setAmountExpr(
+        initialPrefill.amount !== undefined && initialPrefill.amount !== ''
+          ? String(initialPrefill.amount)
+          : ''
+      );
       setShopName(initialPrefill.shopName || '');
       setNote(initialPrefill.note || '');
       setDatePreset('TODAY');
@@ -246,9 +258,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       return;
     }
 
-    // Default clean form state
+    // Minimal clean default state: strictly 3 fields upfront
     setEditingUdhaarType(null);
     setActiveTab('EXPENSE');
+    setShowMoreDetails(false);
     setCustomWalletName('');
     setCustomDestWalletName('');
     setCustomCategoryName('');
@@ -348,23 +361,6 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       const res = recalcItemLine({ quantity: q, unit, rate: 0, amount: evaluated }, 'amount');
       setRateExpr(String(res.rate));
     }
-  };
-
-  const handleCalcOperatorTap = (op: '+' | '-' | '×' | '=') => {
-    if (op === '=') {
-      if (evaluatedCurrentAmount !== null && evaluatedCurrentAmount > 0) {
-        setAmountExpr(String(evaluatedCurrentAmount));
-      }
-      return;
-    }
-    setAmountExpr((prev) => {
-      const clean = prev.trim();
-      if (!clean) return '';
-      if (/[+\-×*/]$/.test(clean)) {
-        return clean.slice(0, -1) + op;
-      }
-      return clean + op;
-    });
   };
 
   const handleAddMoreItem = () => {
@@ -477,7 +473,6 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
     const timestamp = resolveTimestamp();
 
-    // Handle Wallet Transfer tab
     if (activeTab === 'TRANSFER') {
       let finalDestId = destinationWalletId;
       if (finalDestId === CUSTOM_OPTION_VALUE) {
@@ -533,7 +528,6 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       return;
     }
 
-    // Expense or Income tab
     let finalCategoryId = safeCategorySelectValue;
     if (finalCategoryId === CUSTOM_OPTION_VALUE) {
       if (!customCategoryName.trim()) {
@@ -607,30 +601,32 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     onClose();
   };
 
+  const parsedRatePreview = parseFloat(rateExpr) || 0;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={editingTransaction ? 'Edit Transaction' : 'Manual Entry Form'}
+      aria-label={editingTransaction ? 'Edit Transaction' : 'Add Item Form'}
     >
-      <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden">
         {/* Compact Sticky Modal Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50/95">
+        <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 py-3 border-b border-slate-100 bg-slate-50/95">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-800 text-emerald-100 flex items-center justify-center shrink-0">
               <PenLine className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
                 {editingTransaction
                   ? getTranslation(lang, 'editEntry')
-                  : getTranslation(lang, 'manualEntry').replace(/^\+\s*/, '')}
+                  : isHi
+                  ? 'नया सामान जोड़ें'
+                  : 'Add Item'}
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                {isHi
-                  ? 'सामान, मात्रा, भाव, दुकान व वॉलेट दर्ज करें'
-                  : 'Log itemized expense, income, or inter-wallet transfer'}
+                {isHi ? 'सामान, मात्रा और दाम लिखें' : 'Enter item, quantity & price'}
               </p>
             </div>
           </div>
@@ -638,90 +634,19 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors shrink-0"
+            className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Mode Tabs: Udhaar Edit Mode OR Expense | Income | Transfer */}
-        <div className="shrink-0 px-4 sm:px-6 pt-3 bg-white">
-          {editingUdhaarType ? (
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-amber-50 rounded-xl border border-amber-200">
-              <button
-                type="button"
-                onClick={() => setEditingUdhaarType('UDHAAR_GIVEN')}
-                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  editingUdhaarType === 'UDHAAR_GIVEN'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                {getTranslation(lang, 'udhaarGiven')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditingUdhaarType('UDHAAR_TAKEN')}
-                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  editingUdhaarType === 'UDHAAR_TAKEN'
-                    ? 'bg-rose-600 text-white shadow-2xs'
-                    : 'text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                {getTranslation(lang, 'udhaarTaken')}
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
-              <button
-                type="button"
-                onClick={() => handleSelectTab('EXPENSE')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeTab === 'EXPENSE'
-                    ? 'bg-rose-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ArrowUpRight className="w-3.5 h-3.5" />
-                <span>{getTranslation(lang, 'expense')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectTab('INCOME')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeTab === 'INCOME'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ArrowDownLeft className="w-3.5 h-3.5" />
-                <span>{getTranslation(lang, 'income')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectTab('TRANSFER')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeTab === 'TRANSFER'
-                    ? 'bg-blue-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
-                <span>{getTranslation(lang, 'transfer')}</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Scrollable Manual Form Body */}
+        {/* Scrollable Minimal Form Body */}
         <form
           id="manual-entry-form"
           onSubmit={handleSubmit}
-          className="flex-1 max-h-[80vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4"
         >
-          {/* Added Multi-Items List */}
+          {/* Added Multi-Items Cart (only if user added >1 items) */}
           {addedItems.length > 0 && activeTab !== 'TRANSFER' && (
             <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
               <div className="flex items-center justify-between text-xs font-bold text-emerald-950">
@@ -762,121 +687,117 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             </div>
           )}
 
+          {/* Field 1: Item Name (सामान का नाम) */}
           {activeTab !== 'TRANSFER' && (
-            <>
-              {/* Box 1: सामान का नाम (Item Name) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {isHi ? 'सामान का नाम' : 'Item Name'}
-                </label>
-                <input
-                  type="text"
-                  list="qa-item-suggestions"
-                  value={itemName}
-                  onChange={(e) => setItemName(e.target.value)}
-                  placeholder={
-                    isHi ? 'जैसे: शक्कर, दूध, आटा' : 'e.g. Shakkar (Sugar), Milk, Atta'
-                  }
-                  className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 text-slate-900"
-                />
-                <datalist id="qa-item-suggestions">
-                  {itemSuggestions.map((item) => (
-                    <option key={item} value={item} />
-                  ))}
-                </datalist>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isHi ? 'सामान का नाम (Item Name)' : 'Item Name (सामान का नाम)'}
+              </label>
+              <input
+                type="text"
+                list="qa-item-suggestions"
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                autoFocus
+                placeholder={isHi ? 'जैसे: शक्कर, दूध, आटा' : 'e.g. Milk, Sugar, Atta'}
+                className="w-full px-3.5 py-2.5 text-sm font-semibold rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
+              />
+              <datalist id="qa-item-suggestions">
+                {itemSuggestions.map((item) => (
+                  <option key={item} value={item} />
+                ))}
+              </datalist>
 
-                {prevItemRateHint && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUnit(prevItemRateHint.unit);
-                        setRateExpr(String(prevItemRateHint.rate));
-                        const q = parseFloat(quantity) || 1;
-                        const res = recalcItemLine(
-                          {
-                            quantity: q,
-                            unit: prevItemRateHint.unit,
-                            rate: prevItemRateHint.rate,
-                            amount: 0,
-                          },
-                          'rate'
-                        );
-                        setAmountExpr(String(res.amount));
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black cursor-pointer"
-                    >
-                      <span>
-                        💡 पिछला भाव: ₹{prevItemRateHint.rate}/
-                        {formatUnitShort(prevItemRateHint.unit, lang)} (
-                        {prevItemRateHint.dateLabel})
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Box 2: मात्रा, इकाई और भाव (Quantity + Unit + Rate) */}
-              <div className="grid grid-cols-3 gap-2.5">
+              {prevItemRateHint && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {isHi ? 'मात्रा' : 'Quantity'}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={quantity}
-                    onChange={(e) => handleQtyChange(e.target.value)}
-                    placeholder="1"
-                    className="w-full px-3 py-2 text-xs sm:text-sm font-bold font-mono rounded-xl border border-slate-300 text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {isHi ? 'इकाई' : 'Unit'}
-                  </label>
-                  <select
-                    value={unit}
-                    onChange={(e) => handleUnitChange(e.target.value as ItemUnit)}
-                    className="w-full px-2 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 bg-white text-slate-900"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnit(prevItemRateHint.unit);
+                      setRateExpr(String(prevItemRateHint.rate));
+                      const q = parseFloat(quantity) || 1;
+                      const res = recalcItemLine(
+                        {
+                          quantity: q,
+                          unit: prevItemRateHint.unit,
+                          rate: prevItemRateHint.rate,
+                          amount: 0,
+                        },
+                        'rate'
+                      );
+                      setAmountExpr(String(res.amount));
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold cursor-pointer"
                   >
-                    {UNIT_OPTIONS.map((u) => (
-                      <option key={u.value} value={u.value}>
-                        {isHi ? u.labelHi : u.labelEn}
-                      </option>
-                    ))}
-                  </select>
+                    <span>
+                      💡 पिछला भाव: ₹{prevItemRateHint.rate}/
+                      {formatUnitShort(prevItemRateHint.unit, lang)}
+                    </span>
+                  </button>
                 </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {getRateColumnLabel(unit, lang)}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={rateExpr}
-                    onChange={(e) => handleRateChange(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-3 py-2 text-xs sm:text-sm font-bold font-mono rounded-xl border border-slate-300 text-slate-900"
-                  />
-                </div>
-              </div>
-            </>
+              )}
+            </div>
           )}
 
-          {/* Box 3: कुल रकम (Amount ₹) + Mini Calculator & "+ और सामान जोड़ें" */}
-          <div className="space-y-2">
+          {/* Field 2: Qty + Unit (kg / gm / Pcs / Ltr / ml / bag) */}
+          {activeTab !== 'TRANSFER' && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isHi ? 'मात्रा (Qty)' : 'Quantity'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={quantity}
+                  onChange={(e) => handleQtyChange(e.target.value)}
+                  placeholder="1"
+                  aria-label="Quantity"
+                  className="w-full px-3 py-2.5 text-sm font-bold font-mono rounded-xl border border-slate-300 text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isHi ? 'इकाई (Unit)' : 'Unit'}
+                </label>
+                <select
+                  value={unit}
+                  onChange={(e) => handleUnitChange(e.target.value as ItemUnit)}
+                  aria-label="Unit"
+                  className="w-full px-3 py-2.5 text-sm font-semibold rounded-xl border border-slate-300 bg-white text-slate-900"
+                >
+                  {UNIT_OPTIONS.map((u) => (
+                    <option key={u.value} value={u.value}>
+                      {isHi ? u.labelHi : u.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* Field 3: Price ₹ (रुपये) */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="block text-xs font-semibold text-slate-700">
-                {getTranslation(lang, 'amount')} *
+                {isHi ? 'रुपये (Price ₹)' : 'Price ₹ (रुपये)'} *
               </label>
-              {hasMathOperators(amountExpr) && evaluatedCurrentAmount !== null && (
-                <span className="text-xs font-black font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                  = {formatIndianCurrency(evaluatedCurrentAmount)}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5">
+                {parsedRatePreview > 0 && activeTab !== 'TRANSFER' && (
+                  <span
+                    data-testid="live-rate-badge"
+                    className="text-[11px] font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md"
+                  >
+                    ₹{parsedRatePreview}/{formatUnitShort(unit === 'gm' ? 'kg' : unit === 'ml' ? 'ltr' : unit, lang)}
+                  </span>
+                )}
+                {hasMathOperators(amountExpr) && evaluatedCurrentAmount !== null && (
+                  <span className="text-xs font-black font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                    = {formatIndianCurrency(evaluatedCurrentAmount)}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="relative">
               <span className="absolute left-3.5 top-2.5 text-slate-400 font-bold text-base">
@@ -888,292 +809,361 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 required={addedItems.length === 0}
                 value={amountExpr}
                 onChange={(e) => handleAmountChange(e.target.value)}
-                placeholder="0.00"
-                autoFocus
+                placeholder="0"
+                aria-label="Price in Rupees"
                 className="w-full pl-8 pr-3 py-2.5 text-lg font-bold font-mono tabular-nums rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
               />
             </div>
+          </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {(['+', '-', '×', '='] as const).map((op) => (
+          {/* Collapsible "+ More Details (दुकान / तारीख / नोट)" Toggle */}
+          <button
+            type="button"
+            data-testid="toggle-more-details-btn"
+            onClick={() => setShowMoreDetails((v) => !v)}
+            className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 flex items-center justify-between transition-colors cursor-pointer"
+          >
+            <span>
+              {showMoreDetails
+                ? isHi
+                  ? 'कम विवरण दिखाएं'
+                  : 'Hide Extra Details'
+                : '+ More Details (दुकान / तारीख / नोट)'}
+            </span>
+            {showMoreDetails ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </button>
+
+          {/* Collapsed Extra Details Section */}
+          {showMoreDetails && (
+            <div
+              data-testid="more-details-section"
+              className="space-y-3.5 p-3.5 rounded-xl bg-slate-50/80 border border-slate-200"
+            >
+              {/* Entry Type Tabs: Expense | Income | Transfer */}
+              {editingUdhaarType ? (
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-amber-50 rounded-xl border border-amber-200">
                   <button
-                    key={op}
                     type="button"
-                    onClick={() => handleCalcOperatorTap(op)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold font-mono border cursor-pointer ${
-                      op === '='
-                        ? 'bg-emerald-600 text-white border-emerald-700'
-                        : 'bg-slate-100 text-slate-800 border-slate-200'
+                    onClick={() => setEditingUdhaarType('UDHAAR_GIVEN')}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      editingUdhaarType === 'UDHAAR_GIVEN'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-amber-900'
                     }`}
                   >
-                    {op}
+                    {getTranslation(lang, 'udhaarGiven')}
                   </button>
-                ))}
-              </div>
-
-              {activeTab !== 'TRANSFER' && (
-                <button
-                  type="button"
-                  onClick={handleAddMoreItem}
-                  disabled={!evaluatedCurrentAmount || evaluatedCurrentAmount <= 0}
-                  className="px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 border border-emerald-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <span>+ Add More Items (और सामान जोड़ें)</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUdhaarType('UDHAAR_TAKEN')}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      editingUdhaarType === 'UDHAAR_TAKEN'
+                        ? 'bg-rose-600 text-white'
+                        : 'text-amber-900'
+                    }`}
+                  >
+                    {getTranslation(lang, 'udhaarTaken')}
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-white rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('EXPENSE')}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold cursor-pointer ${
+                      activeTab === 'EXPENSE'
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <span>{getTranslation(lang, 'expense')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('INCOME')}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold cursor-pointer ${
+                      activeTab === 'INCOME'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                    <span>{getTranslation(lang, 'income')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTab('TRANSFER')}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-xs font-bold cursor-pointer ${
+                      activeTab === 'TRANSFER'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>{getTranslation(lang, 'transfer')}</span>
+                  </button>
+                </div>
               )}
-            </div>
-          </div>
 
-          {activeTab === 'TRANSFER' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-blue-50/50 border border-blue-200">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {getTranslation(lang, 'fromWallet')}
-                </label>
-                <select
-                  value={safeWalletSelectValue}
-                  onChange={(e) => {
-                    setFormError(null);
-                    setSelectedWalletId(e.target.value);
-                  }}
-                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
-                >
-                  {wallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name} ({formatIndianCurrency(w.initialBalance)})
-                    </option>
-                  ))}
-                  <option value={CUSTOM_OPTION_VALUE}>
-                    {isHi ? '+ नया वॉलेट जोड़ें' : '+ Custom / Manual'}
-                  </option>
-                </select>
+              {/* 2-Way Rate Input + Add More Items */}
+              {activeTab !== 'TRANSFER' && (
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getRateColumnLabel(unit, lang)}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={rateExpr}
+                      onChange={(e) => handleRateChange(e.target.value)}
+                      placeholder="0"
+                      aria-label="Rate per unit"
+                      className="w-full px-3 py-2 text-xs font-bold font-mono rounded-lg border border-slate-300 bg-white text-slate-900"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddMoreItem}
+                    disabled={!evaluatedCurrentAmount || evaluatedCurrentAmount <= 0}
+                    className="px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 border border-emerald-300 text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    + Add Another Item
+                  </button>
+                </div>
+              )}
 
-                {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
+              {/* Shop Name & Note */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {getTranslation(lang, 'vendorStore')}
+                  </label>
                   <input
                     type="text"
-                    value={customWalletName}
-                    onChange={(e) => setCustomWalletName(e.target.value)}
-                    placeholder={isHi ? 'वॉलेट का नाम...' : 'New source wallet name...'}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-blue-300 bg-white text-slate-900"
+                    list="qa-shop-suggestions"
+                    value={shopName}
+                    onChange={(e) => setShopName(e.target.value)}
+                    placeholder={isHi ? 'दुकान का नाम' : 'Shop name (optional)'}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
                   />
-                )}
-              </div>
+                  <datalist id="qa-shop-suggestions">
+                    {shopSuggestions.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {getTranslation(lang, 'toWallet')}
-                </label>
-                <select
-                  value={destinationWalletId}
-                  onChange={(e) => {
-                    setFormError(null);
-                    setDestinationWalletId(e.target.value);
-                  }}
-                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
-                >
-                  {wallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name} ({formatIndianCurrency(w.initialBalance)})
-                    </option>
-                  ))}
-                  <option value={CUSTOM_OPTION_VALUE}>
-                    {isHi ? '+ नया वॉलेट जोड़ें' : '+ Custom / Manual'}
-                  </option>
-                </select>
-
-                {destinationWalletId === CUSTOM_OPTION_VALUE && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {getTranslation(lang, 'noteDetails')}
+                  </label>
                   <input
                     type="text"
-                    value={customDestWalletName}
-                    onChange={(e) => setCustomDestWalletName(e.target.value)}
-                    placeholder={isHi ? 'वॉलेट का नाम...' : 'New destination wallet name...'}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-blue-300 bg-white text-slate-900"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={isHi ? 'नोट लिखें' : 'Optional note'}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
                   />
-                )}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {getTranslation(lang, 'paymentWallet')}
-                  </label>
-                  <select
-                    value={safeWalletSelectValue}
-                    onChange={(e) => {
-                      setFormError(null);
-                      setSelectedWalletId(e.target.value);
-                    }}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
-                  >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} ({formatIndianCurrency(w.initialBalance)})
-                      </option>
-                    ))}
-                    <option value={CUSTOM_OPTION_VALUE}>
-                      {isHi ? '+ नया वॉलेट लिखें' : '+ Custom / Manual'}
-                    </option>
-                  </select>
-
-                  {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
-                    <input
-                      type="text"
-                      value={customWalletName}
-                      onChange={(e) => setCustomWalletName(e.target.value)}
-                      placeholder={isHi ? 'वॉलेट का नाम लिखें...' : 'Enter custom wallet name...'}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 text-slate-900"
-                    />
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {getTranslation(lang, 'category')}
-                  </label>
-                  <select
-                    value={safeCategorySelectValue}
-                    onChange={(e) => {
-                      setFormError(null);
-                      setSelectedCategoryId(e.target.value);
-                    }}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-800"
-                  >
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {isHi ? c.hindiName || c.name : c.name}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_OPTION_VALUE}>
-                      {isHi ? '+ नई श्रेणी लिखें' : '+ Custom / Manual'}
-                    </option>
-                  </select>
-
-                  {safeCategorySelectValue === CUSTOM_OPTION_VALUE && (
-                    <input
-                      type="text"
-                      value={customCategoryName}
-                      onChange={(e) => setCustomCategoryName(e.target.value)}
-                      placeholder={isHi ? 'श्रेणी का नाम लिखें...' : 'Enter custom category name...'}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 bg-emerald-50/40 text-slate-900"
-                    />
-                  )}
                 </div>
               </div>
+
+              {/* Payment Mode / Wallet & Category */}
+              {activeTab === 'TRANSFER' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'fromWallet')}
+                    </label>
+                    <select
+                      value={safeWalletSelectValue}
+                      onChange={(e) => setSelectedWalletId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({formatIndianCurrency(w.initialBalance)})
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION_VALUE}>+ Custom</option>
+                    </select>
+                    {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
+                      <input
+                        type="text"
+                        value={customWalletName}
+                        onChange={(e) => setCustomWalletName(e.target.value)}
+                        placeholder="Source wallet..."
+                        className="mt-1 w-full px-2 py-1 text-xs rounded border border-blue-300 bg-white"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'toWallet')}
+                    </label>
+                    <select
+                      value={destinationWalletId}
+                      onChange={(e) => setDestinationWalletId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({formatIndianCurrency(w.initialBalance)})
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION_VALUE}>+ Custom</option>
+                    </select>
+                    {destinationWalletId === CUSTOM_OPTION_VALUE && (
+                      <input
+                        type="text"
+                        value={customDestWalletName}
+                        onChange={(e) => setCustomDestWalletName(e.target.value)}
+                        placeholder="Dest wallet..."
+                        className="mt-1 w-full px-2 py-1 text-xs rounded border border-blue-300 bg-white"
+                      />
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'paymentWallet')}
+                    </label>
+                    <select
+                      value={safeWalletSelectValue}
+                      onChange={(e) => setSelectedWalletId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({formatIndianCurrency(w.initialBalance)})
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION_VALUE}>+ Custom</option>
+                    </select>
+                    {safeWalletSelectValue === CUSTOM_OPTION_VALUE && (
+                      <input
+                        type="text"
+                        value={customWalletName}
+                        onChange={(e) => setCustomWalletName(e.target.value)}
+                        placeholder="Custom wallet..."
+                        className="mt-1 w-full px-2 py-1 text-xs rounded border border-emerald-300 bg-white"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'category')}
+                    </label>
+                    <select
+                      value={safeCategorySelectValue}
+                      onChange={(e) => setSelectedCategoryId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {isHi ? c.hindiName || c.name : c.name}
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION_VALUE}>+ Custom</option>
+                    </select>
+                    {safeCategorySelectValue === CUSTOM_OPTION_VALUE && (
+                      <input
+                        type="text"
+                        value={customCategoryName}
+                        onChange={(e) => setCustomCategoryName(e.target.value)}
+                        placeholder="Custom category..."
+                        className="mt-1 w-full px-2 py-1 text-xs rounded border border-emerald-300 bg-white"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Member Attribution */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {getTranslation(lang, 'paidBy')}
-                  </label>
-                  <select
-                    value={selectedPaidById}
-                    onChange={(e) => setSelectedPaidById(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
-                  >
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
+              {activeTab !== 'TRANSFER' && members.length > 1 && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'paidBy')}
+                    </label>
+                    <select
+                      value={selectedPaidById}
+                      onChange={(e) => setSelectedPaidById(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      {members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      {getTranslation(lang, 'boughtFor')}
+                    </label>
+                    <select
+                      value={selectedBoughtForId}
+                      onChange={(e) => setSelectedBoughtForId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                    >
+                      <option value="">{getTranslation(lang, 'entireFamily')}</option>
+                      {members.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+              )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {getTranslation(lang, 'boughtFor')}
-                  </label>
-                  <select
-                    value={selectedBoughtForId}
-                    onChange={(e) => setSelectedBoughtForId(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
-                  >
-                    <option value="">{getTranslation(lang, 'entireFamily')}</option>
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {/* Date Picker */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setDatePreset('TODAY')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                    datePreset === 'TODAY'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {isHi ? 'आज' : 'Today'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDatePreset('YESTERDAY')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                    datePreset === 'YESTERDAY'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {isHi ? 'कल' : 'Yesterday'}
+                </button>
+                <input
+                  type="date"
+                  value={customDateStr}
+                  onChange={(e) => {
+                    setCustomDateStr(e.target.value);
+                    setDatePreset('CUSTOM');
+                  }}
+                  aria-label="Transaction Date"
+                  className="px-2 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-white text-slate-700"
+                />
               </div>
-            </>
+            </div>
           )}
-
-          {/* Box 4: दुकान / स्थान का नाम (Shop / Vendor) and Note */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {getTranslation(lang, 'vendorStore')}
-              </label>
-              <input
-                type="text"
-                list="qa-shop-suggestions"
-                value={shopName}
-                onChange={(e) => setShopName(e.target.value)}
-                placeholder="दुकान का नाम लिखें (वैकल्पिक)"
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
-              />
-              <datalist id="qa-shop-suggestions">
-                {shopSuggestions.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {getTranslation(lang, 'noteDetails')}
-              </label>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={isHi ? 'अतिरिक्त विवरण' : 'Optional note'}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
-              />
-            </div>
-          </div>
-
-          {/* Date Picker Row */}
-          <div className="flex items-center gap-1.5 flex-wrap pt-1">
-            <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
-            <button
-              type="button"
-              onClick={() => setDatePreset('TODAY')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
-                datePreset === 'TODAY'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              📅 {isHi ? 'आज' : 'Today'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDatePreset('YESTERDAY')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
-                datePreset === 'YESTERDAY'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              {isHi ? 'कल' : 'Yesterday'}
-            </button>
-            <input
-              type="date"
-              value={customDateStr}
-              onChange={(e) => {
-                setCustomDateStr(e.target.value);
-                setDatePreset('CUSTOM');
-              }}
-              aria-label="Transaction Date"
-              className="px-2 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-slate-50 text-slate-700"
-            />
-          </div>
 
           {formError && (
             <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
@@ -1182,19 +1172,20 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           )}
         </form>
 
-        {/* Sticky Bottom Action Bar */}
+        {/* Sticky Bottom Save Action Bar */}
         <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-slate-100 bg-white flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors"
+            className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             {getTranslation(lang, 'cancel')}
           </button>
           <button
             type="submit"
             form="manual-entry-form"
-            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
+            data-testid="quick-add-save-btn"
+            className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-700 rounded-xl hover:bg-emerald-800 transition-colors shadow-sm flex items-center gap-1.5 cursor-pointer"
           >
             <Check className="w-4 h-4" />
             <span>

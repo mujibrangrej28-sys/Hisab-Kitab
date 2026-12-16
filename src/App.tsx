@@ -1,13 +1,23 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  LayoutDashboard,
-  ReceiptText,
-  Users,
+  Home,
   HandCoins,
-  Sparkles,
-  CloudCheck,
-  Mic,
-  Settings,
+  History,
+  Plus,
+  Camera,
+  Eye,
+  EyeOff,
+  SlidersHorizontal,
+  MessageSquare,
+  Calendar as CalendarIcon,
+  Repeat,
+  ChevronDown,
+  ChevronUp,
+  BarChart3,
+  Pencil,
+  Check,
+  X,
+  Trash2,
 } from 'lucide-react';
 import { App as CapacitorApp } from '@capacitor/app';
 import {
@@ -24,7 +34,7 @@ import {
 } from './types';
 import { LocalStorageDB } from './db/storage';
 import { Header } from './components/Header';
-import { WalletBar, MonthYearFilter } from './components/WalletBar';
+import { MonthYearFilter } from './components/WalletBar';
 import { CategoryBreakdownChart } from './components/CategoryBreakdownChart';
 import { FamilyKhataView } from './components/FamilyKhataView';
 import { UdhaarKhataView } from './components/UdhaarKhataView';
@@ -33,7 +43,7 @@ import { CalendarView } from './components/CalendarView';
 import { TransactionListView } from './components/TransactionListView';
 import { QuickAddModal, ManualEntryPrefill } from './components/QuickAddModal';
 import { VoiceAiOverlay } from './components/VoiceAiOverlay';
-import { AskAiChatModal } from './components/AskAiChatModal';
+import { FloatingRobotAssistant } from './components/FloatingRobotAssistant';
 import { ManageSpacesModal } from './components/ManageSpacesModal';
 import { BankSmsModal } from './components/BankSmsModal';
 import { OcrReceiptModal } from './components/OcrReceiptModal';
@@ -46,19 +56,48 @@ import { AddMemberModal } from './components/AddMemberModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { RecentTransactionsPreview } from './components/RecentTransactionsPreview';
 import { SimpleModeView } from './components/SimpleModeView';
-import { formatDate } from './utils/formatters';
+import { RobotFace } from './components/RobotFace';
+import { formatIndianCurrency } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 import { getDueAutoLogEntries, RecurringRule } from './utils/coreFixes';
+import { getBotProfile, BotProfile, RobotExpressionState } from './utils/botProfile';
+import { FastBotNavTab } from './utils/fastBotRouter';
+import { checkServerGeminiStatus } from './utils/geminiClient';
+import {
+  getVisibleFeatures,
+  saveVisibleFeatures,
+  VISIBLE_FEATURE_ITEMS,
+  type VisibleFeatures,
+  type VisibleFeatureKey,
+} from './utils/visibleFeatures';
 
 export default function App() {
   // Navigation, Experience Mode & Persisted Localization
   const [appMode, setAppMode] = useState<AppMode>(() => LocalStorageDB.getAppMode());
-  const [simpleSubTab, setSimpleSubTab] = useState<'HOME' | 'UDHAAR'>('HOME');
+  const [simpleSubTab, setSimpleSubTab] = useState<'HOME' | 'UDHAAR' | 'HISTORY'>('HOME');
   const [currentTab, setCurrentTab] = useState<
     'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'
   >('dashboard');
   const [lang, setLang] = useState<Language>(() => LocalStorageDB.getLanguage());
   const [hideBalance, setHideBalance] = useState(false);
+  const [visibleFeatures, setVisibleFeatures] = useState<VisibleFeatures>(() =>
+    getVisibleFeatures()
+  );
+  const [showFeaturesChecklist, setShowFeaturesChecklist] = useState(false);
+  const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
+  const [walletNameInput, setWalletNameInput] = useState('');
+  const [walletBalInput, setWalletBalInput] = useState('');
+
+  const handleToggleVisibleFeature = (key: VisibleFeatureKey) => {
+    setVisibleFeatures((prev) => {
+      const updated = saveVisibleFeatures({ [key]: !prev[key] });
+      if (key === 'udhaarTab' && !updated.udhaarTab) {
+        if (currentTab === 'udhaar') setCurrentTab('dashboard');
+        if (simpleSubTab === 'UDHAAR') setSimpleSubTab('HOME');
+      }
+      return updated;
+    });
+  };
 
   const handleToggleLang = () => {
     setLang((prev) => {
@@ -110,10 +149,12 @@ export default function App() {
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [manualEntryPrefill, setManualEntryPrefill] = useState<ManualEntryPrefill | null>(null);
 
-  // Dedicated Google-Style Voice AI Overlay & Ask AI Chat & Manage Spaces
+  // Dedicated Voice AI Overlay, Fixed Bot Bottom Sheet & Manage Spaces
   const [isVoiceOverlayOpen, setIsVoiceOverlayOpen] = useState(false);
-  const [isAskAiOpen, setIsAskAiOpen] = useState(false);
+  const [isBotSheetOpen, setIsBotSheetOpen] = useState(false);
+  const [botExpressionState, setBotExpressionState] = useState<RobotExpressionState>('idle');
   const [isManageSpacesOpen, setIsManageSpacesOpen] = useState(false);
+  const [botProfile, setBotProfile] = useState<BotProfile>(() => getBotProfile());
 
   const [isSmsModalOpen, setIsSmsModalOpen] = useState(false);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
@@ -198,6 +239,7 @@ export default function App() {
 
   useEffect(() => {
     loadData();
+    void checkServerGeminiStatus();
 
     // Anti-kill lifecycle sync hook & Auto-Lock on background/resume
     const handleVisibilityChange = () => {
@@ -243,12 +285,12 @@ export default function App() {
   // Hardware Android Back Button & Escape key handler: close any open modal before exiting the app
   useEffect(() => {
     const closeTopModalIfOpen = (): boolean => {
-      if (isVoiceOverlayOpen) {
-        setIsVoiceOverlayOpen(false);
+      if (isBotSheetOpen) {
+        setIsBotSheetOpen(false);
         return true;
       }
-      if (isAskAiOpen) {
-        setIsAskAiOpen(false);
+      if (isVoiceOverlayOpen) {
+        setIsVoiceOverlayOpen(false);
         return true;
       }
       if (isQuickAddOpen) {
@@ -324,8 +366,8 @@ export default function App() {
       }
     };
   }, [
+    isBotSheetOpen,
     isVoiceOverlayOpen,
-    isAskAiOpen,
     isQuickAddOpen,
     isManageSpacesOpen,
     isSyncModalOpen,
@@ -634,9 +676,22 @@ export default function App() {
     .filter((t) => t.type === 'INCOME')
     .reduce((acc, t) => acc + t.amount, 0);
 
+  const isHi = lang === 'hi';
+  const hasAnyOverlayModalOpen =
+    isQuickAddOpen ||
+    isVoiceOverlayOpen ||
+    isManageSpacesOpen ||
+    isSmsModalOpen ||
+    isOcrModalOpen ||
+    isSyncModalOpen ||
+    isWidgetModalOpen ||
+    isReportModalOpen ||
+    isTransferModalOpen ||
+    isAddMemberModalOpen;
+
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-100/70 text-slate-900 flex flex-col font-sans pb-28 antialiased selection:bg-emerald-500 selection:text-white">
-      {/* Top Header */}
+      {/* Compact Top Header */}
       <Header
         lang={lang}
         onToggleLang={handleToggleLang}
@@ -644,84 +699,441 @@ export default function App() {
           setSyncModalTab('SETTINGS');
           setIsSyncModalOpen(true);
         }}
-        onOpenWidget={() => setIsWidgetModalOpen(true)}
-        appMode={appMode}
+        showSpacesBar={visibleFeatures.spaces}
         activeWorkspaceName={activeWorkspace.name}
         isSynced={!syncStatus.isSyncing}
         onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
-        onOpenShareReport={() => setIsReportModalOpen(true)}
       />
 
-      {/* Wallet Bar & Customizable Space Selector (Only in Professional Mode) */}
-      {appMode === 'PROFESSIONAL' && (
-        <WalletBar
-          workspaces={workspaces}
-          activeWorkspaceId={activeWorkspaceId}
-          onSelectWorkspace={handleSelectWorkspace}
-          onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
-          wallets={scopedWallets}
-          totalBalance={totalBalance}
-          monthlyExpense={monthlyExpense}
-          monthlyIncome={monthlyIncome}
-          hideBalance={hideBalance}
-          onToggleHideBalance={() => setHideBalance((h) => !h)}
-          lang={lang}
-          selectedPeriod={selectedPeriod}
-          availablePeriods={availablePeriods}
-          onSelectPeriod={setSelectedPeriod}
-          onOpenManualAdd={openManualAddModal}
-          onOpenSmsParser={() => setIsSmsModalOpen(true)}
-          onOpenOcr={() => setIsOcrModalOpen(true)}
-          onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
-          onUpdateWalletBalance={handleUpdateWalletBalance}
-          onRenameWallet={handleRenameWallet}
-          onDeleteWallet={handleDeleteWallet}
-        />
-      )}
-
       {/* Main Viewport Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5">
+      <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-6 py-4 pb-28">
         {appMode === 'SIMPLE' ? (
-          <SimpleModeView
-            activeSubTab={simpleSubTab}
-            onChangeSubTab={setSimpleSubTab}
-            transactions={scopedTransactions}
-            wallets={scopedWallets}
-            categories={scopedCategories}
-            members={scopedMembers}
-            activeWorkspaceId={activeWorkspaceId}
-            totalBalance={totalBalance}
-            lang={lang}
-            onSaveTransaction={handleSaveTransaction}
-            onUpdateTransaction={handleUpdateTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            onUpdateWalletBalance={handleUpdateWalletBalance}
-            onOpenOcrScanner={() => setIsOcrModalOpen(true)}
-            onOpenVoiceOverlay={() => setIsVoiceOverlayOpen(true)}
-            onOpenReport={() => setIsReportModalOpen(true)}
-          />
+          simpleSubTab === 'HISTORY' ? (
+            <TransactionListView
+              key={activeWorkspaceId}
+              transactions={scopedTransactions}
+              categories={scopedCategories}
+              wallets={scopedWallets}
+              members={scopedMembers}
+              lang={lang}
+              onEditTransaction={openEditTransactionModal}
+              onDeleteTransaction={handleDeleteTransaction}
+              onUndoDelete={handleUndoDelete}
+              canUndo={Boolean(recentlyDeletedTx)}
+              deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
+              onExportCsv={handleExportCsvDirect}
+              onImportCsv={() => {
+                setSyncModalTab('SYNC');
+                setIsSyncModalOpen(true);
+              }}
+              onOpenReport={() => setIsReportModalOpen(true)}
+            />
+          ) : (
+            <SimpleModeView
+              activeSubTab={simpleSubTab}
+              onChangeSubTab={setSimpleSubTab}
+              transactions={scopedTransactions}
+              wallets={scopedWallets}
+              categories={scopedCategories}
+              members={scopedMembers}
+              activeWorkspaceId={activeWorkspaceId}
+              totalBalance={totalBalance}
+              lang={lang}
+              onSaveTransaction={handleSaveTransaction}
+              onUpdateTransaction={handleUpdateTransaction}
+              onDeleteTransaction={handleDeleteTransaction}
+              onUpdateWalletBalance={handleUpdateWalletBalance}
+              onOpenOcrScanner={() => setIsOcrModalOpen(true)}
+              onOpenVoiceOverlay={() => setIsVoiceOverlayOpen(true)}
+              onOpenReport={() => setIsReportModalOpen(true)}
+            />
+          )
         ) : (
           <>
-            {/* Tab 1: Dashboard Overview */}
+            {/* Tab 1: Minimal Clean Default Home Dashboard */}
             {currentTab === 'dashboard' && (
-          <div className="space-y-5">
-            {recentlyDeletedTx && recentlyDeletedTx.workspaceId === activeWorkspaceId && (
-              <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs">
-                <span>
-                  Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.note || 'transaction'}.
-                </span>
-                <button
-                  onClick={handleUndoDelete}
-                  className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px]"
-                >
-                  {getTranslation(lang, 'undo')}
-                </button>
-              </div>
-            )}
+              <div className="space-y-3.5">
+                {recentlyDeletedTx && recentlyDeletedTx.workspaceId === activeWorkspaceId && (
+                  <div className="bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between shadow-lg text-xs">
+                    <span>
+                      Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.note || 'transaction'}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleUndoDelete}
+                      className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px] cursor-pointer"
+                    >
+                      {getTranslation(lang, 'undo')}
+                    </button>
+                  </div>
+                )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-              {/* Primary Dashboard Flow: Recent Transactions (Last 4 Entries) directly below summary cards */}
-              <div className="lg:col-span-2 space-y-4">
+                {/* Optional Spaces Switcher Strip (Hidden by default unless toggled ON) */}
+                {visibleFeatures.spaces && (
+                  <div
+                    data-testid="home-spaces-strip"
+                    className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+                  >
+                    <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl shrink-0">
+                      {workspaces.map((ws) => (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          onClick={() => handleSelectWorkspace(ws.id)}
+                          className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                            activeWorkspaceId === ws.id
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {ws.name}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setIsManageSpacesOpen(true)}
+                        className="px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-50 rounded-lg whitespace-nowrap cursor-pointer"
+                      >
+                        {getTranslation(lang, 'addSpace')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 1. Single Clean Balance Card */}
+                <div
+                  data-testid="home-balance-card"
+                  className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                        <span>
+                          {isHi ? 'कुल बैलेंस' : 'Current Balance'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setHideBalance((h) => !h)}
+                          aria-label={hideBalance ? 'Show Balance' : 'Hide Balance'}
+                          className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                        >
+                          {hideBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <div
+                        data-testid="home-total-balance"
+                        className="text-3xl font-black tracking-tight text-slate-900 font-mono tabular-nums mt-0.5"
+                      >
+                        {hideBalance ? '₹ ••••••' : formatIndianCurrency(totalBalance)}
+                      </div>
+                    </div>
+
+                    {visibleFeatures.monthlyBudget && (
+                      <select
+                        aria-label="Select Month and Year"
+                        value={`${selectedPeriod.year}-${selectedPeriod.month}`}
+                        onChange={(e) => {
+                          const [y, m] = e.target.value.split('-').map(Number);
+                          setSelectedPeriod({ year: y, month: m });
+                        }}
+                        className="text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 cursor-pointer"
+                      >
+                        {availablePeriods.map((p) => (
+                          <option key={`${p.year}-${p.month}`} value={`${p.year}-${p.month}`}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Compact Spent & Received Pills */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="px-3 py-2 rounded-xl bg-rose-50/80 border border-rose-100 flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold text-rose-700">
+                        {isHi ? 'खर्च' : 'Spent'}
+                      </span>
+                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-rose-700">
+                        {hideBalance ? '••••' : formatIndianCurrency(monthlyExpense)}
+                      </span>
+                    </div>
+
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        {isHi ? 'आमदनी' : 'Received'}
+                      </span>
+                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-emerald-700">
+                        {hideBalance ? '••••' : formatIndianCurrency(monthlyIncome)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Optional Wallets Split Row (Hidden by default unless toggled ON) */}
+                  {visibleFeatures.walletsSplit && (
+                    <div
+                      data-testid="home-wallets-split"
+                      className="pt-2 border-t border-slate-100 flex items-center gap-2 overflow-x-auto flex-nowrap no-scrollbar pr-3"
+                    >
+                      <span className="text-[11px] font-bold text-slate-500 shrink-0">
+                        {getTranslation(lang, 'walletsLabel')}
+                      </span>
+                      {scopedWallets.map((wallet) => {
+                        const isEditing = editingWalletId === wallet.id;
+                        return (
+                          <div
+                            key={wallet.id}
+                            className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs shrink-0"
+                          >
+                            {isEditing ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  if (walletNameInput.trim()) {
+                                    handleRenameWallet(wallet.id, walletNameInput.trim());
+                                  }
+                                  const parsed = parseFloat(walletBalInput);
+                                  if (!isNaN(parsed)) {
+                                    handleUpdateWalletBalance(wallet.id, parsed);
+                                  }
+                                  setEditingWalletId(null);
+                                }}
+                                className="flex items-center gap-1"
+                              >
+                                <input
+                                  type="text"
+                                  value={walletNameInput}
+                                  onChange={(e) => setWalletNameInput(e.target.value)}
+                                  aria-label="Wallet name"
+                                  className="w-20 px-1 py-0.5 text-xs rounded border border-slate-300 bg-white"
+                                />
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={walletBalInput}
+                                  onChange={(e) => setWalletBalInput(e.target.value)}
+                                  aria-label={`Balance for ${wallet.name}`}
+                                  className="w-16 px-1 py-0.5 text-xs font-mono rounded border border-emerald-400 bg-white"
+                                  autoFocus
+                                />
+                                <button
+                                  type="submit"
+                                  aria-label="Save wallet"
+                                  className="p-0.5 text-emerald-700 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                {scopedWallets.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleDeleteWallet(wallet.id);
+                                      setEditingWalletId(null);
+                                    }}
+                                    aria-label="Delete wallet"
+                                    className="p-0.5 text-rose-500 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingWalletId(null)}
+                                  aria-label="Cancel wallet edit"
+                                  className="p-0.5 text-slate-400 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </form>
+                            ) : (
+                              <>
+                                <span className="font-semibold text-slate-700">{wallet.name}</span>
+                                <span className="font-mono font-bold text-slate-900">
+                                  {hideBalance ? '••••' : formatIndianCurrency(wallet.initialBalance)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingWalletId(wallet.id);
+                                    setWalletNameInput(wallet.name);
+                                    setWalletBalInput(String(wallet.initialBalance));
+                                  }}
+                                  aria-label={`Edit ${wallet.name}`}
+                                  className="text-slate-400 hover:text-emerald-700 p-0.5 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setIsTransferModalOpen(true)}
+                        className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-semibold shrink-0 whitespace-nowrap cursor-pointer"
+                      >
+                        + {getTranslation(lang, 'addWallet')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Two Primary Action Buttons Side-by-Side: + Add Item & Scan Bill */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="home-add-item-btn"
+                    onClick={openManualAddModal}
+                    className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-sm shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.8]" />
+                    <span>{isHi ? 'सामान जोड़ें' : 'Add Item'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="home-scan-bill-btn"
+                    onClick={() => setIsOcrModalOpen(true)}
+                    className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-sm active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4 stroke-[2.3]" />
+                    <span>{isHi ? 'बिल स्कैन' : 'Scan Bill'}</span>
+                  </button>
+                </div>
+
+                {/* 3. Centered "+ Show More Features" Pill + Enabled Tool Shortcuts */}
+                <div className="space-y-2">
+                  <div className="mx-auto flex justify-center">
+                    <button
+                      type="button"
+                      data-testid="toggle-more-features-btn"
+                      onClick={() => setShowFeaturesChecklist((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700 shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>
+                        {isHi ? '+ और फीचर दिखाएं' : '+ Show More Features'}
+                      </span>
+                      {showFeaturesChecklist ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                    </button>
+                  </div>
+
+                  {(visibleFeatures.bankSms ||
+                    visibleFeatures.calendar ||
+                    visibleFeatures.recurring) && (
+                    <div
+                      data-testid="home-quick-module-pills"
+                      className="flex flex-wrap items-center justify-center gap-2"
+                    >
+                      {visibleFeatures.bankSms && (
+                        <button
+                          type="button"
+                          data-testid="shortcut-bank-sms"
+                          onClick={() => setIsSmsModalOpen(true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-800 cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'बैंक SMS' : 'Bank SMS'}</span>
+                        </button>
+                      )}
+
+                      {visibleFeatures.calendar && (
+                        <button
+                          type="button"
+                          data-testid="shortcut-calendar"
+                          onClick={() => setCurrentTab('calendar')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold text-indigo-800 cursor-pointer"
+                        >
+                          <CalendarIcon className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'कैलेंडर' : 'Calendar'}</span>
+                        </button>
+                      )}
+
+                      {visibleFeatures.recurring && (
+                        <button
+                          type="button"
+                          data-testid="shortcut-recurring"
+                          onClick={() => setCurrentTab('recurring')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-amber-800 cursor-pointer"
+                        >
+                          <Repeat className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'रिकरिंग / EMI' : 'Recurring'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Inline ON/OFF Feature Toggle Checklist */}
+                  {showFeaturesChecklist && (
+                    <div
+                      data-testid="home-feature-checklist"
+                      className="p-3 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2"
+                    >
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-xs font-extrabold text-slate-800">
+                          {isHi ? 'होम स्क्रीन फीचर चुनें' : 'Toggle Extra Features'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsReportModalOpen(true)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'रिपोर्ट देखें' : 'Summary Report'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {VISIBLE_FEATURE_ITEMS.map((item) => {
+                          const on = visibleFeatures[item.key];
+                          return (
+                            <button
+                              key={item.key}
+                              type="button"
+                              data-testid={`home-feature-toggle-${item.key}`}
+                              onClick={() => handleToggleVisibleFeature(item.key)}
+                              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left cursor-pointer"
+                            >
+                              <div className="min-w-0 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                                <span>{item.emoji}</span>
+                                <span className="truncate">
+                                  {isHi ? item.labelHi : item.labelEn}
+                                </span>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-black shrink-0 ${
+                                  on
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {on ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Optional Monthly Budget & Category Chart (Hidden by default unless toggled ON) */}
+                {visibleFeatures.monthlyBudget && (
+                  <div data-testid="home-monthly-budget">
+                    <CategoryBreakdownChart
+                      transactions={periodTransactions}
+                      categories={scopedCategories}
+                      lang={lang}
+                      onUpdateCategory={handleUpdateCategory}
+                    />
+                  </div>
+                )}
+
+                {/* 4. Clean Recent Shop Items List */}
                 <RecentTransactionsPreview
                   transactions={scopedTransactions}
                   categories={scopedCategories}
@@ -734,43 +1146,7 @@ export default function App() {
                   onDeleteTransaction={handleDeleteTransaction}
                 />
               </div>
-
-              {/* Secondary Column: Category Breakdown & Drive AppData Status */}
-              <div className="lg:col-span-1 space-y-4">
-                <CategoryBreakdownChart
-                  transactions={periodTransactions}
-                  categories={scopedCategories}
-                  lang={lang}
-                  onUpdateCategory={handleUpdateCategory}
-                />
-
-                {/* WhatsApp-Style Sync Card */}
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <CloudCheck className="w-4 h-4 text-emerald-600" />
-                      <span>{getTranslation(lang, 'driveSync')}</span>
-                    </span>
-                    <button
-                      onClick={handleTriggerSync}
-                      disabled={syncStatus.isSyncing}
-                      className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 disabled:opacity-50"
-                    >
-                      {syncStatus.isSyncing ? 'Syncing...' : getTranslation(lang, 'syncNow')}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    {getTranslation(lang, 'driveSyncSub')}
-                  </p>
-                  <div className="text-[10px] text-slate-400 font-mono">
-                    {getTranslation(lang, 'lastBackup')}:{' '}
-                    {syncStatus.lastSyncedAt ? formatDate(syncStatus.lastSyncedAt, 'time') : 'Recent'}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+            )}
 
         {/* Tab 2: Full Transactions Ledger */}
         {currentTab === 'transactions' && (
@@ -863,156 +1239,134 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating Voice AI Button (FAB) in Professional Mode (Simple Mode docks Speak inside the action bar) */}
-      {!isLocked && appMode !== 'SIMPLE' && (
-        <button
-          type="button"
-          onClick={() => setIsVoiceOverlayOpen(true)}
-          title={getTranslation(lang, 'voiceAiTitle')}
-          aria-label={getTranslation(lang, 'voiceAiTitle')}
-          className="fixed bottom-20 right-4 z-40 flex items-center gap-1.5 px-4 py-3 rounded-full bg-slate-900 hover:bg-slate-800 text-white shadow-xl border-2 border-emerald-500/50 active:scale-95 transition-all cursor-pointer"
-        >
-          <Mic className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="text-xs font-black tracking-wide whitespace-nowrap">
-            {lang === 'hi' ? 'बोलें' : 'Speak'}
-          </span>
-        </button>
-      )}
-
-      {/* Sole Bottom Navigation Bar */}
+      {/* Strict 3-Column Symmetric Bottom Navigation Bar (Home | Centered Hisab AI | Udhaar or History) */}
       {!isLocked && (
         <nav
           aria-label="Primary Bottom Navigation"
-          className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]"
+          className="fixed bottom-0 left-0 right-0 z-30 w-full max-w-full bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 pb-[env(safe-area-inset-bottom,0px)]"
         >
-          {appMode === 'SIMPLE' ? (
-            /* Simple Mode: 3 Clear Bottom Tabs — 1. 🏠 हिसाब (Home) | 2. 🤝 उधार खाता (Udhaar Khata) | 3. ⚙️ सेटिंग्स (Settings) */
-            <div className="max-w-md mx-auto grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSyncModalOpen(false);
+          <div className="max-w-md mx-auto grid grid-cols-3 items-center h-16">
+            {/* Column 1 (Left): Home */}
+            <button
+              type="button"
+              data-testid="nav-home-btn"
+              onClick={() => {
+                setIsSyncModalOpen(false);
+                setIsBotSheetOpen(false);
+                if (appMode === 'SIMPLE') {
                   setSimpleSubTab('HOME');
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                  !isSyncModalOpen && simpleSubTab === 'HOME'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
+                } else {
+                  setCurrentTab('dashboard');
+                }
+              }}
+              className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
+                !isSyncModalOpen &&
+                !isBotSheetOpen &&
+                (appMode === 'SIMPLE'
+                  ? simpleSubTab === 'HOME'
+                  : currentTab === 'dashboard')
+                  ? 'text-emerald-700 font-bold'
+                  : 'text-slate-500 hover:text-slate-800 font-semibold'
+              }`}
+            >
+              <Home className="w-5 h-5" />
+              <span className="text-[11px] leading-none whitespace-nowrap">
+                {lang === 'hi' ? 'होम' : 'Home'}
+              </span>
+            </button>
+
+            {/* Column 2 (Dead Center): Elevated Circular Hisab AI Robot Button */}
+            <button
+              type="button"
+              data-testid="nav-hisab-ai-btn"
+              onClick={() => {
+                setIsSyncModalOpen(false);
+                setIsBotSheetOpen(true);
+              }}
+              className="h-full flex flex-col items-center justify-end pb-2 cursor-pointer group"
+            >
+              <div
+                className={`w-14 h-14 -mt-5 rounded-full bg-emerald-600 group-hover:bg-emerald-700 ring-4 ring-white shadow-lg flex items-center justify-center transition-transform group-active:scale-95 ${
+                  isBotSheetOpen ? 'brightness-110' : ''
                 }`}
               >
-                <span className="text-sm leading-none">🏠</span>
-                <span className="text-[11px] whitespace-nowrap">
-                  {lang === 'hi' ? 'हिसाब' : 'Home'}
-                </span>
-              </button>
+                <RobotFace
+                  profile={botProfile}
+                  state={botExpressionState}
+                  size="header"
+                  className="w-10 h-10"
+                />
+              </div>
+              <span
+                className={`text-[11px] leading-none mt-1 whitespace-nowrap ${
+                  isBotSheetOpen
+                    ? 'text-emerald-700 font-extrabold'
+                    : 'text-slate-700 font-bold'
+                }`}
+              >
+                Hisab AI
+              </span>
+            </button>
 
+            {/* Column 3 (Right): Udhaar (if enabled) OR History / Ledger fallback */}
+            {visibleFeatures.udhaarTab ? (
               <button
                 type="button"
+                data-testid="nav-udhaar-btn"
                 onClick={() => {
                   setIsSyncModalOpen(false);
-                  setSimpleSubTab('UDHAAR');
+                  setIsBotSheetOpen(false);
+                  if (appMode === 'SIMPLE') {
+                    setSimpleSubTab('UDHAAR');
+                  } else {
+                    setCurrentTab('udhaar');
+                  }
                 }}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                  !isSyncModalOpen && simpleSubTab === 'UDHAAR'
-                    ? 'bg-amber-500 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <span className="text-sm leading-none">🤝</span>
-                <span className="text-[11px] whitespace-nowrap">
-                  {lang === 'hi' ? 'उधार खाता' : 'Udhaar Khata'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSyncModalTab('SETTINGS');
-                  setIsSyncModalOpen(true);
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-2 rounded-xl text-xs font-black transition-colors cursor-pointer ${
-                  isSyncModalOpen
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <span className="text-sm leading-none">⚙️</span>
-                <span className="text-[11px] whitespace-nowrap">
-                  {lang === 'hi' ? 'सेटिंग्स' : 'Settings'}
-                </span>
-              </button>
-            </div>
-          ) : (
-            <div className="max-w-lg mx-auto flex items-center justify-around">
-              <button
-                type="button"
-                onClick={() => setCurrentTab('dashboard')}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                  currentTab === 'dashboard'
-                    ? 'text-emerald-700 font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <LayoutDashboard className="w-5 h-5" />
-                <span className="text-[10px]">{getTranslation(lang, 'dashboard')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentTab('transactions')}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                  currentTab === 'transactions'
-                    ? 'text-emerald-700 font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <ReceiptText className="w-5 h-5" />
-                <span className="text-[10px]">{getTranslation(lang, 'ledger')}</span>
-              </button>
-
-              {/* Center Green Sparkle Button strictly for Ask AI Chat */}
-              <div className="flex flex-col items-center -mt-5">
-                <button
-                  type="button"
-                  onClick={() => setIsAskAiOpen(true)}
-                  title={getTranslation(lang, 'askAiTitle')}
-                  aria-label={getTranslation(lang, 'askAiTitle')}
-                  className="w-12 h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full flex items-center justify-center shadow-lg border-2 border-white active:scale-95 transition-transform cursor-pointer"
-                >
-                  <Sparkles className="w-5 h-5" />
-                </button>
-                <span className="text-[9px] font-semibold text-emerald-700 mt-0.5">
-                  {getTranslation(lang, 'askAi')}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setCurrentTab('family')}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                  currentTab === 'family'
-                    ? 'text-emerald-700 font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Users className="w-5 h-5" />
-                <span className="text-[10px]">{getTranslation(lang, 'family')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCurrentTab('udhaar')}
-                className={`flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg transition-colors ${
-                  currentTab === 'udhaar'
-                    ? 'text-emerald-700 font-bold'
-                    : 'text-slate-500 hover:text-slate-800'
+                className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
+                  !isSyncModalOpen &&
+                  !isBotSheetOpen &&
+                  (appMode === 'SIMPLE'
+                    ? simpleSubTab === 'UDHAAR'
+                    : currentTab === 'udhaar')
+                    ? 'text-amber-600 font-bold'
+                    : 'text-slate-500 hover:text-slate-800 font-semibold'
                 }`}
               >
                 <HandCoins className="w-5 h-5" />
-                <span className="text-[10px]">{getTranslation(lang, 'udhaar')}</span>
+                <span className="text-[11px] leading-none whitespace-nowrap">
+                  {lang === 'hi' ? 'उधार' : 'Udhaar'}
+                </span>
               </button>
-            </div>
-          )}
+            ) : (
+              <button
+                type="button"
+                data-testid="nav-history-btn"
+                onClick={() => {
+                  setIsSyncModalOpen(false);
+                  setIsBotSheetOpen(false);
+                  if (appMode === 'SIMPLE') {
+                    setSimpleSubTab('HISTORY');
+                  } else {
+                    setCurrentTab('transactions');
+                  }
+                }}
+                className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
+                  !isSyncModalOpen &&
+                  !isBotSheetOpen &&
+                  (appMode === 'SIMPLE'
+                    ? simpleSubTab === 'HISTORY'
+                    : currentTab === 'transactions')
+                    ? 'text-emerald-700 font-bold'
+                    : 'text-slate-500 hover:text-slate-800 font-semibold'
+                }`}
+              >
+                <History className="w-5 h-5" />
+                <span className="text-[11px] leading-none whitespace-nowrap">
+                  {lang === 'hi' ? 'लेजर' : 'History'}
+                </span>
+              </button>
+            )}
+          </div>
         </nav>
       )}
 
@@ -1065,11 +1419,15 @@ export default function App() {
             }}
           />
 
-          {/* Ask AI Financial Assistant Modal (Center Green Sparkle Button) */}
-          <AskAiChatModal
-            isOpen={isAskAiOpen}
-            onClose={() => setIsAskAiOpen(false)}
+          {/* Fixed Bottom Sheet Robot Assistant & Compact Side Voice Mic Button */}
+          <FloatingRobotAssistant
+            isOpen={isBotSheetOpen}
+            onOpen={() => setIsBotSheetOpen(true)}
+            onClose={() => setIsBotSheetOpen(false)}
+            hideSideMic={hasAnyOverlayModalOpen}
+            onRobotStateChange={setBotExpressionState}
             workspace={activeWorkspace}
+            workspaces={workspaces}
             totalBalance={totalBalance}
             monthlyExpense={monthlyExpense}
             monthlyIncome={monthlyIncome}
@@ -1077,7 +1435,74 @@ export default function App() {
             categories={scopedCategories}
             transactions={scopedTransactions}
             lang={lang}
+            botProfile={botProfile}
+            onBotProfileChange={setBotProfile}
             onAddTransaction={handleSaveTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
+            onOpenScanner={() => {
+              setIsBotSheetOpen(false);
+              setIsOcrModalOpen(true);
+            }}
+            onNavigate={(tab: FastBotNavTab) => {
+              if (tab === 'settings') {
+                setIsBotSheetOpen(false);
+                setSyncModalTab('SETTINGS');
+                setIsSyncModalOpen(true);
+                return;
+              }
+              if (tab === 'summary') {
+                setIsBotSheetOpen(false);
+                setIsReportModalOpen(true);
+                return;
+              }
+              if (tab === 'udhaar') {
+                if (appMode === 'SIMPLE') {
+                  setSimpleSubTab('UDHAAR');
+                } else {
+                  setCurrentTab('udhaar');
+                }
+                return;
+              }
+              if (tab === 'dashboard') {
+                if (appMode === 'SIMPLE') {
+                  setSimpleSubTab('HOME');
+                } else {
+                  setCurrentTab('dashboard');
+                }
+                return;
+              }
+              if (appMode === 'SIMPLE') {
+                handleChangeAppMode('PROFESSIONAL');
+              }
+              setCurrentTab(tab);
+            }}
+            onSwitchSpace={(spaceName: string) => {
+              const target = spaceName.trim().toLowerCase();
+              const matched =
+                workspaces.find((w) => w.name.toLowerCase() === target) ||
+                workspaces.find((w) => w.name.toLowerCase().includes(target));
+              if (matched) {
+                handleSelectWorkspace(matched.id);
+                return matched;
+              }
+              return null;
+            }}
+            onChangeSetting={(setting, value) => {
+              if (setting === 'lang' && (value === 'hi' || value === 'en')) {
+                LocalStorageDB.setLanguage(value);
+                setLang(value);
+                return true;
+              }
+              if (
+                setting === 'appMode' &&
+                (value === 'SIMPLE' || value === 'PROFESSIONAL')
+              ) {
+                handleChangeAppMode(value);
+                return true;
+              }
+              return false;
+            }}
           />
 
           {/* Manage Spaces Modal */}
@@ -1133,6 +1558,10 @@ export default function App() {
             onChangeAppMode={handleChangeAppMode}
             onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
             onOpenWalletTransfer={() => setIsTransferModalOpen(true)}
+            visibleFeatures={visibleFeatures}
+            onToggleVisibleFeature={handleToggleVisibleFeature}
+            onOpenShareReport={() => setIsReportModalOpen(true)}
+            lang={lang}
           />
 
           <AppWidgetModal

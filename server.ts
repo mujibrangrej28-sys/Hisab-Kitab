@@ -8,10 +8,8 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   GoogleGenAI,
-  type GenerateContentResponse,
   type LiveServerMessage,
   Modality,
-  ThinkingLevel,
 } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -37,38 +35,61 @@ function resolveListenPort(): number {
 
 const PORT = resolveListenPort();
 
+const DEFAULT_SERVER_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_SERVER_MODEL = 'gemini-3.5-flash-lite';
+
 const ALLOWED_SERVER_MODELS = new Set([
   'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-4-argon',
-  'gemini-2.5-flash',
 ]);
+
+let cachedAiKey = '';
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedLiveAiClient: GoogleGenAI | null = null;
 
 /**
  * Shared server-side GoogleGenAI initializer.
  * Always reads process.env.GEMINI_API_KEY on the server and sets User-Agent to 'aistudio-build'.
  */
-function createServerGeminiClient(
-  explicitKey?: string,
-  apiVersion?: string
-): GoogleGenAI {
-  const apiKey = (explicitKey || process.env.GEMINI_API_KEY || '').trim();
+function getServerGeminiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY is not configured on the server. Please check the Settings > Secrets panel.'
     );
   }
-  return new GoogleGenAI({
-    apiKey,
-    ...(apiVersion ? { apiVersion } : {}),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    cachedLiveAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAiClient;
+}
+
+function getServerLiveGeminiClient(): GoogleGenAI {
+  getServerGeminiClient();
+  return cachedLiveAiClient!;
 }
 
 let cachedHealthyDefaultModel: { model: string; expiresAt: number } | null = null;
@@ -82,22 +103,22 @@ function rememberHealthyDefaultModel(model: string) {
 
 /**
  * Resolves the prioritized list of valid active Gemini models to try on the server.
- * Uses fast-failover health memory when default primary model recently stalled/failed.
  */
 function getServerModelsToTry(requestedModel?: string): string[] {
   const hasHealthyCache =
     cachedHealthyDefaultModel && cachedHealthyDefaultModel.expiresAt > Date.now();
   const baseOrder = hasHealthyCache
-    ? [cachedHealthyDefaultModel!.model, 'gemini-3.1-flash-lite']
-    : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  const cleanRequested = (requestedModel || '').trim();
+    ? [cachedHealthyDefaultModel!.model, FALLBACK_SERVER_MODEL, DEFAULT_SERVER_MODEL]
+    : [DEFAULT_SERVER_MODEL, FALLBACK_SERVER_MODEL];
+
+  const cleanRequested = String(requestedModel || '').trim().replace(/^models\//i, '');
   if (
     cleanRequested &&
     ALLOWED_SERVER_MODELS.has(cleanRequested) &&
     !(
       hasHealthyCache &&
-      cleanRequested === 'gemini-4-hydrogen' &&
-      cachedHealthyDefaultModel!.model !== 'gemini-4-hydrogen'
+      cleanRequested === DEFAULT_SERVER_MODEL &&
+      cachedHealthyDefaultModel!.model !== DEFAULT_SERVER_MODEL
     )
   ) {
     return Array.from(new Set([cleanRequested, ...baseOrder]));
@@ -105,58 +126,71 @@ function getServerModelsToTry(requestedModel?: string): string[] {
   return Array.from(new Set(baseOrder));
 }
 
+type InteractionTurn = {
+  role?: 'user' | 'model';
+  text?: string;
+};
+
 /**
- * Builds multimodal contents payload for @google/genai generateContent / generateContentStream.
+ * Builds input payload for @google/genai `ai.interactions.create`.
  */
-function buildContentsPayload(
+function buildInteractionInput(
   prompt: string,
   imageBase64?: string,
-  mimeType = 'image/jpeg'
+  mimeType = 'image/jpeg',
+  history?: InteractionTurn[]
 ) {
   if (imageBase64 && imageBase64.trim().length > 0) {
     const cleanBase64 = imageBase64.includes(',')
       ? imageBase64.split(',')[1]
       : imageBase64.trim();
-    return {
-      parts: [
-        {
-          inlineData: {
-            mimeType,
-            data: cleanBase64,
-          },
-        },
-        {
-          text: prompt,
-        },
-      ],
-    };
+    return [
+      {
+        type: 'image' as const,
+        mime_type: mimeType,
+        data: cleanBase64,
+      },
+      {
+        type: 'text' as const,
+        text: prompt,
+      },
+    ];
   }
+
+  const validTurns = Array.isArray(history)
+    ? history.filter((h) => typeof h?.text === 'string' && h.text.trim().length > 0).slice(-4)
+    : [];
+
+  if (validTurns.length > 0) {
+    const transcriptPrefix = validTurns
+      .map((h) => `${h.role === 'model' ? 'Assistant' : 'User'}: ${h.text!.trim()}`)
+      .join('\n');
+    return `${transcriptPrefix}\nUser: ${prompt}`;
+  }
+
   return prompt;
 }
 
-/**
- * Builds model-appropriate config with low-latency thinkingConfig on Gemini 4 models.
- */
-function buildGenerationConfig(
+function buildInteractionGenerationConfig(
   modelName: string,
-  systemInstruction?: string,
-  jsonMode = false,
-  abortSignal?: AbortSignal
+  temperature?: number,
+  maxOutputTokens?: number
 ): Record<string, unknown> | undefined {
-  const config: Record<string, unknown> = {};
-  if (systemInstruction) {
-    config.systemInstruction = systemInstruction;
+  const cfg: Record<string, unknown> = {};
+  const isGemini4 = modelName.startsWith('gemini-4-');
+
+  if (isGemini4) {
+    cfg.thinking_level = 'low';
+  } else {
+    if (typeof temperature === 'number' && Number.isFinite(temperature)) {
+      cfg.temperature = temperature;
+    }
+    if (typeof maxOutputTokens === 'number' && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) {
+      cfg.max_output_tokens = maxOutputTokens;
+    }
   }
-  if (jsonMode) {
-    config.responseMimeType = 'application/json';
-  }
-  if (modelName.startsWith('gemini-4-')) {
-    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-  }
-  if (abortSignal) {
-    config.abortSignal = abortSignal;
-  }
-  return Object.keys(config).length > 0 ? config : undefined;
+
+  return Object.keys(cfg).length > 0 ? cfg : undefined;
 }
 
 function extractUpstreamErrorMessage(err: unknown): string {
@@ -165,14 +199,16 @@ function extractUpstreamErrorMessage(err: unknown): string {
 }
 
 /**
- * Executes non-streaming generation across candidate server models with fast failover.
+ * Executes non-streaming generation across candidate server models via `ai.interactions.create`.
  */
 async function generateWithServerModels(
   ai: GoogleGenAI,
   modelsToTry: string[],
-  contents: ReturnType<typeof buildContentsPayload>,
+  input: ReturnType<typeof buildInteractionInput>,
   systemInstruction?: string,
-  jsonMode = false
+  jsonMode = false,
+  temperature?: number,
+  maxOutputTokens?: number
 ): Promise<{
   ok: boolean;
   text: string;
@@ -184,23 +220,37 @@ async function generateWithServerModels(
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
     const hasFallback = i < modelsToTry.length - 1;
-    const perModelMs = hasFallback ? 4500 : 12000;
+    const perModelMs = hasFallback ? 6000 : 18000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), perModelMs);
 
     try {
-      const config = buildGenerationConfig(
+      const generationConfig = buildInteractionGenerationConfig(
         modelName,
-        systemInstruction,
-        jsonMode,
-        controller.signal
+        temperature,
+        maxOutputTokens
       );
-      const response: GenerateContentResponse = await ai.models.generateContent({
-        model: modelName,
-        contents,
-        config,
-      });
-      const text = (response.text ?? '').trim();
+
+      const interaction = await ai.interactions.create(
+        {
+          model: modelName,
+          input,
+          ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+          ...(generationConfig ? { generation_config: generationConfig } : {}),
+          ...(jsonMode
+            ? {
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                },
+              }
+            : {}),
+          store: false,
+        },
+        { signal: controller.signal }
+      );
+
+      const text = (interaction.output_text ?? '').trim();
       if (text) {
         rememberHealthyDefaultModel(modelName);
         return {
@@ -246,8 +296,13 @@ async function startServer() {
     res.json({
       ok: true,
       configured: hasKey,
-      defaultModel: 'gemini-4-hydrogen',
-      supportedModels: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      defaultModel: DEFAULT_SERVER_MODEL,
+      supportedModels: [
+        DEFAULT_SERVER_MODEL,
+        FALLBACK_SERVER_MODEL,
+        'gemini-3.1-flash-lite',
+        'gemini-2.5-flash-lite',
+      ],
     });
   });
 
@@ -332,7 +387,7 @@ async function startServer() {
 
   /**
    * POST /api/gemini/generate
-   * Server-side generation (text, structured JSON, or multimodal vision bill scan).
+   * Server-side generation (text, structured JSON, or multimodal vision bill scan) via Interactions API.
    */
   app.post('/api/gemini/generate', async (req: Request, res: Response) => {
     const {
@@ -342,6 +397,9 @@ async function startServer() {
       model,
       systemInstruction,
       jsonMode = false,
+      temperature,
+      maxOutputTokens,
+      history,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== 'string') {
@@ -354,7 +412,7 @@ async function startServer() {
 
     let ai: GoogleGenAI;
     try {
-      ai = createServerGeminiClient();
+      ai = getServerGeminiClient();
     } catch (err: unknown) {
       res.status(500).json({
         ok: false,
@@ -367,13 +425,15 @@ async function startServer() {
     }
 
     const modelsToTry = getServerModelsToTry(model);
-    const contents = buildContentsPayload(prompt, imageBase64, mimeType);
+    const input = buildInteractionInput(prompt, imageBase64, mimeType, history);
     const result = await generateWithServerModels(
       ai,
       modelsToTry,
-      contents,
-      systemInstruction,
-      Boolean(jsonMode)
+      input,
+      typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      Boolean(jsonMode),
+      typeof temperature === 'number' ? temperature : undefined,
+      typeof maxOutputTokens === 'number' ? maxOutputTokens : undefined
     );
 
     if (result.ok && result.text) {
@@ -394,7 +454,7 @@ async function startServer() {
 
   /**
    * POST /api/gemini/stream
-   * True Server-Sent Events (SSE) streaming endpoint using ai.models.generateContentStream.
+   * Server-Sent Events (SSE) streaming endpoint using `ai.interactions.create({ stream: true })`.
    * Streams incremental chunks to the client (`data: {"text": "...", "modelUsed": "..."}\n\n`).
    */
   app.post('/api/gemini/stream', async (req: Request, res: Response) => {
@@ -405,6 +465,9 @@ async function startServer() {
       model,
       systemInstruction,
       jsonMode = false,
+      temperature,
+      maxOutputTokens,
+      history,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== 'string') {
@@ -417,7 +480,7 @@ async function startServer() {
 
     let ai: GoogleGenAI;
     try {
-      ai = createServerGeminiClient();
+      ai = getServerGeminiClient();
     } catch (err: unknown) {
       res.status(500).json({
         ok: false,
@@ -435,7 +498,7 @@ async function startServer() {
     res.flushHeaders?.();
 
     const modelsToTry = getServerModelsToTry(model);
-    const contents = buildContentsPayload(prompt, imageBase64, mimeType);
+    const input = buildInteractionInput(prompt, imageBase64, mimeType, history);
     const errors: string[] = [];
     let streamSucceeded = false;
     let clientDisconnected = false;
@@ -451,43 +514,60 @@ async function startServer() {
       const modelName = modelsToTry[i];
       const hasFallback = i < modelsToTry.length - 1;
       const controller = new AbortController();
-      // Abort stalled primary model if no first token arrives within 3.5s so fallback streams quickly
       let firstTokenTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(
         () => controller.abort(),
-        hasFallback ? 3500 : 18000
+        hasFallback ? 5000 : 18000
       );
       const onDisconnect = () => controller.abort();
       res.once('close', onDisconnect);
 
       let emittedForModel = false;
       try {
-        const config = buildGenerationConfig(
+        const generationConfig = buildInteractionGenerationConfig(
           modelName,
-          systemInstruction,
-          Boolean(jsonMode),
-          controller.signal
+          typeof temperature === 'number' ? temperature : undefined,
+          typeof maxOutputTokens === 'number' ? maxOutputTokens : undefined
         );
-        const streamResponse = await ai.models.generateContentStream({
-          model: modelName,
-          contents,
-          config,
-        });
 
-        for await (const chunk of streamResponse) {
+        const streamResponse = await ai.interactions.create(
+          {
+            model: modelName,
+            input,
+            ...(typeof systemInstruction === 'string' && systemInstruction
+              ? { system_instruction: systemInstruction }
+              : {}),
+            ...(generationConfig ? { generation_config: generationConfig } : {}),
+            ...(jsonMode
+              ? {
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                  },
+                }
+              : {}),
+            stream: true,
+            store: false,
+          },
+          { signal: controller.signal }
+        );
+
+        for await (const event of streamResponse) {
           if (clientDisconnected) break;
-          const chunkText = chunk.text ?? '';
-          if (chunkText) {
-            if (!emittedForModel && firstTokenTimer) {
-              clearTimeout(firstTokenTimer);
-              firstTokenTimer = undefined;
+          if (event.event_type === 'step.delta' && event.delta?.type === 'text') {
+            const chunkText = event.delta.text ?? '';
+            if (chunkText) {
+              if (!emittedForModel && firstTokenTimer) {
+                clearTimeout(firstTokenTimer);
+                firstTokenTimer = undefined;
+              }
+              emittedForModel = true;
+              res.write(
+                `data: ${JSON.stringify({
+                  text: chunkText,
+                  modelUsed: modelName,
+                })}\n\n`
+              );
             }
-            emittedForModel = true;
-            res.write(
-              `data: ${JSON.stringify({
-                text: chunkText,
-                modelUsed: modelName,
-              })}\n\n`
-            );
           }
         }
 
@@ -523,165 +603,8 @@ async function startServer() {
   });
 
   /**
-   * POST /api/ai/override
-   * Executes Hidden Free API Override calls (Google Gemini override, OpenRouter, or Custom OpenAI-compatible)
-   * strictly from the server so no browser-direct AI API fetches happen.
-   */
-  app.post('/api/ai/override', async (req: Request, res: Response) => {
-    const {
-      provider,
-      baseUrl,
-      model,
-      apiKey,
-      prompt,
-      imageBase64,
-      mimeType = 'image/jpeg',
-      jsonMode = false,
-      testOnly = false,
-    } = req.body || {};
-
-    const finalPrompt = testOnly
-      ? 'Reply with only the word OK'
-      : typeof prompt === 'string'
-      ? prompt
-      : '';
-
-    if (!finalPrompt) {
-      res.status(400).json({ ok: false, error: 'Prompt is required.' });
-      return;
-    }
-
-    const cleanModel = String(model || '').trim();
-    const cleanKey = String(apiKey || '').trim();
-    const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
-
-    try {
-      if (provider === 'google_gemini') {
-        const ai = createServerGeminiClient(cleanKey || undefined);
-        const preferred = cleanModel || 'gemini-4-hydrogen';
-        const candidates = Array.from(
-          new Set([preferred, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
-        );
-        const contents = buildContentsPayload(
-          finalPrompt,
-          testOnly ? undefined : imageBase64,
-          mimeType
-        );
-
-        const result = await generateWithServerModels(
-          ai,
-          candidates,
-          contents,
-          undefined,
-          Boolean(jsonMode && !testOnly)
-        );
-
-        if (result.ok && result.text) {
-          res.json({
-            ok: true,
-            text: result.text,
-            modelUsed: result.modelUsed,
-          });
-          return;
-        }
-
-        res.status(502).json({
-          ok: false,
-          error: result.errors[0] || 'Google Gemini request failed.',
-        });
-        return;
-      }
-
-      // OpenRouter / Custom OpenAI-compatible endpoint
-      if (!cleanBase || !cleanModel || !cleanKey) {
-        res.status(400).json({
-          ok: false,
-          error: 'Please provide Base URL, Model, and API Key before activating.',
-        });
-        return;
-      }
-
-      const chatUrl = cleanBase.endsWith('/chat/completions')
-        ? cleanBase
-        : `${cleanBase}/chat/completions`;
-
-      const cleanB64 =
-        !testOnly && imageBase64
-          ? String(imageBase64).includes(',')
-            ? String(imageBase64).split(',')[1]
-            : String(imageBase64)
-          : undefined;
-
-      const userContent = cleanB64
-        ? [
-            { type: 'text', text: finalPrompt },
-            {
-              type: 'image_url',
-              image_url: { url: `data:${mimeType};base64,${cleanB64}` },
-            },
-          ]
-        : finalPrompt;
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`,
-      };
-      if (chatUrl.includes('openrouter.ai')) {
-        headers['HTTP-Referer'] = process.env.APP_URL || 'https://hisabkitab.app';
-        headers['X-Title'] = 'Hisab Kitab';
-      }
-
-      const upstreamRes = await fetch(chatUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: cleanModel,
-          temperature: testOnly ? 0 : 0.1,
-          messages: [{ role: 'user', content: userContent }],
-        }),
-      });
-
-      const oaData = await upstreamRes.json().catch(() => null);
-      const rawContent = oaData?.choices?.[0]?.message?.content;
-      const oaText =
-        typeof rawContent === 'string'
-          ? rawContent
-          : Array.isArray(rawContent)
-          ? rawContent
-              .map((part: { text?: string }) => part?.text || '')
-              .join('')
-          : '';
-
-      if (upstreamRes.ok && oaText.trim()) {
-        res.json({
-          ok: true,
-          text: oaText.trim(),
-          modelUsed: cleanModel,
-        });
-        return;
-      }
-
-      const errMsg =
-        oaData?.error?.message ||
-        (typeof oaData?.error === 'string'
-          ? oaData.error
-          : `HTTP ${upstreamRes.status}`);
-
-      res.status(upstreamRes.status >= 400 ? upstreamRes.status : 502).json({
-        ok: false,
-        error: `HTTP ${upstreamRes.status} (${cleanModel}): ${errMsg}`,
-      });
-    } catch (err: unknown) {
-      res.status(500).json({
-        ok: false,
-        error: extractUpstreamErrorMessage(err),
-      });
-    }
-  });
-
-  /**
    * WebSocket Server for Gemini Live API (/api/gemini/live)
-   * Bridges browser audio/text/video over WebSocket to server-side ai.live.connect.
+   * Bridges browser audio/text/video over WebSocket to server-side `liveAi.live.connect` (`v1beta`).
    */
   const wss = new WebSocketServer({ noServer: true });
   const noopWss = new WebSocketServer({ noServer: true });
@@ -704,9 +627,9 @@ async function startServer() {
   });
 
   wss.on('connection', async (clientWs: WebSocket, request) => {
-    let ai: GoogleGenAI;
+    let liveAi: GoogleGenAI;
     try {
-      ai = createServerGeminiClient(undefined, 'v1beta');
+      liveAi = getServerLiveGeminiClient();
     } catch (err: unknown) {
       clientWs.send(
         JSON.stringify({
@@ -727,11 +650,11 @@ async function startServer() {
     const mode = reqUrl.searchParams.get('mode') || 'transcribe';
     const isVoiceAudioMode = mode === 'audio';
     const liveModel = isVoiceAudioMode
-      ? 'gemini-3.8-live'
+      ? 'gemini-4-live'
       : 'gemini-3.5-transcribe-live';
 
     let isClientClosed = false;
-    let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+    let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
 
     clientWs.on('close', () => {
       isClientClosed = true;
@@ -745,7 +668,7 @@ async function startServer() {
     });
 
     try {
-      const sessionPromise = ai.live.connect({
+      const sessionPromise = liveAi.live.connect({
         model: liveModel,
         config: isVoiceAudioMode
           ? {

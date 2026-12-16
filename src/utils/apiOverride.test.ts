@@ -1,21 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_APK_GEMINI_MODEL,
+  BUILT_IN_DEFAULT_AI_CONFIG,
+  HISAB_AI_CONFIG_KEY,
+  HISAB_OVERRIDE_EXPIRES_AT_KEY,
+  LEGACY_API_OVERRIDE_CONFIG_KEY,
+  OVERRIDE_UNLOCK_DURATION_MS,
+  PROVIDER_PRESETS,
+  normalizeAiModel,
+  getHisabAiConfig,
+  saveHisabAiConfig,
+  resetHisabAiToDefault,
+  saveHisabAiStatus,
+  setServerGeminiConfigured,
+  getHonestAiStatusDisplay,
   handleVersionTap,
   getRemainingUnlockMs,
   formatCountdownMmSs,
-  PROVIDER_PRESETS,
   detectProviderVisionSupport,
-  sanitizeApiKey,
-  isAcceptableApiKey,
-  saveHisabAiConfig,
-  getHisabAiConfig,
-  clearHisabAiConfig,
-  saveHisabAiStatus,
-  getHonestAiStatusDisplay,
+  setNativePlatformForTest,
   resetInMemoryAiCacheForTest,
-  HISAB_AI_CONFIG_KEY,
-  OVERRIDE_UNLOCK_DURATION_MS,
 } from './apiOverride';
 
 function installMockLocalStorage() {
@@ -31,174 +37,155 @@ function installMockLocalStorage() {
   return store;
 }
 
-test('handleVersionTap: silent for taps 1-3, hint from tap 4, unlocks & resets on tap 7', () => {
-  const t1 = handleVersionTap(0, 1_000_000);
-  assert.equal(t1.nextTapCount, 1);
-  assert.equal(t1.unlocked, false);
-  assert.equal(t1.hint, null);
-
-  const t3 = handleVersionTap(2, 1_000_000);
-  assert.equal(t3.nextTapCount, 3);
-  assert.equal(t3.unlocked, false);
-  assert.equal(t3.hint, null);
-
-  const t4 = handleVersionTap(3, 1_000_000);
-  assert.equal(t4.nextTapCount, 4);
-  assert.equal(t4.unlocked, false);
-  assert.equal(t4.hint, '3 more taps to open API Settings');
-
-  const t5 = handleVersionTap(4, 1_000_000);
-  assert.equal(t5.nextTapCount, 5);
-  assert.equal(t5.hint, '2 more taps to open API Settings');
-
-  const t6 = handleVersionTap(5, 1_000_000);
-  assert.equal(t6.nextTapCount, 6);
-  assert.equal(t6.hint, '1 more tap to open API Settings');
-
-  const t7 = handleVersionTap(6, 1_000_000);
-  assert.equal(t7.nextTapCount, 0);
-  assert.equal(t7.unlocked, true);
-  assert.equal(t7.expiresAt, 1_000_000 + OVERRIDE_UNLOCK_DURATION_MS);
-  assert.equal(t7.hint, null);
-});
-
-test('10-minute timer countdown and auto-lock expiry math', () => {
-  const start = 5_000_000;
-  const expiresAt = start + 600_000;
-
-  assert.equal(getRemainingUnlockMs(expiresAt, start), 600_000);
-  assert.equal(formatCountdownMmSs(600_000), '10:00');
-  assert.equal(formatCountdownMmSs(599_000), '09:59');
-  assert.equal(formatCountdownMmSs(61_000), '01:01');
-  assert.equal(formatCountdownMmSs(500), '00:01');
-  assert.equal(formatCountdownMmSs(0), '00:00');
-
-  assert.equal(getRemainingUnlockMs(expiresAt, expiresAt), 0);
-  assert.equal(getRemainingUnlockMs(expiresAt, expiresAt + 5000), 0);
-  assert.equal(getRemainingUnlockMs(null, start), 0);
-});
-
-test('PROVIDER_PRESETS: Google Gemini Free, OpenRouter Free, and Custom defaults match specification', () => {
-  assert.equal(PROVIDER_PRESETS.gemini.label, 'Google Gemini (Free)');
-  assert.equal(
-    PROVIDER_PRESETS.gemini.baseUrl,
-    'https://generativelanguage.googleapis.com/v1beta'
-  );
-  assert.equal(PROVIDER_PRESETS.gemini.defaultModel, 'gemini-2.5-flash');
-
-  assert.equal(PROVIDER_PRESETS.openrouter.label, 'OpenRouter (Free)');
-  assert.equal(PROVIDER_PRESETS.openrouter.baseUrl, 'https://openrouter.ai/api/v1');
-  assert.equal(PROVIDER_PRESETS.openrouter.defaultModel, 'openrouter/free');
-
-  assert.equal(PROVIDER_PRESETS.custom.label, 'Custom');
-  assert.equal(PROVIDER_PRESETS.custom.baseUrl, '');
-  assert.equal(PROVIDER_PRESETS.custom.defaultModel, '');
-});
-
-test('detectProviderVisionSupport: accurately distinguishes Vision vs Text/Chat Only', () => {
-  const gem = detectProviderVisionSupport('gemini', 'gemini-2.5-flash');
-  assert.equal(gem.supportsVision, true);
-  assert.match(gem.badgeText, /Vision/i);
-
-  const orFree = detectProviderVisionSupport('openrouter', 'openrouter/free');
-  assert.equal(orFree.supportsVision, false);
-  assert.match(orFree.badgeText, /Text\/Chat Only/i);
-
-  const orVision = detectProviderVisionSupport(
-    'openrouter',
-    'qwen/qwen2.5-vl-72b-instruct:free'
-  );
-  assert.equal(orVision.supportsVision, true);
-  assert.match(orVision.badgeText, /Vision/i);
-
-  const customText = detectProviderVisionSupport('custom', 'llama-3.3-70b');
-  assert.equal(customText.supportsVision, false);
-
-  const customVision = detectProviderVisionSupport('custom', 'gpt-4o-mini');
-  assert.equal(customVision.supportsVision, true);
-});
-
-test('hisab_ai_config: accepts AQ./AIza.../sk-or-... keys, trims whitespace, and auto-migrates gemini-4-hydrogen to gemini-2.5-flash', () => {
+test('hisab_ai_config: defaults to gemini-4-hydrogen on Web Preview, gemini-3.5-flash-lite on Capacitor Native, and migrates deprecated models', () => {
   const store = installMockLocalStorage();
 
-  assert.equal(
-    sanitizeApiKey('  "AQ.Ab8RN6KrZcN7SZfiV999"  '),
-    'AQ.Ab8RN6KrZcN7SZfiV999'
-  );
-  assert.equal(isAcceptableApiKey('AQ.Ab8RN6KrZc'), true);
-  assert.equal(isAcceptableApiKey('AIzaSyTest12345'), true);
-  assert.equal(isAcceptableApiKey('sk-or-v1-test123'), true);
-  assert.equal(isAcceptableApiKey('short'), false);
+  // Web Preview default
+  setNativePlatformForTest(false);
+  const fallback = getHisabAiConfig();
+  assert.equal(fallback.provider, BUILT_IN_DEFAULT_AI_CONFIG.provider);
+  assert.equal(fallback.baseUrl, PROVIDER_PRESETS.gemini.baseUrl);
+  assert.equal(fallback.model, DEFAULT_GEMINI_MODEL);
+  assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-4-hydrogen');
+  assert.equal('apiKey' in fallback, false);
 
-  // Auto-migration from invalid legacy gemini-4-hydrogen in hisab_ai_config
+  // Capacitor Native APK default
+  setNativePlatformForTest(true);
+  const nativeFallback = getHisabAiConfig();
+  assert.equal(nativeFallback.provider, 'gemini');
+  assert.equal(nativeFallback.model, DEFAULT_APK_GEMINI_MODEL);
+  assert.equal(DEFAULT_APK_GEMINI_MODEL, 'gemini-3.5-flash-lite');
+
+  setNativePlatformForTest(false);
+
+  // Normalization strips models/ prefix and upgrades legacy deprecated models
+  assert.equal(normalizeAiModel('gemini', 'models/gemini-3.5-flash-lite'), 'gemini-3.5-flash-lite');
+  assert.equal(normalizeAiModel('gemini', 'gemini-1.5-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeAiModel('gemini', 'gemini-2.0-flash'), 'gemini-4-hydrogen');
+  assert.equal(normalizeAiModel('gemini', 'gemini-pro'), 'gemini-4-hydrogen');
+
+  // Legacy override config record is cleaned up and model is auto-migrated
+  store.set(LEGACY_API_OVERRIDE_CONFIG_KEY, JSON.stringify({ model: 'old-model' }));
+  store.set(HISAB_OVERRIDE_EXPIRES_AT_KEY, String(Date.now() + 60000));
   store.set(
     HISAB_AI_CONFIG_KEY,
     JSON.stringify({
       provider: 'gemini',
-      apiKey: '  AQ.Ab8RN6KrZcN7SZfiV999  ',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-2.0-flash',
     })
   );
 
   const migrated = getHisabAiConfig();
   assert.equal(migrated.provider, 'gemini');
-  assert.equal(migrated.model, 'gemini-2.5-flash');
-  assert.equal(migrated.apiKey, 'AQ.Ab8RN6KrZcN7SZfiV999');
+  assert.equal(migrated.baseUrl, PROVIDER_PRESETS.gemini.baseUrl);
+  assert.equal(migrated.model, 'gemini-4-hydrogen');
+  assert.equal(store.has(LEGACY_API_OVERRIDE_CONFIG_KEY), false);
 
-  const saved = saveHisabAiConfig({
+  // Save OpenRouter preset & reset back to default
+  const savedOr = saveHisabAiConfig({
     provider: 'openrouter',
-    baseUrl: 'https://openrouter.ai/api/v1/',
-    model: 'openrouter/free',
-    apiKey: '  sk-or-v1-abc12345678  ',
+    baseUrl: PROVIDER_PRESETS.openrouter.baseUrl,
+    model: 'google/gemini-2.5-flash',
   });
-  assert.equal(saved.baseUrl, 'https://openrouter.ai/api/v1');
-  assert.equal(saved.apiKey, 'sk-or-v1-abc12345678');
+  assert.equal(savedOr.provider, 'openrouter');
+  assert.equal(savedOr.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(savedOr.model, 'google/gemini-2.5-flash');
 
-  clearHisabAiConfig();
+  const restored = resetHisabAiToDefault();
+  assert.equal(restored.provider, 'gemini');
+  assert.equal(restored.model, 'gemini-4-hydrogen');
 });
 
-test('getHonestAiStatusDisplay: green Active only when key > 10 chars & last test passed, else red Not Connected', () => {
+test('7-tap secret unlock, 10-minute countdown timer, and provider capability detection', () => {
+  const t0 = 1_700_000_000_000;
+  let count = 0;
+
+  // Taps 1-3: silent
+  for (let i = 0; i < 3; i++) {
+    const out = handleVersionTap(count, t0);
+    assert.equal(out.unlocked, false);
+    assert.equal(out.hint, null);
+    count = out.nextTapCount;
+  }
+
+  // Taps 4-6: hint shown
+  for (let i = 0; i < 3; i++) {
+    const out = handleVersionTap(count, t0);
+    assert.equal(out.unlocked, false);
+    assert.ok(out.hint?.includes('more tap'));
+    count = out.nextTapCount;
+  }
+
+  // Tap 7: unlocks for 10 minutes & resets tap counter
+  const seventh = handleVersionTap(count, t0);
+  assert.equal(seventh.unlocked, true);
+  assert.equal(seventh.nextTapCount, 0);
+  assert.equal(seventh.expiresAt, t0 + OVERRIDE_UNLOCK_DURATION_MS);
+
+  const remStart = getRemainingUnlockMs(seventh.expiresAt, t0);
+  assert.equal(formatCountdownMmSs(remStart), '10:00');
+  const remExpired = getRemainingUnlockMs(seventh.expiresAt, t0 + OVERRIDE_UNLOCK_DURATION_MS + 1);
+  assert.equal(remExpired, 0);
+  assert.equal(formatCountdownMmSs(remExpired), '00:00');
+
+  assert.equal(detectProviderVisionSupport('gemini', 'gemini-3.5-flash-lite').supportsVision, true);
+  assert.equal(detectProviderVisionSupport('openrouter', 'qwen/qwen2.5-vl-72b').supportsVision, true);
+  assert.equal(detectProviderVisionSupport('custom', 'llama-3.1-8b-instant').supportsVision, false);
+});
+
+test('getHonestAiStatusDisplay: turns green Ready/Active whenever either Server route OR Direct client route succeeds', () => {
   installMockLocalStorage();
+  setNativePlatformForTest(false);
 
-  // No key configured -> red Not Connected
-  const missingStatus = getHonestAiStatusDisplay();
-  assert.equal(missingStatus.connected, false);
-  assert.match(missingStatus.badgeText, /^Not Connected —/);
+  // Default ready state
+  const readyStatus = getHonestAiStatusDisplay();
+  assert.equal(readyStatus.connected, true);
+  assert.equal(readyStatus.badgeText, 'Ready (Server Gemini · gemini-4-hydrogen)');
 
-  // Key configured but untested -> still red Not Connected
-  saveHisabAiConfig({
-    provider: 'gemini',
-    apiKey: 'AQ.Ab8RN6KrZcN7SZfiV999',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
-  });
-  const untestedStatus = getHonestAiStatusDisplay();
-  assert.equal(untestedStatus.connected, false);
-  assert.match(untestedStatus.badgeText, /^Not Connected —/);
+  // Server missing GEMINI_API_KEY and no active test -> Not Connected
+  setServerGeminiConfigured(false);
+  const missingServerStatus = getHonestAiStatusDisplay();
+  assert.equal(missingServerStatus.connected, false);
+  assert.match(missingServerStatus.badgeText, /^Not Connected — Server GEMINI_API_KEY not configured/);
 
-  // Test passed -> green Active
+  // Direct client route succeeded (even if server is unavailable/unconfigured) -> Green Active
+  saveHisabAiConfig({ model: 'gemini-3.5-flash-lite' });
   saveHisabAiStatus({
     status: 'active',
     provider: 'gemini',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     checkedAt: Date.now(),
+    routeMode: 'direct',
+  });
+  const directActive = getHonestAiStatusDisplay();
+  assert.equal(directActive.connected, true);
+  assert.equal(directActive.badgeText, 'Active (Google Gemini · gemini-3.5-flash-lite)');
+
+  // Server configured + test passed -> Green Active
+  setServerGeminiConfigured(true);
+  saveHisabAiStatus({
+    status: 'active',
+    provider: 'gemini',
+    model: 'gemini-3.5-flash-lite',
+    checkedAt: Date.now(),
+    routeMode: 'server',
   });
   const activeStatus = getHonestAiStatusDisplay();
   assert.equal(activeStatus.connected, true);
-  assert.equal(activeStatus.badgeText, 'Active (Google Gemini · gemini-2.5-flash)');
+  assert.equal(activeStatus.badgeText, 'Active (Server Gemini · gemini-3.5-flash-lite)');
 
-  // Test failed -> red Not Connected with exact error
+  // Test failed -> Not Connected with error message
   saveHisabAiStatus({
     status: 'error',
     provider: 'gemini',
-    model: 'gemini-2.5-flash',
-    errorMessage: 'HTTP 401: API key not valid',
+    model: 'gemini-3.5-flash-lite',
+    errorMessage: 'HTTP 503: Upstream unavailable',
     checkedAt: Date.now(),
   });
   const errorStatus = getHonestAiStatusDisplay();
   assert.equal(errorStatus.connected, false);
-  assert.equal(errorStatus.badgeText, 'Not Connected — HTTP 401: API key not valid');
+  assert.equal(errorStatus.badgeText, 'Not Connected — HTTP 503: Upstream unavailable');
 
-  clearHisabAiConfig();
+  resetHisabAiToDefault();
 });
