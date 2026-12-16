@@ -71,16 +71,38 @@ function createServerGeminiClient(
   });
 }
 
+let cachedHealthyDefaultModel: { model: string; expiresAt: number } | null = null;
+
+function rememberHealthyDefaultModel(model: string) {
+  cachedHealthyDefaultModel = {
+    model,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  };
+}
+
 /**
  * Resolves the prioritized list of valid active Gemini models to try on the server.
+ * Uses fast-failover health memory when default primary model recently stalled/failed.
  */
 function getServerModelsToTry(requestedModel?: string): string[] {
-  const defaultModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const hasHealthyCache =
+    cachedHealthyDefaultModel && cachedHealthyDefaultModel.expiresAt > Date.now();
+  const baseOrder = hasHealthyCache
+    ? [cachedHealthyDefaultModel!.model, 'gemini-3.1-flash-lite']
+    : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   const cleanRequested = (requestedModel || '').trim();
-  if (cleanRequested && ALLOWED_SERVER_MODELS.has(cleanRequested)) {
-    return Array.from(new Set([cleanRequested, ...defaultModels]));
+  if (
+    cleanRequested &&
+    ALLOWED_SERVER_MODELS.has(cleanRequested) &&
+    !(
+      hasHealthyCache &&
+      cleanRequested === 'gemini-4-hydrogen' &&
+      cachedHealthyDefaultModel!.model !== 'gemini-4-hydrogen'
+    )
+  ) {
+    return Array.from(new Set([cleanRequested, ...baseOrder]));
   }
-  return defaultModels;
+  return Array.from(new Set(baseOrder));
 }
 
 /**
@@ -162,7 +184,7 @@ async function generateWithServerModels(
   for (let i = 0; i < modelsToTry.length; i++) {
     const modelName = modelsToTry[i];
     const hasFallback = i < modelsToTry.length - 1;
-    const perModelMs = hasFallback ? 6000 : 12000;
+    const perModelMs = hasFallback ? 4500 : 12000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), perModelMs);
 
@@ -180,6 +202,7 @@ async function generateWithServerModels(
       });
       const text = (response.text ?? '').trim();
       if (text) {
+        rememberHealthyDefaultModel(modelName);
         return {
           ok: true,
           text,
@@ -189,6 +212,9 @@ async function generateWithServerModels(
       }
       errors.push(`[${modelName}] Empty response text`);
     } catch (err: unknown) {
+      if (cachedHealthyDefaultModel?.model === modelName) {
+        cachedHealthyDefaultModel = null;
+      }
       errors.push(`[${modelName}] ${extractUpstreamErrorMessage(err)}`);
     } finally {
       clearTimeout(timer);
@@ -233,6 +259,7 @@ async function startServer() {
   app.get('/api/developer/source-bundle', (_req: Request, res: Response) => {
     try {
       const files: Record<string, string> = {};
+      const binaryFiles: Record<string, string> = {};
       const rootFiles = [
         'package.json',
         'tsconfig.json',
@@ -271,6 +298,13 @@ async function startServer() {
               path.join(__dirname, entryRel),
               'utf-8'
             );
+          } else if (
+            entry.isFile() &&
+            /\.(png|jpg|jpeg|webp)$/i.test(entry.name)
+          ) {
+            binaryFiles[entryRel] = fs
+              .readFileSync(path.join(__dirname, entryRel))
+              .toString('base64');
           }
         }
       };
@@ -280,9 +314,10 @@ async function startServer() {
 
       res.json({
         ok: true,
-        fileCount: Object.keys(files).length,
+        fileCount: Object.keys(files).length + Object.keys(binaryFiles).length,
         skillMd: files['SKILL.md'] || '',
         files,
+        binaryFiles,
       });
     } catch (err: unknown) {
       res.status(500).json({
@@ -416,10 +451,10 @@ async function startServer() {
       const modelName = modelsToTry[i];
       const hasFallback = i < modelsToTry.length - 1;
       const controller = new AbortController();
-      // Abort stalled primary model if no first token arrives within 6s so fallback streams quickly
+      // Abort stalled primary model if no first token arrives within 3.5s so fallback streams quickly
       let firstTokenTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(
         () => controller.abort(),
-        hasFallback ? 6000 : 18000
+        hasFallback ? 3500 : 18000
       );
       const onDisconnect = () => controller.abort();
       res.once('close', onDisconnect);
@@ -457,6 +492,7 @@ async function startServer() {
         }
 
         if (emittedForModel) {
+          rememberHealthyDefaultModel(modelName);
           streamSucceeded = true;
           break;
         }

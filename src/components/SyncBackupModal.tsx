@@ -49,6 +49,7 @@ import {
   setStoredUnlockExpiresAt,
   sanitizeApiKey,
 } from '../utils/apiOverride';
+import { parseCsvRows } from '../utils/coreFixes';
 
 interface SyncBackupModalProps {
   isOpen: boolean;
@@ -233,6 +234,13 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       for (const [relPath, content] of fileEntries) {
         zip.file(relPath, content);
       }
+      if (data.binaryFiles && typeof data.binaryFiles === 'object') {
+        for (const [relPath, b64] of Object.entries(
+          data.binaryFiles as Record<string, string>
+        )) {
+          zip.file(relPath, b64, { base64: true });
+        }
+      }
       const blob = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -398,8 +406,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     reader.onload = (event) => {
       try {
         const text = event.target?.result as string;
-        const lines = text.split('\n').filter((l) => l.trim().length > 0);
-        if (lines.length < 2) {
+        const rows = parseCsvRows(text);
+        if (rows.length === 0) {
           setImportStatus('CSV is empty or lacks headers.');
           return;
         }
@@ -407,38 +415,125 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
         let importedCount = 0;
         const categories = LocalStorageDB.getCategories(activeWorkspaceId);
         const wallets = LocalStorageDB.getWallets(activeWorkspaceId);
+        const members = LocalStorageDB.getMembers(activeWorkspaceId);
 
-        for (let i = 1; i < lines.length; i++) {
-          const parts = lines[i].split(',').map((p) => p.replace(/^"|"$/g, '').trim());
-          if (parts.length >= 3) {
-            const dateStr = parts[0];
-            const typeStr = parts[1] as any;
-            const amt = parseFloat(parts[2]);
-            if (!isNaN(amt) && amt > 0) {
-              const newTx: Transaction = {
-                id: `tx-csv-${Date.now()}-${i}`,
-                workspaceId: activeWorkspaceId,
-                amount: amt,
-                type: ['INCOME', 'EXPENSE', 'UDHAAR_GIVEN', 'UDHAAR_TAKEN'].includes(typeStr)
-                  ? typeStr
-                  : 'EXPENSE',
-                timestamp: new Date(dateStr).getTime() || Date.now(),
-                walletId: wallets[0]?.id || 'w-cash',
-                categoryId: categories[0]?.id || 'c-groceries',
-                vendor: parts[7] || parts[3] || 'Imported Entry',
-                note: parts[8] || 'Imported from CSV',
-                isVoiceLogged: false,
-                isSmsParsed: false,
-                createdAt: Date.now(),
-                updatedAt: Date.now(),
-              };
-              LocalStorageDB.addTransactionWithBalance(newTx);
-              importedCount++;
+        const findWalletId = (name: string | undefined, fallbackId: string) => {
+          const clean = (name || '').trim().toLowerCase();
+          if (!clean) return fallbackId;
+          const match = wallets.find(
+            (w) => w.name.toLowerCase() === clean || w.name.toLowerCase().includes(clean)
+          );
+          return match?.id || fallbackId;
+        };
+
+        const findCategoryId = (name: string | undefined, txType: string) => {
+          const clean = (name || '').trim().toLowerCase();
+          if (clean) {
+            const match = categories.find(
+              (c) =>
+                c.name.toLowerCase() === clean ||
+                (c.hindiName && c.hindiName.toLowerCase() === clean) ||
+                c.name.toLowerCase().includes(clean)
+            );
+            if (match) return match.id;
+          }
+          const wantedCatType =
+            txType === 'INCOME'
+              ? 'INCOME'
+              : txType === 'UDHAAR_GIVEN' || txType === 'UDHAAR_TAKEN'
+              ? 'UDHAAR'
+              : 'EXPENSE';
+          return (
+            categories.find((c) => c.type === wantedCatType)?.id ||
+            categories[0]?.id ||
+            'c-groceries'
+          );
+        };
+
+        const findMemberId = (name: string | undefined) => {
+          const clean = (name || '').trim().toLowerCase();
+          if (!clean) return undefined;
+          return members.find((m) => m.name.toLowerCase() === clean)?.id;
+        };
+
+        const validTypes = ['INCOME', 'EXPENSE', 'TRANSFER', 'UDHAAR_GIVEN', 'UDHAAR_TAKEN'];
+
+        rows.forEach((row, idx) => {
+          const dateStr = row['date'] || '';
+          const rawType = (row['type'] || 'EXPENSE').trim().toUpperCase();
+          const txType = validTypes.includes(rawType) ? (rawType as Transaction['type']) : 'EXPENSE';
+          const amt = parseFloat(String(row['amount'] || '').replace(/[₹,\s]/g, ''));
+          if (isNaN(amt) || amt <= 0) return;
+
+          const itemStr = (row['item'] || '').trim();
+          const shopStr = (row['shop'] || '').trim();
+          const vendorStr = (row['vendor'] || '').trim();
+          const noteStr = (row['note'] || '').trim();
+          const rateNum = parseFloat(String(row['rate'] || '').replace(/[₹,\s]/g, ''));
+
+          let parsedQty: number | undefined;
+          let parsedUnit: Transaction['unit'];
+          const qtyUnitStr = (row['qty_unit'] || '').trim();
+          if (qtyUnitStr) {
+            const m = qtyUnitStr.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)?$/);
+            if (m) {
+              const qVal = parseFloat(m[1]);
+              if (!isNaN(qVal) && qVal > 0) parsedQty = qVal;
+              const uRaw = (m[2] || '').toLowerCase();
+              if (uRaw === 'kg' || uRaw === 'gm' || uRaw === 'ltr' || uRaw === 'ml' || uRaw === 'pcs' || uRaw === 'bag') {
+                parsedUnit = uRaw;
+              }
             }
           }
-        }
 
-        setImportStatus(`Successfully migrated and imported ${importedCount} transactions from CSV!`);
+          const defaultWalletId = wallets[0]?.id || 'w-cash';
+          const walletId = findWalletId(row['wallet'], defaultWalletId);
+
+          let destinationWalletId: string | undefined;
+          if (txType === 'TRANSFER') {
+            const xferMatch = vendorStr.match(/(?:->|→)\s*(.+)$/);
+            if (xferMatch && xferMatch[1]) {
+              destinationWalletId = findWalletId(
+                xferMatch[1].trim(),
+                wallets.find((w) => w.id !== walletId)?.id || defaultWalletId
+              );
+            } else {
+              destinationWalletId = wallets.find((w) => w.id !== walletId)?.id;
+            }
+          }
+
+          const newTx: Transaction = {
+            id: `tx-csv-${Date.now()}-${idx}`,
+            workspaceId: activeWorkspaceId,
+            amount: amt,
+            type: txType,
+            timestamp: new Date(dateStr).getTime() || Date.now(),
+            walletId,
+            destinationWalletId,
+            categoryId: findCategoryId(row['category'], txType),
+            paidByMemberId: findMemberId(row['paid by']),
+            boughtForMemberId: findMemberId(row['bought for']),
+            itemName: itemStr || undefined,
+            quantity: parsedQty,
+            unit: parsedUnit,
+            rate: !isNaN(rateNum) && rateNum > 0 ? rateNum : undefined,
+            shopName: shopStr || undefined,
+            vendor: vendorStr || itemStr || shopStr || 'Imported Entry',
+            note: noteStr || 'Imported from CSV',
+            isVoiceLogged: false,
+            isSmsParsed: false,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          LocalStorageDB.addTransactionWithBalance(newTx);
+          importedCount++;
+        });
+
+        setImportStatus(
+          importedCount > 0
+            ? `Successfully migrated and imported ${importedCount} transactions from CSV!`
+            : 'No valid transaction rows found in CSV.'
+        );
         onDataRestored();
       } catch {
         setImportStatus('Error importing CSV file.');

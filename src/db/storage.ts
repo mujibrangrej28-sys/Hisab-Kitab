@@ -25,6 +25,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'hisab_kitab_settings_v3',
   APP_PIN: 'hisab_kitab_app_pin_v3',
   APP_LOCK_ENABLED: 'hisab_kitab_app_lock_enabled_v3',
+  SMS_PARSER_ENABLED: 'hisab_kitab_sms_parser_enabled_v3',
   APP_MODE: 'hisab_kitab_app_mode_v3',
   LANGUAGE: 'hisab_kitab_language_v3',
 };
@@ -777,6 +778,15 @@ export class LocalStorageDB {
     safeStorage.setItem(STORAGE_KEYS.APP_LOCK_ENABLED, enabled ? 'true' : 'false');
   }
 
+  static getSmsParserEnabled(): boolean {
+    const raw = safeStorage.getItem(STORAGE_KEYS.SMS_PARSER_ENABLED);
+    return raw === null ? true : raw === 'true';
+  }
+
+  static setSmsParserEnabled(enabled: boolean): void {
+    safeStorage.setItem(STORAGE_KEYS.SMS_PARSER_ENABLED, enabled ? 'true' : 'false');
+  }
+
   static getAppMode(): AppMode {
     const raw = safeStorage.getItem(STORAGE_KEYS.APP_MODE);
     return raw === 'SIMPLE' ? 'SIMPLE' : 'PROFESSIONAL';
@@ -897,6 +907,8 @@ export class LocalStorageDB {
     const memberMap = new Map(members.map((m) => [m.id, m.name]));
     const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
 
+    const esc = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
     const headers = [
       'Date',
       'Type',
@@ -916,16 +928,20 @@ export class LocalStorageDB {
       new Date(t.timestamp).toISOString().split('T')[0],
       t.type,
       t.amount,
-      `"${t.itemName || ''}"`,
-      `"${t.quantity ? `${t.quantity} ${t.unit || ''}`.trim() : ''}"`,
+      esc(t.itemName || ''),
+      esc(t.quantity ? `${t.quantity} ${t.unit || ''}`.trim() : ''),
       t.rate || '',
-      `"${t.shopName || ''}"`,
-      `"${categoryMap.get(t.categoryId) || ''}"`,
-      `"${walletMap.get(t.walletId) || ''}"`,
-      `"${memberMap.get(t.paidByMemberId || '') || ''}"`,
-      `"${memberMap.get(t.boughtForMemberId || '') || ''}"`,
-      `"${t.vendor || ''}"`,
-      `"${t.note || ''}"`,
+      esc(t.shopName || ''),
+      esc(categoryMap.get(t.categoryId) || ''),
+      esc(walletMap.get(t.walletId) || ''),
+      esc(memberMap.get(t.paidByMemberId || '') || ''),
+      esc(memberMap.get(t.boughtForMemberId || '') || ''),
+      esc(
+        t.type === 'TRANSFER' && t.destinationWalletId
+          ? `Transfer: ${walletMap.get(t.walletId) || 'Source'} -> ${walletMap.get(t.destinationWalletId) || 'Destination'}`
+          : t.vendor || ''
+      ),
+      esc(t.note || ''),
     ]);
 
     return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

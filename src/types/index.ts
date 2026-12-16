@@ -127,6 +127,7 @@ export interface Subscription {
   categoryId: string;
   paidByMemberId?: string;
   autoLogEnabled: boolean;
+  lastAutoLoggedMonth?: string; // YYYY-MM format
   notifyBeforeDays: number;
   isActive: boolean;
   createdAt: number;

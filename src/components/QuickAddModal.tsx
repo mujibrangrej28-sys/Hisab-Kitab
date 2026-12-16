@@ -25,9 +25,11 @@ import { evaluateMathExpression, hasMathOperators } from '../utils/mathEval';
 import {
   UNIT_OPTIONS,
   formatUnitShort,
+  getRateColumnLabel,
   getItemAndShopSuggestions,
   findPreviousItemRate,
 } from '../utils/localHisabAI';
+import { recalcItemLine } from '../utils/coreFixes';
 
 const CUSTOM_OPTION_VALUE = '__CUSTOM__';
 
@@ -114,7 +116,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
   // Custom / Manual inputs
   const [customWalletName, setCustomWalletName] = useState('');
+  const [customDestWalletName, setCustomDestWalletName] = useState('');
   const [customCategoryName, setCustomCategoryName] = useState('');
+  const [editingUdhaarType, setEditingUdhaarType] = useState<'UDHAAR_GIVEN' | 'UDHAAR_TAKEN' | null>(
+    null
+  );
   const [formError, setFormError] = useState<string | null>(null);
 
   const { itemSuggestions, shopSuggestions } = useMemo(
@@ -149,6 +155,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     }
 
     if (editingTransaction) {
+      setEditingUdhaarType(
+        editingTransaction.type === 'UDHAAR_GIVEN' || editingTransaction.type === 'UDHAAR_TAKEN'
+          ? editingTransaction.type
+          : null
+      );
       const editTab =
         editingTransaction.type === 'INCOME'
           ? 'INCOME'
@@ -156,6 +167,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           ? 'TRANSFER'
           : 'EXPENSE';
       setActiveTab(editTab);
+      setCustomWalletName('');
+      setCustomDestWalletName('');
+      setCustomCategoryName('');
 
       if (editingTransaction.items && editingTransaction.items.length > 1) {
         const last = editingTransaction.items[editingTransaction.items.length - 1];
@@ -233,7 +247,11 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     }
 
     // Default clean form state
+    setEditingUdhaarType(null);
     setActiveTab('EXPENSE');
+    setCustomWalletName('');
+    setCustomDestWalletName('');
+    setCustomCategoryName('');
     setAddedItems([]);
     setItemName('');
     setQuantity('1');
@@ -248,11 +266,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       prev && wallets.some((w) => w.id === prev) ? prev : getFallbackWalletId(wallets)
     );
     setDestinationWalletId(wallets[1]?.id || wallets[0]?.id || '');
-    setSelectedCategoryId((prev) =>
-      prev && categories.some((c) => c.id === prev)
-        ? prev
-        : getFallbackCategoryId(categories, 'EXPENSE')
-    );
+    setSelectedCategoryId(getFallbackCategoryId(categories, 'EXPENSE'));
     setSelectedPaidById((members.find((m) => m.isSelf) || members[0])?.id || '');
     setSelectedBoughtForId('');
   }, [isOpen, editingTransaction, initialPrefill, wallets, categories, members]);
@@ -288,16 +302,30 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const handleQtyChange = (val: string) => {
     setQuantity(val);
     const q = parseFloat(val);
-    const r = parseFloat(rateExpr);
+    const r = parseFloat(rateExpr) || 0;
+    const currAmt = evaluateMathExpression(amountExpr) || 0;
     if (!isNaN(q) && q > 0) {
-      if (unit === 'gm') {
-        const currAmt = evaluateMathExpression(amountExpr);
-        if (currAmt && currAmt > 0) {
-          setRateExpr(String(Number((currAmt / q).toFixed(2))));
-        }
-      } else if (!isNaN(r) && r > 0) {
-        setAmountExpr(String(Math.round(q * r)));
+      if (r > 0) {
+        const res = recalcItemLine({ quantity: q, unit, rate: r, amount: currAmt }, 'quantity');
+        setAmountExpr(String(res.amount));
+      } else if (currAmt > 0) {
+        const res = recalcItemLine({ quantity: q, unit, rate: 0, amount: currAmt }, 'amount');
+        setRateExpr(String(res.rate));
       }
+    }
+  };
+
+  const handleUnitChange = (nextUnit: ItemUnit) => {
+    setUnit(nextUnit);
+    const q = parseFloat(quantity) || 1;
+    const r = parseFloat(rateExpr) || 0;
+    const currAmt = evaluateMathExpression(amountExpr) || 0;
+    if (currAmt > 0) {
+      const res = recalcItemLine({ quantity: q, unit: nextUnit, rate: r, amount: currAmt }, 'unit');
+      setRateExpr(String(res.rate));
+    } else if (r > 0) {
+      const res = recalcItemLine({ quantity: q, unit: nextUnit, rate: r, amount: 0 }, 'unit');
+      setAmountExpr(String(res.amount));
     }
   };
 
@@ -306,11 +334,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     const r = parseFloat(val);
     const q = parseFloat(quantity) || 1;
     if (!isNaN(r) && r > 0 && q > 0) {
-      if (unit !== 'gm') {
-        setAmountExpr(String(Math.round(q * r)));
-      } else if (!amountExpr) {
-        setAmountExpr(String(Math.round(r)));
-      }
+      const res = recalcItemLine({ quantity: q, unit, rate: r, amount: 0 }, 'rate');
+      setAmountExpr(String(res.amount));
     }
   };
 
@@ -320,7 +345,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     const evaluated = evaluateMathExpression(val);
     const q = parseFloat(quantity);
     if (evaluated !== null && evaluated > 0 && !isNaN(q) && q > 0) {
-      setRateExpr(String(Number((evaluated / q).toFixed(2))));
+      const res = recalcItemLine({ quantity: q, unit, rate: 0, amount: evaluated }, 'amount');
+      setRateExpr(String(res.rate));
     }
   };
 
@@ -349,7 +375,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     if (currAmt <= 0) return;
 
     const q = parseFloat(quantity) || 1;
-    const r = parseFloat(rateExpr) || Number((currAmt / q).toFixed(2));
+    const r =
+      parseFloat(rateExpr) ||
+      recalcItemLine({ quantity: q, unit, rate: 0, amount: currAmt }, 'amount').rate;
     const cleanName =
       itemName.trim() ||
       note.trim() ||
@@ -404,7 +432,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     const finalItems: ItemizedLineItem[] = [...addedItems];
     if (currentAmt > 0 && activeTab !== 'TRANSFER') {
       const q = parseFloat(quantity) || 1;
-      const r = parseFloat(rateExpr) || Number((currentAmt / q).toFixed(2));
+      const r =
+        parseFloat(rateExpr) ||
+        recalcItemLine({ quantity: q, unit, rate: 0, amount: currentAmt }, 'amount').rate;
       const cleanItem =
         itemName.trim() ||
         note.trim() ||
@@ -451,7 +481,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     if (activeTab === 'TRANSFER') {
       let finalDestId = destinationWalletId;
       if (finalDestId === CUSTOM_OPTION_VALUE) {
-        if (!customCategoryName.trim()) {
+        if (!customDestWalletName.trim()) {
           setFormError(
             isHi
               ? 'कृपया गंतव्य वॉलेट का नाम लिखें।'
@@ -459,7 +489,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           );
           return;
         }
-        const createdDest = onCreateCustomWallet(customCategoryName.trim());
+        const createdDest = onCreateCustomWallet(customDestWalletName.trim());
         finalDestId = createdDest.id;
       }
 
@@ -486,7 +516,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         categoryId: categories[0]?.id || 'c-bills',
         vendor:
           shopName.trim() ||
-          `${srcWallet?.name || 'Wallet'} → ${dstWallet?.name || customCategoryName || 'Wallet'}`,
+          `${srcWallet?.name || 'Wallet'} → ${dstWallet?.name || customDestWalletName || 'Wallet'}`,
         note: note.trim() || undefined,
         isVoiceLogged: false,
         isSmsParsed: false,
@@ -535,11 +565,13 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
             .join(' | ')
         : '';
 
+    const effectiveType: TransactionType = editingUdhaarType || activeTab;
+
     const txObj: Transaction = {
       id: editingTransaction?.id || `tx-${Date.now()}`,
       workspaceId: activeWorkspaceId,
       amount: rawAmt,
-      type: activeTab,
+      type: effectiveType,
       timestamp,
       walletId: finalWalletId,
       categoryId: finalCategoryId,
@@ -552,6 +584,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       unit: firstItem?.unit,
       rate: firstItem?.rate,
       items: finalItems.length > 0 ? finalItems : undefined,
+      counterpartyPhone: editingTransaction?.counterpartyPhone,
+      dueDate: editingTransaction?.dueDate,
       note: note.trim() || itemizedSummary || undefined,
       isVoiceLogged: editingTransaction?.isVoiceLogged || false,
       isSmsParsed: editingTransaction?.isSmsParsed || false,
@@ -567,6 +601,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     }
 
     setCustomWalletName('');
+    setCustomDestWalletName('');
     setCustomCategoryName('');
     setFormError(null);
     onClose();
@@ -609,48 +644,75 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           </button>
         </div>
 
-        {/* 3 Clean Mode Tabs: Expense | Income | Transfer */}
+        {/* Mode Tabs: Udhaar Edit Mode OR Expense | Income | Transfer */}
         <div className="shrink-0 px-4 sm:px-6 pt-3 bg-white">
-          <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
-            <button
-              type="button"
-              onClick={() => handleSelectTab('EXPENSE')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                activeTab === 'EXPENSE'
-                  ? 'bg-rose-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              <span>{getTranslation(lang, 'expense')}</span>
-            </button>
+          {editingUdhaarType ? (
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-amber-50 rounded-xl border border-amber-200">
+              <button
+                type="button"
+                onClick={() => setEditingUdhaarType('UDHAAR_GIVEN')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  editingUdhaarType === 'UDHAAR_GIVEN'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                {getTranslation(lang, 'udhaarGiven')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingUdhaarType('UDHAAR_TAKEN')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  editingUdhaarType === 'UDHAAR_TAKEN'
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : 'text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                {getTranslation(lang, 'udhaarTaken')}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => handleSelectTab('EXPENSE')}
+                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  activeTab === 'EXPENSE'
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ArrowUpRight className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'expense')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => handleSelectTab('INCOME')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                activeTab === 'INCOME'
-                  ? 'bg-emerald-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowDownLeft className="w-3.5 h-3.5" />
-              <span>{getTranslation(lang, 'income')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('INCOME')}
+                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  activeTab === 'INCOME'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ArrowDownLeft className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'income')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => handleSelectTab('TRANSFER')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                activeTab === 'TRANSFER'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>{getTranslation(lang, 'transfer')}</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('TRANSFER')}
+                className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  activeTab === 'TRANSFER'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>{getTranslation(lang, 'transfer')}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Manual Form Body */}
@@ -731,11 +793,16 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                         setUnit(prevItemRateHint.unit);
                         setRateExpr(String(prevItemRateHint.rate));
                         const q = parseFloat(quantity) || 1;
-                        if (prevItemRateHint.unit === 'gm') {
-                          setAmountExpr(String(Math.round(prevItemRateHint.rate)));
-                        } else {
-                          setAmountExpr(String(Math.round(q * prevItemRateHint.rate)));
-                        }
+                        const res = recalcItemLine(
+                          {
+                            quantity: q,
+                            unit: prevItemRateHint.unit,
+                            rate: prevItemRateHint.rate,
+                            amount: 0,
+                          },
+                          'rate'
+                        );
+                        setAmountExpr(String(res.amount));
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black cursor-pointer"
                     >
@@ -771,7 +838,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                   </label>
                   <select
                     value={unit}
-                    onChange={(e) => setUnit(e.target.value as ItemUnit)}
+                    onChange={(e) => handleUnitChange(e.target.value as ItemUnit)}
                     className="w-full px-2 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 bg-white text-slate-900"
                   >
                     {UNIT_OPTIONS.map((u) => (
@@ -784,7 +851,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    {isHi ? 'भाव (₹/इकाई)' : 'Rate (₹/unit)'}
+                    {getRateColumnLabel(unit, lang)}
                   </label>
                   <input
                     type="number"
@@ -918,8 +985,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 {destinationWalletId === CUSTOM_OPTION_VALUE && (
                   <input
                     type="text"
-                    value={customCategoryName}
-                    onChange={(e) => setCustomCategoryName(e.target.value)}
+                    value={customDestWalletName}
+                    onChange={(e) => setCustomDestWalletName(e.target.value)}
                     placeholder={isHi ? 'वॉलेट का नाम...' : 'New destination wallet name...'}
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-blue-300 bg-white text-slate-900"
                   />

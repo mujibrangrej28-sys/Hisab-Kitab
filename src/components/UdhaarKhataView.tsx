@@ -88,6 +88,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
       walletId: wallets[0]?.id || 'w-cash',
       categoryId: udhaarCategory.id,
       vendor: personName.trim(),
+      counterpartyPhone: phoneNumber.trim() || undefined,
       note: note.trim() || undefined,
       isSettled: false,
       dueDate: Date.now() + dueDays * 86400000,
@@ -109,7 +110,11 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
     const person = tx.vendor || 'Friend';
     const formattedAmt = formatIndianCurrency(tx.amount);
     const message = `Namaste ${person} ji, Hisab Kitab se vinamra anurodh: ${formattedAmt} ka pending hisab baki hai. Kripya samay milte hi check kar lein. Dhanyawad! 🙏`;
-    return `https://wa.me/?text=${encodeURIComponent(message)}`;
+    const cleanDigits = (tx.counterpartyPhone || '').replace(/\D/g, '');
+    const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+    return waPhone
+      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
   };
 
   return (
@@ -212,7 +217,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Person / Store Name *
@@ -224,6 +229,19 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
                 onChange={(e) => setPersonName(e.target.value)}
                 placeholder="e.g., Sharma Ji, Ramesh Kirana"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-800"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                WhatsApp / Phone No.
+              </label>
+              <input
+                type="tel"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="e.g., 9876543210"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 text-slate-800"
               />
             </div>
 
@@ -352,8 +370,16 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 text-xs text-slate-500 mt-1">
+                      <div className="flex items-center flex-wrap gap-2 text-xs text-slate-500 mt-1">
                         <span>Date: {formatDate(tx.timestamp, 'short')}</span>
+                        {tx.counterpartyPhone && (
+                          <>
+                            <span>·</span>
+                            <span className="flex items-center gap-1 text-slate-600 font-mono">
+                              <Phone className="w-3 h-3" /> {tx.counterpartyPhone}
+                            </span>
+                          </>
+                        )}
                         {tx.dueDate && (
                           <>
                             <span>·</span>

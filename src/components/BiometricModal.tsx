@@ -75,7 +75,7 @@ export const BiometricModal: React.FC<BiometricModalProps> = ({ isOpen, onUnlock
       setError(null);
       onUnlock();
     } else {
-      setError(`Incorrect PIN. Enter your 4-digit PIN${storedPin === '1234' ? ' (default: 1234)' : ''}.`);
+      setError('Incorrect PIN. Please enter your 4-digit PIN.');
       setTimeout(() => setError(null), 3000);
     }
   };
@@ -107,9 +107,11 @@ export const BiometricModal: React.FC<BiometricModalProps> = ({ isOpen, onUnlock
         return;
       }
 
-      // Desktop / Web Browser fallback when not running inside Capacitor Android APK
+      // On web/PWA (without native biometric hardware), never bypass lock — require 4-digit PIN
       setIsVerifyingBio(false);
-      onUnlock();
+      setError(
+        'Fingerprint / Face unlock requires the Android app. Please enter your 4-digit PIN to unlock on web.'
+      );
     } catch (err: any) {
       setIsVerifyingBio(false);
       const msg = err?.message || 'Biometric authentication cancelled or failed.';
@@ -201,9 +203,6 @@ export const BiometricModal: React.FC<BiometricModalProps> = ({ isOpen, onUnlock
                 placeholder="Enter 4-digit PIN"
                 className="w-full text-center tracking-widest placeholder:tracking-normal placeholder:text-sm text-lg font-mono py-2.5 px-3 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
               />
-              {storedPin === '1234' && (
-                <p className="text-[11px] text-slate-400 mt-1">Default PIN: 1234</p>
-              )}
             </div>
 
             {error && (

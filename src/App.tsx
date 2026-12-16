@@ -48,6 +48,7 @@ import { RecentTransactionsPreview } from './components/RecentTransactionsPrevie
 import { SimpleModeView } from './components/SimpleModeView';
 import { formatDate } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
+import { getDueAutoLogEntries, RecurringRule } from './utils/coreFixes';
 
 export default function App() {
   // Navigation, Experience Mode & Persisted Localization
@@ -97,8 +98,14 @@ export default function App() {
   });
 
   // Settings & Modals
-  const [smsParserEnabled, setSmsParserEnabled] = useState(true);
+  const [smsParserEnabled, setSmsParserEnabled] = useState(() =>
+    LocalStorageDB.getSmsParserEnabled()
+  );
   const [isLocked, setIsLocked] = useState(() => LocalStorageDB.getAppLockEnabled());
+  const handleToggleSmsParser = (enabled: boolean) => {
+    LocalStorageDB.setSmsParserEnabled(enabled);
+    setSmsParserEnabled(enabled);
+  };
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [manualEntryPrefill, setManualEntryPrefill] = useState<ManualEntryPrefill | null>(null);
@@ -120,9 +127,62 @@ export default function App() {
   // Undo delete support
   const [recentlyDeletedTx, setRecentlyDeletedTx] = useState<Transaction | null>(null);
 
+  const processMonthlyAutoLogs = () => {
+    const allSubs = LocalStorageDB.getSubscriptions();
+    if (allSubs.length === 0) return;
+
+    const rules: RecurringRule[] = allSubs.map((sub) => ({
+      id: sub.id,
+      title: sub.title,
+      amount: sub.amount,
+      type: 'expense',
+      walletId: sub.walletId,
+      category: sub.categoryId,
+      dueDay: sub.billingCycleDay,
+      autoLog: Boolean(sub.isActive && sub.autoLogEnabled),
+      lastLoggedMonth: sub.lastAutoLoggedMonth,
+    }));
+
+    const { currentMonth, dueRules } = getDueAutoLogEntries(rules, new Date());
+    if (dueRules.length === 0) return;
+
+    const existingTxIds = new Set(LocalStorageDB.getTransactions().map((t) => t.id));
+    const dueIds = new Set(dueRules.map((r) => r.id));
+
+    allSubs.forEach((sub) => {
+      if (!dueIds.has(sub.id)) return;
+      const autoTxId = `tx-autolog-${sub.id}-${currentMonth}`;
+      if (!existingTxIds.has(autoTxId)) {
+        const autoTx: Transaction = {
+          id: autoTxId,
+          workspaceId: sub.workspaceId,
+          amount: sub.amount,
+          type: 'EXPENSE',
+          timestamp: Date.now(),
+          walletId: sub.walletId,
+          categoryId: sub.categoryId,
+          paidByMemberId: sub.paidByMemberId,
+          vendor: sub.title,
+          note: `Auto-logged monthly recurring bill (${currentMonth})`,
+          isVoiceLogged: false,
+          isSmsParsed: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        LocalStorageDB.addTransactionWithBalance(autoTx);
+      }
+    });
+
+    const updatedSubs = allSubs.map((sub) =>
+      dueIds.has(sub.id) ? { ...sub, lastAutoLoggedMonth: currentMonth } : sub
+    );
+    LocalStorageDB.saveSubscriptions(updatedSubs);
+  };
+
   // Load initial data
   const loadData = () => {
     LocalStorageDB.ensureMigrated();
+    processMonthlyAutoLogs();
     const ws = LocalStorageDB.getWorkspaces();
     const activeId = LocalStorageDB.getActiveWorkspaceId();
     setWorkspaces(ws);
@@ -139,18 +199,44 @@ export default function App() {
   useEffect(() => {
     loadData();
 
-    // Anti-kill lifecycle sync hook: listen for visibility changes (onPause/onResume)
+    // Anti-kill lifecycle sync hook & Auto-Lock on background/resume
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         LocalStorageDB.generateBackupSnapshot();
+        if (LocalStorageDB.getAppLockEnabled()) {
+          setIsLocked(true);
+        }
       } else if (document.visibilityState === 'visible') {
+        processMonthlyAutoLogs();
+        setTransactions(LocalStorageDB.getTransactions(LocalStorageDB.getActiveWorkspaceId()));
+        setSubscriptions(LocalStorageDB.getSubscriptions(LocalStorageDB.getActiveWorkspaceId()));
+        setWallets(LocalStorageDB.getWallets(LocalStorageDB.getActiveWorkspaceId()));
         setSyncStatus(LocalStorageDB.getSyncStatus());
       }
     };
 
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive) {
+        LocalStorageDB.generateBackupSnapshot();
+        if (LocalStorageDB.getAppLockEnabled()) {
+          setIsLocked(true);
+        }
+      } else {
+        loadData();
+      }
+    })
+      .then((h) => {
+        appStateHandle = h;
+      })
+      .catch(() => {
+        // Ignore on web browsers
+      });
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      appStateHandle?.remove().catch(() => {});
     };
   }, []);
 
@@ -1015,7 +1101,7 @@ export default function App() {
             categories={scopedCategories}
             activeWorkspaceId={activeWorkspaceId}
             smsParserEnabled={smsParserEnabled}
-            onToggleSmsParser={setSmsParserEnabled}
+            onToggleSmsParser={handleToggleSmsParser}
             onSaveTransaction={handleSaveTransaction}
           />
 
@@ -1041,7 +1127,7 @@ export default function App() {
             onResetAllToZero={handleResetAllToZero}
             activeWorkspaceId={activeWorkspaceId}
             smsParserEnabled={smsParserEnabled}
-            onToggleSmsParser={setSmsParserEnabled}
+            onToggleSmsParser={handleToggleSmsParser}
             onLockNow={() => setIsLocked(true)}
             appMode={appMode}
             onChangeAppMode={handleChangeAppMode}
