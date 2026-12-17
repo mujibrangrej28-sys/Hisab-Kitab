@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Search,
   Filter,
-  Trash2,
   Pencil,
   ArrowUpRight,
   ArrowDownLeft,
@@ -29,7 +28,7 @@ interface TransactionListViewProps {
   members: Member[];
   lang?: Language;
   onEditTransaction?: (tx: Transaction) => void;
-  onDeleteTransaction: (id: string) => void;
+  onDeleteTransaction?: (id: string) => void;
   onUndoDelete: () => void;
   canUndo: boolean;
   deletedTxTitle?: string;
@@ -58,7 +57,6 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
   members,
   lang = 'en',
   onEditTransaction,
-  onDeleteTransaction,
   onUndoDelete,
   canUndo,
   deletedTxTitle,
@@ -494,21 +492,13 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditTransaction(tx)}
-                        title={getTranslation(lang, 'edit')}
-                        className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                        title={getTranslation(lang, 'editEntry')}
+                        aria-label={`Edit ${tx.vendor || cat?.name || 'entry'}`}
+                        className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => onDeleteTransaction(tx.id)}
-                      title={getTranslation(lang, 'delete')}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 </div>
               );

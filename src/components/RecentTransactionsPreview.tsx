@@ -5,7 +5,6 @@ import {
   ArrowRightLeft,
   ChevronRight,
   PenLine,
-  Trash2,
   Pencil,
   ReceiptText,
 } from 'lucide-react';
@@ -22,7 +21,7 @@ interface RecentTransactionsPreviewProps {
   onViewAll: () => void;
   onAddManualEntry: () => void;
   onEditTransaction: (tx: Transaction) => void;
-  onDeleteTransaction: (id: string) => void;
+  onDeleteTransaction?: (id: string) => void;
 }
 
 export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps> = ({
@@ -34,7 +33,6 @@ export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps>
   onViewAll,
   onAddManualEntry,
   onEditTransaction,
-  onDeleteTransaction,
 }) => {
   const categoryMap = new Map(categories.map((c) => [c.id, c]));
   const walletMap = new Map(wallets.map((w) => [w.id, w]));
@@ -208,19 +206,9 @@ export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps>
                     onClick={() => onEditTransaction(tx)}
                     title={getTranslation(lang, 'editEntry')}
                     aria-label={`Edit ${tx.vendor || cat?.name || 'entry'}`}
-                    className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
+                    className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onDeleteTransaction(tx.id)}
-                    title={getTranslation(lang, 'deleteEntry')}
-                    aria-label={`Delete ${tx.vendor || cat?.name || 'entry'}`}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>

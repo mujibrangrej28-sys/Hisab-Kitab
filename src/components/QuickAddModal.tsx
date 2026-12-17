@@ -9,6 +9,7 @@ import {
   Calendar,
   ChevronDown,
   ChevronUp,
+  Trash2,
 } from 'lucide-react';
 import {
   Wallet,
@@ -63,6 +64,7 @@ interface QuickAddModalProps {
   initialPrefill?: ManualEntryPrefill | null;
   onSaveTransaction: (tx: Transaction) => void;
   onUpdateTransaction: (tx: Transaction) => void;
+  onDeleteTransaction?: (id: string) => void;
   onCreateCustomWallet: (name: string) => Wallet;
   onCreateCustomCategory: (name: string, type: TransactionType) => Category;
 }
@@ -80,6 +82,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   initialPrefill,
   onSaveTransaction,
   onUpdateTransaction,
+  onDeleteTransaction,
   onCreateCustomWallet,
   onCreateCustomCategory,
 }) => {
@@ -123,6 +126,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     null
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const { itemSuggestions, shopSuggestions } = useMemo(
     () => getItemAndShopSuggestions(transactions, lang),
@@ -150,6 +154,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   };
 
   useEffect(() => {
+    setShowDeleteConfirm(false);
     if (!isOpen) {
       setFormError(null);
       return;
@@ -1170,6 +1175,20 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               {formError}
             </p>
           )}
+
+          {editingTransaction && onDeleteTransaction && (
+            <div className="pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                data-testid="modal-delete-entry-btn"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>🗑️ Delete Entry / एंट्री हटाएं</span>
+              </button>
+            </div>
+          )}
         </form>
 
         {/* Sticky Bottom Save Action Bar */}
@@ -1197,6 +1216,65 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 2-Step Delete Confirmation Modal */}
+      {showDeleteConfirm && editingTransaction && onDeleteTransaction && (
+        <div
+          data-testid="delete-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete entry"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setShowDeleteConfirm(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900">
+                  क्या आप इस एंट्री को हटाना चाहते हैं? / Delete this entry?
+                </h4>
+                <p className="text-xs text-slate-500 mt-1 truncate">
+                  {editingTransaction.itemName ||
+                    editingTransaction.vendor ||
+                    editingTransaction.note ||
+                    'Entry'}{' '}
+                  · {formatIndianCurrency(editingTransaction.amount)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                data-testid="delete-confirm-cancel"
+                onClick={() => setShowDeleteConfirm(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="delete-confirm-yes"
+                onClick={() => {
+                  const idToDelete = editingTransaction.id;
+                  setShowDeleteConfirm(false);
+                  onDeleteTransaction(idToDelete);
+                  onClose();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Yes, Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

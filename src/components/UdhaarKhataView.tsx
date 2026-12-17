@@ -7,7 +7,7 @@ import {
   Plus,
   Phone,
   MessageCircle,
-  ExternalLink,
+  Pencil,
 } from 'lucide-react';
 import { Transaction, Wallet, Category, Language } from '../types';
 import { formatIndianCurrency, formatDate } from '../utils/formatters';
@@ -21,6 +21,7 @@ interface UdhaarKhataViewProps {
   lang?: Language;
   onUpdateTransaction: (tx: Transaction) => void;
   onAddTransaction: (tx: Transaction) => void;
+  onEditTransaction?: (tx: Transaction) => void;
 }
 
 export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
@@ -31,6 +32,7 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
   lang = 'en',
   onUpdateTransaction,
   onAddTransaction,
+  onEditTransaction,
 }) => {
   const [filterType, setFilterType] = useState<'ALL' | 'GIVEN' | 'TAKEN'>('ALL');
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -430,8 +432,9 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
 
                       {/* Settle Toggle */}
                       <button
+                        type="button"
                         onClick={() => handleToggleSettled(tx)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                           tx.isSettled
                             ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                             : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
@@ -439,6 +442,19 @@ export const UdhaarKhataView: React.FC<UdhaarKhataViewProps> = ({
                       >
                         {tx.isSettled ? 'Reopen' : 'Mark Settled'}
                       </button>
+
+                      {/* Edit Entry (Delete lives safely inside Edit modal) */}
+                      {onEditTransaction && (
+                        <button
+                          type="button"
+                          onClick={() => onEditTransaction(tx)}
+                          title={getTranslation(lang, 'editEntry')}
+                          aria-label={`Edit ${tx.vendor || 'Udhaar entry'}`}
+                          className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

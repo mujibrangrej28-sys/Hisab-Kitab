@@ -39,26 +39,35 @@ jobs:
 
       - name: Generate & Sync Android Project
         run: |
-          npm install @capacitor-community/text-to-speech --legacy-peer-deps
+          npm install @capacitor-community/speech-recognition @capacitor-community/text-to-speech --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           if ! grep -q "android.permission.CAMERA" android/app/src/main/AndroidManifest.xml; then
             sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />|' android/app/src/main/AndroidManifest.xml
           fi
+          if ! grep -q "android.permission.RECORD_AUDIO" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />|' android/app/src/main/AndroidManifest.xml
+          fi
           node -e '
             const fs = require("fs");
             const p = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(p, "utf8");
-            if (!xml.includes("android.intent.action.TTS_SERVICE")) {
-              const ttsIntent = "        <intent>\n            <action android:name=\"android.intent.action.TTS_SERVICE\" />\n        </intent>";
-              if (xml.includes("<queries>")) {
-                xml = xml.replace("<queries>", "<queries>\n" + ttsIntent);
-              } else {
-                xml = xml.replace("</manifest>", "    <queries>\n" + ttsIntent + "\n    </queries>\n</manifest>");
+            const intentsToEnsure = [
+              "android.intent.action.TTS_SERVICE",
+              "android.speech.RecognitionService"
+            ];
+            for (const actionName of intentsToEnsure) {
+              if (!xml.includes(actionName)) {
+                const intentBlock = "        <intent>\n            <action android:name=\"" + actionName + "\" />\n        </intent>";
+                if (xml.includes("<queries>")) {
+                  xml = xml.replace("<queries>", "<queries>\n" + intentBlock);
+                } else {
+                  xml = xml.replace("</manifest>", "    <queries>\n" + intentBlock + "\n    </queries>\n</manifest>");
+                }
               }
-              fs.writeFileSync(p, xml, "utf8");
             }
+            fs.writeFileSync(p, xml, "utf8");
           '
           for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
             if [ -d "$dir" ]; then

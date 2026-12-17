@@ -139,10 +139,10 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [listDateFilter, setListDateFilter] = useState<ListDateFilter>('ALL');
 
-  // Voice & Delete Confirmation
+  // Voice & Edit Delete Confirmation
   const [isListening, setIsListening] = useState(false);
   const [voiceHint, setVoiceHint] = useState<string | null>(null);
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [showEditDeleteConfirm, setShowEditDeleteConfirm] = useState(false);
 
   const itemInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
@@ -331,12 +331,14 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     setAttachedReceiptPath(undefined);
     setAttachedReceiptPreviewUrl(null);
     setVoiceHint(null);
+    setShowEditDeleteConfirm(false);
     setTimeout(() => {
       entryFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
   };
 
   const openEditBox = (tx: Transaction) => {
+    setShowEditDeleteConfirm(false);
     setEditingTx(tx);
     if (tx.type === 'INCOME') {
       setActiveForm('INCOME');
@@ -393,6 +395,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     setEditingTx(null);
     setAddedItems([]);
     setVoiceHint(null);
+    setShowEditDeleteConfirm(false);
   };
 
   // Handle Inline Wallet Balance Edit Save
@@ -492,6 +495,13 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     const stopFn = await startVoiceRecognition({
       language: isHi ? 'hi-IN' : 'en-IN',
       onStart: () => setIsListening(true),
+      onPartialResult: (partial) => {
+        setItemName(partial);
+      },
+      onError: (err) => {
+        setIsListening(false);
+        setVoiceHint(err);
+      },
       onEnd: () => setIsListening(false),
       onFallbackToKeyboard: () => {
         setIsListening(false);
@@ -1454,29 +1464,6 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-
-                          {deleteConfirmId === tx.id ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onDeleteTransaction(tx.id);
-                                setDeleteConfirmId(null);
-                              }}
-                              className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-[10px] font-black cursor-pointer"
-                            >
-                              {isHi ? 'हटाएं?' : 'Delete?'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteConfirmId(tx.id)}
-                              title="Delete"
-                              aria-label="Delete entry"
-                              className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                         </div>
                       </div>
                     </div>
@@ -1679,17 +1666,6 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                 >
                   <Edit2 className="w-3.5 h-3.5" />
                   <span>{isHi ? 'सुधारें' : 'Edit'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDeleteTransaction(selectedDetailTx.id);
-                    setSelectedDetailTx(null);
-                  }}
-                  className="px-3 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-black flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{isHi ? 'हटाएं' : 'Delete'}</span>
                 </button>
               </div>
             </div>
@@ -2377,6 +2353,73 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             {grandTotalAmount > 0 ? ` (${formatIndianCurrency(grandTotalAmount)})` : ''}
           </span>
         </button>
+
+        {editingTx && (
+          <button
+            type="button"
+            data-testid="simple-modal-delete-entry-btn"
+            onClick={() => setShowEditDeleteConfirm(true)}
+            className="w-full py-2.5 px-4 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>🗑️ Delete Entry / एंट्री हटाएं</span>
+          </button>
+        )}
+
+        {showEditDeleteConfirm && editingTx && (
+          <div
+            data-testid="simple-delete-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm delete entry"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+            onClick={() => setShowEditDeleteConfirm(false)}
+          >
+            <div
+              className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-slate-900">
+                    क्या आप इस एंट्री को हटाना चाहते हैं? / Delete this entry?
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-1 truncate">
+                    {editingTx.itemName || editingTx.vendor || editingTx.note || 'Entry'} ·{' '}
+                    {formatIndianCurrency(editingTx.amount)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="simple-delete-confirm-cancel"
+                  onClick={() => setShowEditDeleteConfirm(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="simple-delete-confirm-yes"
+                  onClick={() => {
+                    const idToDelete = editingTx.id;
+                    setShowEditDeleteConfirm(false);
+                    onDeleteTransaction(idToDelete);
+                    closeForm();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Yes, Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </form>
     );
   }

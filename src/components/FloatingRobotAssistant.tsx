@@ -38,16 +38,17 @@ import {
 } from '../utils/botProfile';
 import {
   unlockSpeechSynthesis,
-  initSpeechVoices,
-  getSelectableBotVoices,
-  getSavedBotVoice,
-  saveBotVoice,
-  getVoiceId,
 } from '../utils/botSpeech';
 import {
   speakText,
   stopSpeaking,
   getTtsEngineLabel,
+  getBotVoiceLang,
+  saveBotVoiceLang,
+  getBotVoiceGender,
+  saveBotVoiceGender,
+  type BotVoiceLang,
+  type BotVoiceGender,
 } from '../utils/ttsEngine';
 import { RobotFace } from './RobotFace';
 import { startVoiceRecognition } from '../utils/voiceInput';
@@ -134,12 +135,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState<boolean>(() => getBotAutoSpeak());
   const [showCustomizer, setShowCustomizer] = useState(false);
-  const [selectedVoiceId, setSelectedVoiceId] = useState<string>(() =>
-    getSavedBotVoice()
-  );
-  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(() =>
-    getSelectableBotVoices()
-  );
+  const [voiceLang, setVoiceLang] = useState<BotVoiceLang>(() => getBotVoiceLang());
+  const [voiceGender, setVoiceGender] = useState<BotVoiceGender>(() => getBotVoiceGender());
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const ttsEngineLabel = getTtsEngineLabel();
 
@@ -221,21 +218,6 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
-    const unsubscribe = initSpeechVoices((voices) => {
-      setAvailableVoices(voices);
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (showCustomizer) {
-      setAvailableVoices(getSelectableBotVoices());
-    }
-  }, [showCustomizer]);
-
-  useEffect(() => {
     return () => {
       stopMicRef.current?.();
       streamAbortRef.current?.abort();
@@ -247,7 +229,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     if (!autoSpeak || !replyText.trim()) return;
     setVoiceError(null);
     void speakText(replyText, {
-      preferredVoiceId: selectedVoiceId,
+      voiceLang,
+      voiceGender,
       onStart: () => setIsSpeaking(true),
       onEnd: () => setIsSpeaking(false),
       onError: (err) => setVoiceError(err),
@@ -258,7 +241,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     if (!replyText.trim()) return;
     setVoiceError(null);
     void speakText(replyText, {
-      preferredVoiceId: selectedVoiceId,
+      voiceLang,
+      voiceGender,
       onStart: () => setIsSpeaking(true),
       onEnd: () => setIsSpeaking(false),
       onError: (err) => setVoiceError(err),
@@ -732,10 +716,12 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   const startInstantVoiceCommand = async () => {
     stopSpeaking();
     setIsSpeaking(false);
+    setVoiceError(null);
     unlockSpeechSynthesis();
     setIsListening(true);
+    const listenLang = voiceLang === 'en' ? 'en-IN' : 'hi-IN';
     const stop = await startVoiceRecognition({
-      language: 'hi-IN',
+      language: listenLang,
       onPartialResult: (partial) => {
         setQuestion(partial);
       },
@@ -745,6 +731,11 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         if (finalText.trim()) {
           handleAsk(finalText.trim(), true);
         }
+      },
+      onError: (err) => {
+        setIsListening(false);
+        stopMicRef.current = null;
+        setVoiceError(err);
       },
       onFallbackToKeyboard: () => {
         setIsListening(false);
@@ -1124,15 +1115,12 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   </div>
                 </div>
 
-                {/* Voice / आवाज़ Selector & Diagnostics */}
-                <div data-testid="bot-voice-selector-section" className="space-y-1.5">
+                {/* Voice Language & Gender Toggles + Diagnostics */}
+                <div data-testid="bot-voice-selector-section" className="space-y-2 pt-0.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="hisab-bot-voice-select"
-                      className="block text-[10px] font-bold text-slate-500"
-                    >
-                      Voice / आवाज़
-                    </label>
+                    <span className="block text-[10px] font-bold text-slate-500">
+                      आवाज़ की भाषा / Voice Language
+                    </span>
                     <span
                       data-testid="bot-tts-engine-label"
                       className="text-[10px] font-bold text-slate-600"
@@ -1140,51 +1128,90 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       Engine: {ttsEngineLabel}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <select
-                      id="hisab-bot-voice-select"
-                      data-testid="bot-voice-select"
-                      aria-label="Voice / आवाज़"
-                      value={selectedVoiceId}
-                      onChange={(e) => {
-                        const saved = saveBotVoice(e.target.value);
-                        setSelectedVoiceId(saved);
-                      }}
-                      className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-300 bg-white text-slate-900"
-                    >
-                      <option value="">
-                        {lang === 'hi'
-                          ? 'ऑटो (hi-IN / en-IN)'
-                          : 'Auto (Best hi-IN / en-IN)'}
-                      </option>
-                      {availableVoices.map((voice) => {
-                        const vId = getVoiceId(voice);
-                        return (
-                          <option key={vId} value={vId}>
-                            {voice.name} ({voice.lang})
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <button
-                      type="button"
-                      data-testid="bot-voice-test-btn"
-                      onClick={() => {
-                        setVoiceError(null);
-                        unlockSpeechSynthesis();
-                        void speakText('नमस्ते, हिसाब किताब की आवाज़ चालू है', {
-                          preferredVoiceId: selectedVoiceId,
-                          forceLang: 'hi-IN',
-                          onStart: () => setIsSpeaking(true),
-                          onEnd: () => setIsSpeaking(false),
-                          onError: (err) => setVoiceError(err),
-                        });
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      🔊 Test Voice
-                    </button>
+
+                  {/* Row 1: Voice Language */}
+                  <div
+                    data-testid="voice-lang-toggles"
+                    className="grid grid-cols-3 gap-1"
+                  >
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'hi', label: 'हिंदी' },
+                        { id: 'en', label: 'English' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`voice-lang-${opt.id}`}
+                        onClick={() => setVoiceLang(saveBotVoiceLang(opt.id))}
+                        className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                          voiceLang === opt.id
+                            ? `${theme.solidBg} ${theme.solidText} border-transparent`
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
+
+                  {/* Row 2: Voice Gender */}
+                  <div>
+                    <span className="block text-[10px] font-bold text-slate-500 mb-1">
+                      आवाज़ / Voice Gender
+                    </span>
+                    <div
+                      data-testid="voice-gender-toggles"
+                      className="grid grid-cols-2 gap-1"
+                    >
+                      {(
+                        [
+                          { id: 'female', label: '👩 Female (महिला)' },
+                          { id: 'male', label: '👨 Male (पुरुष)' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`voice-gender-${opt.id}`}
+                          onClick={() => setVoiceGender(saveBotVoiceGender(opt.id))}
+                          className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                            voiceGender === opt.id
+                              ? `${theme.solidBg} ${theme.solidText} border-transparent`
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="bot-voice-test-btn"
+                    onClick={() => {
+                      setVoiceError(null);
+                      unlockSpeechSynthesis();
+                      const sampleText =
+                        voiceLang === 'en'
+                          ? 'Hello, Hisab Kitab voice is active.'
+                          : 'नमस्ते, हिसाब किताब की आवाज़ चालू है';
+                      void speakText(sampleText, {
+                        voiceLang,
+                        voiceGender,
+                        onStart: () => setIsSpeaking(true),
+                        onEnd: () => setIsSpeaking(false),
+                        onError: (err) => setVoiceError(err),
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-800 cursor-pointer"
+                  >
+                    🔊 Test Voice
+                  </button>
+
                   {voiceError && (
                     <div
                       data-testid="bot-voice-error-banner"
@@ -1197,7 +1224,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setShowCustomizer(false)}
+                  onClick={() => {
+                    setVoiceError(null);
+                    setShowCustomizer(false);
+                  }}
                   className={`w-full py-1.5 rounded-lg text-xs font-bold ${theme.solidBg} ${theme.solidText} cursor-pointer`}
                 >
                   Done Editing
@@ -1319,6 +1349,50 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   ))}
                   <div ref={messagesEndRef} />
                 </div>
+
+                {/* Silent In-App Listening Indicator & Pulsing Stop Button */}
+                {isListening && (
+                  <div
+                    data-testid="voice-listening-banner"
+                    className="px-3 py-1.5 border-t border-rose-200 bg-rose-50 flex items-center justify-between gap-2 shrink-0"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping shrink-0" />
+                      <span className="text-[11px] font-bold text-rose-900 truncate">
+                        {question.trim()
+                          ? question
+                          : lang === 'hi'
+                          ? 'सुन रहा हूँ... बोलिए'
+                          : 'Listening... speak now'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="voice-stop-pill-btn"
+                      onClick={handleToggleMic}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold animate-pulse shrink-0 cursor-pointer"
+                    >
+                      ⏹️ Stop
+                    </button>
+                  </div>
+                )}
+
+                {voiceError && (
+                  <div
+                    data-testid="chat-voice-error-banner"
+                    className="px-3 py-1.5 border-t border-rose-200 bg-rose-50 flex items-center justify-between gap-2 shrink-0 text-[10px] font-bold text-rose-700"
+                  >
+                    <span className="truncate">{voiceError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceError(null)}
+                      aria-label="Dismiss voice error"
+                      className="text-rose-500 hover:text-rose-800 shrink-0 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
 
                 {/* Quick-Tap Pills */}
                 <div className="px-2.5 py-1.5 border-t border-slate-100 bg-white flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">

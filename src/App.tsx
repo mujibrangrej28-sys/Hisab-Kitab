@@ -707,6 +707,28 @@ export default function App() {
 
       {/* Main Viewport Container */}
       <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-6 py-4 pb-28">
+        {recentlyDeletedTx &&
+          recentlyDeletedTx.workspaceId === activeWorkspaceId &&
+          currentTab !== 'transactions' &&
+          !(appMode === 'SIMPLE' && simpleSubTab === 'HISTORY') && (
+            <div
+              data-testid="global-undo-toast"
+              className="mb-3 bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between shadow-lg text-xs"
+            >
+              <span>
+                Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.itemName || recentlyDeletedTx.note || 'transaction'}.
+              </span>
+              <button
+                type="button"
+                data-testid="global-undo-btn"
+                onClick={handleUndoDelete}
+                className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px] cursor-pointer"
+              >
+                {getTranslation(lang, 'undo')}
+              </button>
+            </div>
+          )}
+
         {appMode === 'SIMPLE' ? (
           simpleSubTab === 'HISTORY' ? (
             <TransactionListView
@@ -753,20 +775,6 @@ export default function App() {
             {/* Tab 1: Minimal Clean Default Home Dashboard */}
             {currentTab === 'dashboard' && (
               <div className="space-y-3.5">
-                {recentlyDeletedTx && recentlyDeletedTx.workspaceId === activeWorkspaceId && (
-                  <div className="bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between shadow-lg text-xs">
-                    <span>
-                      Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.note || 'transaction'}.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleUndoDelete}
-                      className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px] cursor-pointer"
-                    >
-                      {getTranslation(lang, 'undo')}
-                    </button>
-                  </div>
-                )}
 
                 {/* Optional Spaces Switcher Strip (Hidden by default unless toggled ON) */}
                 {visibleFeatures.spaces && (
@@ -1197,6 +1205,7 @@ export default function App() {
             lang={lang}
             onUpdateTransaction={handleUpdateTransaction}
             onAddTransaction={handleSaveTransaction}
+            onEditTransaction={openEditTransactionModal}
           />
         )}
 
@@ -1392,6 +1401,7 @@ export default function App() {
             initialPrefill={manualEntryPrefill}
             onSaveTransaction={handleSaveTransaction}
             onUpdateTransaction={handleUpdateTransaction}
+            onDeleteTransaction={handleDeleteTransaction}
             onCreateCustomWallet={handleCreateCustomWallet}
             onCreateCustomCategory={handleCreateCustomCategory}
           />

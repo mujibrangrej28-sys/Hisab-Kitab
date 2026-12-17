@@ -705,15 +705,22 @@ test('cleanTextForSpeech normalizes Hindi & English TTS text, detects Devanagari
   resetBotSpeechForTest();
 });
 
-test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en-IN detection, error reporting, and Web Speech fallback', async () => {
+test('ttsEngine routes native Android TTS and Web Speech with language & male/female toggles + pitch fallback', async () => {
   const {
     speakText,
     stopSpeaking,
     getTtsEngineLabel,
+    getBotVoiceLang,
+    saveBotVoiceLang,
+    getBotVoiceGender,
+    saveBotVoiceGender,
+    HISAB_BOT_VOICE_LANG_KEY,
+    HISAB_BOT_VOICE_GENDER_KEY,
     setTtsEngineOverridesForTest,
     resetTtsEngineForTest,
   } = await import('./ttsEngine');
 
+  const store = new Map<string, string>();
   const events: string[] = [];
   const nativeCalls: Array<{
     text: string;
@@ -722,10 +729,12 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
     pitch?: number;
     volume?: number;
     category?: string;
+    voice?: number;
   }> = [];
   let nativeStopCount = 0;
   let webCancelCount = 0;
   let shouldThrowNative = false;
+  let mockNativeVoices: Array<{ name: string; lang: string }> = [];
 
   class MockUtterance {
     text: string;
@@ -743,8 +752,13 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
   }
   (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = MockUtterance;
 
-  const spokenWeb: Array<{ text: string; lang: string; rate: number }> = [];
+  const spokenWeb: Array<{ text: string; lang: string; rate: number; pitch: number }> = [];
   (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
     speechSynthesis: {
       getVoices: () => [
         { name: 'Google हिन्दी', lang: 'hi-IN', voiceURI: 'hi-google' },
@@ -757,7 +771,7 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
         webCancelCount += 1;
       },
       speak: (u: MockUtterance) => {
-        spokenWeb.push({ text: u.text, lang: u.lang, rate: u.rate });
+        spokenWeb.push({ text: u.text, lang: u.lang, rate: u.rate, pitch: u.pitch });
         u.onstart?.();
         u.onend?.();
       },
@@ -770,6 +784,7 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
       stop: async () => {
         nativeStopCount += 1;
       },
+      getSupportedVoices: async () => ({ voices: mockNativeVoices }),
       speak: async (opts) => {
         if (shouldThrowNative) {
           throw new Error('TTS engine unavailable on device');
@@ -780,27 +795,71 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
   });
 
   try {
+    resetTtsEngineForTest();
+    setTtsEngineOverridesForTest({
+      isNative: true,
+      nativePlugin: {
+        stop: async () => {
+          nativeStopCount += 1;
+        },
+        getSupportedVoices: async () => ({ voices: mockNativeVoices }),
+        speak: async (opts) => {
+          if (shouldThrowNative) {
+            throw new Error('TTS engine unavailable on device');
+          }
+          nativeCalls.push(opts);
+        },
+      },
+    });
+
+    // Defaults: 'hi' and 'female'
+    assert.equal(getBotVoiceLang(), 'hi');
+    assert.equal(getBotVoiceGender(), 'female');
     assert.equal(getTtsEngineLabel(), 'Native Android TTS');
 
-    const okHi = await speakText('✅ ₹500 दूध कैश जुड़ गया [[CMD:{"type":"ADD"}]]', {
+    // Single-voice / empty-voice female pitch fallback (pitch: 1.14, rate: 0.96)
+    const okHiFemale = await speakText('✅ ₹500 दूध कैश जुड़ गया [[CMD:{"type":"ADD"}]]', {
       onStart: () => events.push('start'),
       onEnd: () => events.push('end'),
       onError: (err) => events.push(`error:${err}`),
     });
 
-    assert.equal(okHi, true);
+    assert.equal(okHiFemale, true);
     assert.ok(nativeStopCount >= 2);
     assert.equal(nativeCalls.length, 1);
     assert.equal(nativeCalls[0].lang, 'hi-IN');
-    assert.equal(nativeCalls[0].rate, 0.95);
-    assert.equal(nativeCalls[0].pitch, 1.0);
+    assert.equal(nativeCalls[0].rate, 0.96);
+    assert.equal(nativeCalls[0].pitch, 1.14);
     assert.equal(nativeCalls[0].volume, 1.0);
     assert.equal(nativeCalls[0].category, 'ambient');
     assert.match(nativeCalls[0].text, /500 रुपये/);
     assert.deepEqual(events, ['start', 'end']);
 
-    // Native error -> reports exact error to onError and falls back to Web Speech
+    // Male toggle + persistence -> pitch: 0.78, rate: 0.92 when only 1 voice exists
+    saveBotVoiceGender('male');
+    saveBotVoiceLang('en');
+    assert.equal(store.get(HISAB_BOT_VOICE_GENDER_KEY), 'male');
+    assert.equal(store.get(HISAB_BOT_VOICE_LANG_KEY), 'en');
+
+    await speakText('Hello! Hisab Kitab voice is active.');
+    assert.equal(nativeCalls[1].lang, 'en-IN');
+    assert.equal(nativeCalls[1].pitch, 0.78);
+    assert.equal(nativeCalls[1].rate, 0.92);
+
+    // Multi-voice native device: selects actual male Hindi voice index cleanly
+    saveBotVoiceLang('auto');
+    mockNativeVoices = [
+      { name: 'Hindi Female Swara', lang: 'hi-IN' },
+      { name: 'Hindi Male Madhur', lang: 'hi-IN' },
+    ];
+    await speakText('नमस्ते, हिसाब किताब');
+    assert.equal(nativeCalls[2].lang, 'hi-IN');
+    assert.equal(nativeCalls[2].voice, 1);
+    assert.equal(nativeCalls[2].pitch, 1.0);
+
+    // Native error -> reports exact error to onError and falls back to Web Speech with male prosody
     shouldThrowNative = true;
+    saveBotVoiceLang('auto');
     const errEvents: string[] = [];
     const okFallback = await speakText('Your balance is ₹1,200.', {
       onStart: () => errEvents.push('start'),
@@ -811,7 +870,8 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
     assert.ok(errEvents.includes('err:TTS engine unavailable on device'));
     assert.equal(spokenWeb.length, 1);
     assert.equal(spokenWeb[0].lang, 'en-IN');
-    assert.equal(spokenWeb[0].rate, 0.94);
+    assert.equal(spokenWeb[0].pitch, 0.78);
+    assert.equal(spokenWeb[0].rate, 0.92);
 
     // stopSpeaking calls BOTH native stop & web cancel
     const prevNativeStops = nativeStopCount;
@@ -820,17 +880,126 @@ test('ttsEngine routes native Android TTS via NativeTTS.speak/stop with hi-IN/en
     assert.equal(nativeStopCount, prevNativeStops + 1);
     assert.equal(webCancelCount, prevWebCancels + 1);
 
-    // Web platform label & speechSynthesis path
+    // Web platform label & female prosody check
+    saveBotVoiceGender('female');
     setTtsEngineOverridesForTest({ isNative: false });
     assert.equal(getTtsEngineLabel(), 'Web Speech API');
     const okWebDirect = await speakText('नमस्ते, हिसाब किताब की आवाज़ चालू है');
     assert.equal(okWebDirect, true);
     assert.equal(spokenWeb[spokenWeb.length - 1].lang, 'hi-IN');
-    assert.equal(spokenWeb[spokenWeb.length - 1].rate, 0.94);
+    assert.equal(spokenWeb[spokenWeb.length - 1].pitch, 1.14);
+    assert.equal(spokenWeb[spokenWeb.length - 1].rate, 0.96);
   } finally {
     resetTtsEngineForTest();
     resetBotSpeechForTest();
   }
 });
+
+test('voiceInput uses strict silent headless mode on native Android (popup: false, partialResults: true) and reports mic errors inline', async () => {
+  const {
+    startVoiceRecognition,
+    setVoiceInputOverridesForTest,
+    resetVoiceInputForTest,
+  } = await import('./voiceInput');
+
+  const startCalls: Array<{
+    language?: string;
+    partialResults?: boolean;
+    popup?: boolean;
+    maxResults?: number;
+  }> = [];
+  const listeners = new Map<string, (data: unknown) => void>();
+  let permissionResult: 'granted' | 'denied' = 'granted';
+  let isAvailable = true;
+  let stopCalled = 0;
+
+  setVoiceInputOverridesForTest({
+    isNative: true,
+    nativePlugin: {
+      available: async () => ({ available: isAvailable }),
+      requestPermissions: async () => ({ speechRecognition: permissionResult }),
+      removeAllListeners: async () => {
+        listeners.clear();
+      },
+      addListener: async (eventName, cb) => {
+        listeners.set(eventName, cb);
+        return {
+          remove: async () => {
+            listeners.delete(eventName);
+          },
+        };
+      },
+      start: async (opts) => {
+        startCalls.push(opts);
+        return { matches: [] };
+      },
+      stop: async () => {
+        stopCalled += 1;
+        listeners.get('listeningState')?.({ status: 'stopped' });
+      },
+    },
+  });
+
+  try {
+    // 1. Streaming partialResults + stopped listeningState submits once with popup strictly false
+    const partials: string[] = [];
+    const results: string[] = [];
+    const errors: string[] = [];
+    let endedCount = 0;
+
+    const stopFn = await startVoiceRecognition({
+      language: 'hi-IN',
+      onPartialResult: (p) => partials.push(p),
+      onResult: (r) => results.push(r),
+      onError: (e) => errors.push(e),
+      onEnd: () => {
+        endedCount += 1;
+      },
+    });
+
+    assert.equal(startCalls.length, 1);
+    assert.equal(startCalls[0].popup, false);
+    assert.equal(startCalls[0].partialResults, true);
+    assert.equal(startCalls[0].maxResults, 1);
+    assert.equal(startCalls[0].language, 'hi-IN');
+
+    listeners.get('partialResults')?.({ matches: ['100 ग्राम'] });
+    listeners.get('partialResults')?.({ matches: ['100 ग्राम टमाटर 80 रुपये किलो'] });
+    assert.deepEqual(partials, ['100 ग्राम', '100 ग्राम टमाटर 80 रुपये किलो']);
+
+    stopFn();
+    assert.equal(stopCalled, 1);
+    assert.deepEqual(results, ['100 ग्राम टमाटर 80 रुपये किलो']);
+    assert.equal(endedCount, 1);
+    assert.equal(errors.length, 0);
+
+    // 2. Permission denied shows inline error and NEVER starts popup dialog
+    permissionResult = 'denied';
+    const deniedErrors: string[] = [];
+    await startVoiceRecognition({
+      language: 'hi-IN',
+      onResult: () => {},
+      onError: (e) => deniedErrors.push(e),
+    });
+    assert.equal(startCalls.length, 1); // never called start again
+    assert.equal(deniedErrors.length, 1);
+    assert.match(deniedErrors[0], /permission denied/i);
+
+    // 3. Unavailable speech recognition service reports inline error cleanly
+    permissionResult = 'granted';
+    isAvailable = false;
+    const availErrors: string[] = [];
+    await startVoiceRecognition({
+      language: 'hi-IN',
+      onResult: () => {},
+      onError: (e) => availErrors.push(e),
+    });
+    assert.equal(availErrors.length, 1);
+    assert.match(availErrors[0], /unavailable/i);
+  } finally {
+    resetVoiceInputForTest();
+  }
+});
+
 
 

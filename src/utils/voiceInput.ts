@@ -1,98 +1,223 @@
 import { Capacitor } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 
+export interface NativeSpeechRecognitionPlugin {
+  available(): Promise<{ available: boolean }>;
+  requestPermissions(): Promise<{ speechRecognition: string }>;
+  start(options: {
+    language?: string;
+    maxResults?: number;
+    prompt?: string;
+    partialResults?: boolean;
+    popup?: boolean;
+  }): Promise<{ matches?: string[] } | void>;
+  stop(): Promise<void>;
+  addListener(
+    eventName: 'partialResults' | 'listeningState',
+    listenerFunc: (data: any) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  removeAllListeners?(): Promise<void>;
+}
+
 export interface VoiceListenOptions {
   language?: string;
   onStart?: () => void;
   onPartialResult?: (partialTranscript: string) => void;
   onResult: (transcript: string) => void;
+  onError?: (err: string) => void;
   onFallbackToKeyboard?: () => void;
   onEnd?: () => void;
 }
 
+let testNativePlatformOverride: boolean | null = null;
+let testNativePluginOverride: NativeSpeechRecognitionPlugin | null = null;
+
+function isNativePlatformActive(): boolean {
+  if (testNativePlatformOverride !== null) {
+    return testNativePlatformOverride;
+  }
+  try {
+    return (
+      typeof Capacitor !== 'undefined' &&
+      typeof Capacitor.isNativePlatform === 'function' &&
+      Capacitor.isNativePlatform()
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getNativeSpeechPlugin(): NativeSpeechRecognitionPlugin {
+  return (
+    testNativePluginOverride ||
+    (SpeechRecognition as unknown as NativeSpeechRecognitionPlugin)
+  );
+}
+
+export function setVoiceInputOverridesForTest(overrides: {
+  isNative?: boolean | null;
+  nativePlugin?: NativeSpeechRecognitionPlugin | null;
+}): void {
+  if (overrides.isNative !== undefined) {
+    testNativePlatformOverride = overrides.isNative;
+  }
+  if (overrides.nativePlugin !== undefined) {
+    testNativePluginOverride = overrides.nativePlugin;
+  }
+}
+
+export function resetVoiceInputForTest(): void {
+  testNativePlatformOverride = null;
+  testNativePluginOverride = null;
+}
+
 /**
- * Unified On-Device Voice Recognition helper:
- * - Supports live interim speech preview (onPartialResult) and a 3-second pause tolerance
- *   so users can speak full itemized sentences ("Sharma dukan se 20 kilo shakkar 880 me")
- *   without getting cut off early.
- * - Completely suppresses "Native voice error: 0" warning banners and falls back
- *   to the native phone keyboard mic cleanly.
+ * Unified Silent In-App Voice Recognition helper:
+ * - Native Android APK: strictly uses headless inline SpeechRecognition
+ *   (`popup: false`, `partialResults: true`, `maxResults: 1`) so the black Google
+ *   Voice popup dialog NEVER appears. Streams partial words via `partialResults`
+ *   and auto-submits when `listeningState` becomes `'stopped'` or user taps Stop.
+ * - Never falls back to `popup: true`. Shows clear inline `onError` if mic
+ *   permission is denied or recognition service is unavailable.
  */
 export async function startVoiceRecognition(options: VoiceListenOptions): Promise<() => void> {
   const {
-    language = 'en-IN',
+    language = 'hi-IN',
     onStart,
     onPartialResult,
     onResult,
+    onError,
     onFallbackToKeyboard,
     onEnd,
   } = options;
 
-  if (Capacitor.isNativePlatform()) {
+  if (isNativePlatformActive()) {
+    const plugin = getNativeSpeechPlugin();
+    let latestTranscript = '';
+    let finalized = false;
+    let stopFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const listenerHandles: Array<{ remove: () => Promise<void> }> = [];
+
+    const cleanupListeners = () => {
+      if (stopFallbackTimer) {
+        clearTimeout(stopFallbackTimer);
+        stopFallbackTimer = null;
+      }
+      while (listenerHandles.length > 0) {
+        const handle = listenerHandles.pop();
+        try {
+          void handle?.remove?.().catch(() => {});
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+      try {
+        void plugin.removeAllListeners?.().catch(() => {});
+      } catch {
+        // ignore cleanup failures
+      }
+    };
+
+    const finalize = (rawText?: string) => {
+      if (finalized) return;
+      finalized = true;
+      cleanupListeners();
+      const clean = (rawText ?? latestTranscript).trim();
+      if (clean) {
+        onPartialResult?.(clean);
+        onResult(clean);
+      }
+      onEnd?.();
+    };
+
     try {
-      const { available } = await SpeechRecognition.available();
+      const { available } = await plugin.available();
       if (!available) {
+        onError?.('Voice recognition is unavailable on this device.');
         onFallbackToKeyboard?.();
         onEnd?.();
         return () => {};
       }
 
-      const permStatus = await SpeechRecognition.requestPermissions();
-      if (permStatus.speechRecognition !== 'granted') {
+      const permStatus = await plugin.requestPermissions();
+      if (permStatus?.speechRecognition !== 'granted') {
+        onError?.('Microphone permission denied. Please enable Microphone access in Settings.');
         onFallbackToKeyboard?.();
         onEnd?.();
         return () => {};
       }
+
+      await plugin.removeAllListeners?.().catch(() => {});
+
+      const partialHandle = await plugin.addListener(
+        'partialResults',
+        (data: { matches?: string[] }) => {
+          const partial = data?.matches?.[0]?.trim() || '';
+          if (partial && !finalized) {
+            latestTranscript = partial;
+            onPartialResult?.(partial);
+          }
+        }
+      );
+      listenerHandles.push(partialHandle);
+
+      const stateHandle = await plugin.addListener(
+        'listeningState',
+        (data: { status?: 'started' | 'stopped' }) => {
+          if (data?.status === 'stopped') {
+            finalize(latestTranscript);
+          }
+        }
+      );
+      listenerHandles.push(stateHandle);
 
       onStart?.();
 
-      let matches: string[] | undefined;
+      const startRes = await plugin.start({
+        language,
+        partialResults: true,
+        popup: false,
+        maxResults: 1,
+      });
 
-      try {
-        const resInline = await SpeechRecognition.start({
-          language,
-          maxResults: 3,
-          prompt: 'Speak in Hindi or Hinglish (e.g. "Sharma dukan se 20 kilo shakkar 880 me")',
-          partialResults: false,
-          popup: false,
-        });
-        matches = resInline?.matches;
-      } catch {
-        // Silently suppress OEM Android ROM "Native voice error: 0" and retry with popup dialog
-        const resPopup = await SpeechRecognition.start({
-          language,
-          maxResults: 3,
-          prompt: 'Speak in Hindi or Hinglish (e.g. "Sharma dukan se 20 kilo shakkar 880 me")',
-          partialResults: false,
-          popup: true,
-        });
-        matches = resPopup?.matches;
+      const returnedMatch = (startRes as { matches?: string[] } | void)?.matches?.[0]?.trim();
+      if (returnedMatch && !finalized) {
+        latestTranscript = returnedMatch;
+        onPartialResult?.(returnedMatch);
       }
 
-      const transcript = matches?.[0]?.trim();
-      if (transcript) {
-        onPartialResult?.(transcript);
-        onResult(transcript);
-      } else {
-        onFallbackToKeyboard?.();
-      }
-      onEnd?.();
-    } catch {
-      // Never show "Native voice error: 0" banners; cleanly focus keyboard mic input
+      return () => {
+        void plugin.stop().catch(() => {});
+        if (!finalized) {
+          if (stopFallbackTimer) clearTimeout(stopFallbackTimer);
+          stopFallbackTimer = setTimeout(() => {
+            finalize(latestTranscript);
+          }, 200);
+        }
+      };
+    } catch (err: unknown) {
+      cleanupListeners();
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+          ? err
+          : 'Silent voice recognition could not start on this device.';
+      onError?.(errMsg);
       onFallbackToKeyboard?.();
       onEnd?.();
+      return () => {};
     }
-
-    return () => {
-      SpeechRecognition.stop().catch(() => {});
-    };
   }
 
   // Web Browser Speech Recognition (Desktop / Mobile Chrome) with 3-second pause tolerance
   const WebSpeechRecognition =
-    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    typeof window !== 'undefined'
+      ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+      : null;
 
   if (!WebSpeechRecognition) {
+    onError?.('Voice recognition is not supported in this browser.');
     onFallbackToKeyboard?.();
     onEnd?.();
     return () => {};
@@ -152,11 +277,14 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       }, 3000);
     };
 
-    recognition.onerror = () => {
+    recognition.onerror = (ev: any) => {
       if (pauseTimer) clearTimeout(pauseTimer);
       if (accumulatedTranscript.trim()) {
         finalizeSpeech();
       } else {
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          onError?.('Microphone permission denied. Please enable Microphone access.');
+        }
         onFallbackToKeyboard?.();
         onEnd?.();
       }
@@ -176,11 +304,18 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
     return () => {
       if (pauseTimer) clearTimeout(pauseTimer);
-      finalized = true;
-      try {
-        recognition.stop();
-      } catch {
-        // ignore
+      if (!finalized) {
+        if (accumulatedTranscript.trim()) {
+          finalizeSpeech();
+        } else {
+          finalized = true;
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
+          }
+          onEnd?.();
+        }
       }
     };
   } catch {
