@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, User, Mic, MicOff, Palette, Volume2, VolumeX } from 'lucide-react';
-import { Wallet, Category, Transaction, Workspace, Language, TransactionType } from '../types';
+import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
@@ -15,6 +15,7 @@ import {
 import {
   FAST_BOT_SYSTEM_PROMPT,
   routeLayer1Local,
+  parseLocalShopEntry,
   stripCmdTagForDisplay,
   parseCmdEndTag,
   buildCompactFastAiContext,
@@ -288,11 +289,24 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     }
   };
 
+  const normalizeTxUnit = (rawUnit?: unknown): ItemUnit => {
+    const u = String(rawUnit || '').trim().toLowerCase();
+    if (u === 'kg') return 'kg';
+    if (u === 'gm') return 'gm';
+    if (u === 'ltr' || u === 'l') return 'ltr';
+    if (u === 'ml') return 'ml';
+    if (u === 'bag') return 'bag';
+    return 'pcs';
+  };
+
   const createAndSaveEntry = (params: {
     txType: TransactionType;
     amount: number;
     label: string;
     paymentMode: 'CASH' | 'UPI';
+    quantity?: number;
+    unit?: string;
+    rate?: number;
     shopName?: string;
     rawNote: string;
     isVoice?: boolean;
@@ -308,10 +322,15 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     const isUdhaar =
       params.txType === 'UDHAAR_GIVEN' || params.txType === 'UDHAAR_TAKEN';
 
+    const cleanAmount = Number(params.amount.toFixed(2));
+    const cleanQty = params.quantity && params.quantity > 0 ? params.quantity : 1;
+    const cleanUnit = normalizeTxUnit(params.unit);
+    const cleanRate = params.rate && params.rate > 0 ? Number(params.rate.toFixed(2)) : cleanAmount;
+
     const newTx: Transaction = {
       id: `tx-fast-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       workspaceId: workspace.id,
-      amount: Math.round(params.amount),
+      amount: cleanAmount,
       type: params.txType,
       timestamp: Date.now(),
       walletId: chosenWallet?.id || 'w-cash',
@@ -319,9 +338,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       vendor: params.label,
       shopName: params.shopName || undefined,
       itemName: isUdhaar ? undefined : params.label,
-      quantity: isUdhaar ? undefined : 1,
-      unit: isUdhaar ? undefined : 'pcs',
-      rate: isUdhaar ? undefined : Math.round(params.amount),
+      quantity: isUdhaar ? undefined : cleanQty,
+      unit: isUdhaar ? undefined : cleanUnit,
+      rate: isUdhaar ? undefined : cleanRate,
       note: params.rawNote,
       isVoiceLogged: Boolean(params.isVoice),
       isSmsParsed: false,
@@ -444,6 +463,34 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         lower
       );
 
+    const shopEntry = parseLocalShopEntry(trimmed);
+    if (shopEntry.status === 'incomplete' && shopEntry.missingReason) {
+      return { reply: shopEntry.missingReason };
+    }
+    if (shopEntry.status === 'valid' && shopEntry.amount && shopEntry.itemName) {
+      const mode: 'CASH' | 'UPI' = shopEntry.paymentMode === 'upi' ? 'UPI' : 'CASH';
+      const created = createAndSaveEntry({
+        txType: 'EXPENSE',
+        amount: shopEntry.amount,
+        label: shopEntry.itemName,
+        paymentMode: mode,
+        quantity: shopEntry.quantity,
+        unit: shopEntry.unit,
+        rate: shopEntry.rate,
+        rawNote: trimmed,
+      });
+      if (created) {
+        const hasQtyUnit = !(shopEntry.quantity === 1 && shopEntry.unit === 'Pcs');
+        const qtyStr = hasQtyUnit ? ` (${shopEntry.quantity} ${shopEntry.unit})` : '';
+        return {
+          reply: `✅ ${formatIndianCurrency(created.amount)} ${shopEntry.itemName}${qtyStr} (${
+            mode === 'UPI' ? 'UPI' : 'Cash'
+          }) जुड़ गया`,
+          undoTx: { id: created.id, label: `₹${created.amount} ${shopEntry.itemName}` },
+        };
+      }
+    }
+
     const parsed = parseHinglishText(trimmed);
     if (!isQuestion && parsed.amount && parsed.amount > 0 && (hasActionVerb || parsed.confidence >= 0.7)) {
       const label =
@@ -535,6 +582,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
           amount: amt,
           label,
           paymentMode: mode,
+          quantity: typeof p.quantity === 'number' ? p.quantity : undefined,
+          unit: typeof p.unit === 'string' ? p.unit : undefined,
+          rate: typeof p.rate === 'number' ? p.rate : undefined,
           rawNote: clean,
           isVoice,
         });

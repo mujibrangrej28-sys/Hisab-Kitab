@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, User, Mic, MicOff, Palette } from 'lucide-react';
-import { Wallet, Category, Transaction, Workspace, Language, TransactionType } from '../types';
+import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
@@ -183,11 +183,24 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 
   if (!isOpen) return null;
 
+  const normalizeTxUnit = (rawUnit?: unknown): ItemUnit => {
+    const u = String(rawUnit || '').trim().toLowerCase();
+    if (u === 'kg') return 'kg';
+    if (u === 'gm') return 'gm';
+    if (u === 'ltr' || u === 'l') return 'ltr';
+    if (u === 'ml') return 'ml';
+    if (u === 'bag') return 'bag';
+    return 'pcs';
+  };
+
   const createAndSaveEntry = (params: {
     txType: TransactionType;
     amount: number;
     label: string;
     paymentMode: 'CASH' | 'UPI';
+    quantity?: number;
+    unit?: string;
+    rate?: number;
     shopName?: string;
     rawNote: string;
     isVoice?: boolean;
@@ -203,10 +216,15 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     const isUdhaar =
       params.txType === 'UDHAAR_GIVEN' || params.txType === 'UDHAAR_TAKEN';
 
+    const cleanAmount = Number(params.amount.toFixed(2));
+    const cleanQty = params.quantity && params.quantity > 0 ? params.quantity : 1;
+    const cleanUnit = normalizeTxUnit(params.unit);
+    const cleanRate = params.rate && params.rate > 0 ? Number(params.rate.toFixed(2)) : cleanAmount;
+
     const newTx: Transaction = {
       id: `tx-fast-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       workspaceId: workspace.id,
-      amount: Math.round(params.amount),
+      amount: cleanAmount,
       type: params.txType,
       timestamp: Date.now(),
       walletId: chosenWallet?.id || 'w-cash',
@@ -214,9 +232,9 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       vendor: params.label,
       shopName: params.shopName || undefined,
       itemName: isUdhaar ? undefined : params.label,
-      quantity: isUdhaar ? undefined : 1,
-      unit: isUdhaar ? undefined : 'pcs',
-      rate: isUdhaar ? undefined : Math.round(params.amount),
+      quantity: isUdhaar ? undefined : cleanQty,
+      unit: isUdhaar ? undefined : cleanUnit,
+      rate: isUdhaar ? undefined : cleanRate,
       note: params.rawNote,
       isVoiceLogged: Boolean(params.isVoice),
       isSmsParsed: false,
@@ -423,6 +441,9 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           amount: amt,
           label,
           paymentMode: mode,
+          quantity: typeof p.quantity === 'number' ? p.quantity : undefined,
+          unit: typeof p.unit === 'string' ? p.unit : undefined,
+          rate: typeof p.rate === 'number' ? p.rate : undefined,
           rawNote: clean,
           isVoice,
         });

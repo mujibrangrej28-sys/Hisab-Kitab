@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   FAST_BOT_SYSTEM_PROMPT,
   routeLayer1Local,
+  parseLocalShopEntry,
   stripCmdTagForDisplay,
   parseCmdEndTag,
   buildCompactFastAiContext,
@@ -272,6 +273,87 @@ test('Layer 1 instant simple entry logs Cash & UPI directly and falls back on co
     now,
   });
   assert.equal(settleQuery.handled, false);
+});
+
+test('parseLocalShopEntry and routeLayer1Local prevent saving "8 ग्राम" as ₹8 and compute qty/rate entries accurately', () => {
+  // 1. Incomplete unit-only input -> NEVER saves -₹8
+  const incompleteGram = parseLocalShopEntry('8 ग्राम');
+  assert.equal(incompleteGram.status, 'incomplete');
+  assert.match(incompleteGram.missingReason || '', /8 gm/);
+
+  const routeIncomplete = routeLayer1Local({
+    query: '8 ग्राम',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routeIncomplete.handled, true);
+  assert.equal(routeIncomplete.action, undefined);
+  assert.match(routeIncomplete.reply, /कीमत नहीं मिली/);
+
+  // 2. "10 किलो आलू 500" -> qty=10 kg, amount=500, rate=50
+  const potato = parseLocalShopEntry('10 किलो आलू 500');
+  assert.equal(potato.status, 'valid');
+  assert.equal(potato.itemName, 'आलू');
+  assert.equal(potato.quantity, 10);
+  assert.equal(potato.unit, 'kg');
+  assert.equal(potato.amount, 500);
+  assert.equal(potato.rate, 50);
+
+  const routePotato = routeLayer1Local({
+    query: '10 किलो आलू 500',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routePotato.handled, true);
+  assert.equal(routePotato.action?.type, 'ADD_ENTRY');
+  assert.equal(routePotato.action?.payload?.amount, 500);
+  assert.equal(routePotato.action?.payload?.quantity, 10);
+  assert.equal(routePotato.action?.payload?.unit, 'kg');
+  assert.equal(routePotato.action?.payload?.rate, 50);
+
+  // 3. "100 ग्राम टमाटर ₹80 किलो" -> qty=100 gm, rate=80/kg, amount=₹8
+  const tomato = parseLocalShopEntry('100 ग्राम टमाटर ₹80 किलो');
+  assert.equal(tomato.status, 'valid');
+  assert.equal(tomato.itemName, 'टमाटर');
+  assert.equal(tomato.quantity, 100);
+  assert.equal(tomato.unit, 'gm');
+  assert.equal(tomato.rate, 80);
+  assert.equal(tomato.amount, 8);
+
+  const routeTomato = routeLayer1Local({
+    query: '100 ग्राम टमाटर ₹80 किलो',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routeTomato.handled, true);
+  assert.equal(routeTomato.action?.type, 'ADD_ENTRY');
+  assert.equal(routeTomato.action?.payload?.amount, 8);
+  assert.equal(routeTomato.action?.payload?.quantity, 100);
+  assert.equal(routeTomato.action?.payload?.unit, 'gm');
+  assert.equal(routeTomato.action?.payload?.rate, 80);
+
+  // 4. Amount without item name -> incomplete
+  const noItem = parseLocalShopEntry('₹100');
+  assert.equal(noItem.status, 'incomplete');
+  assert.match(noItem.missingReason || '', /सामान का नाम नहीं मिला/);
 });
 
 test('Layer 2 system prompt is <120 words and compact context limits to last 8 transactions', () => {

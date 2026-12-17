@@ -67,20 +67,164 @@ Payloads:
 - CHANGE_SETTING: {setting:"lang"|"appMode", value:"hi"|"en"|"SIMPLE"|"PROFESSIONAL"}
 - OPEN_SCANNER: {}`;
 
-function normalizeHindiNumbers(str: string): string {
-  const map: Record<string, string> = {
-    '०': '0',
-    '१': '1',
-    '२': '2',
-    '३': '3',
-    '४': '4',
-    '५': '5',
-    '६': '6',
-    '७': '7',
-    '८': '8',
-    '९': '9',
+export interface ParsedVoiceEntry {
+  status: 'valid' | 'incomplete' | 'not_entry';
+  itemName?: string;
+  quantity?: number;
+  unit?: string;
+  amount?: number;
+  rate?: number;
+  paymentMode?: 'cash' | 'upi';
+  missingReason?: string;
+}
+
+const UNIT_MAP: Record<string, string> = {
+  'किलोग्राम': 'kg', 'किलो': 'kg', 'किग्रा': 'kg', 'kgs': 'kg', 'kg': 'kg', 'kilo': 'kg',
+  'ग्राम': 'gm', 'ग्रा': 'gm', 'grams': 'gm', 'gram': 'gm', 'gms': 'gm', 'gm': 'gm', 'g': 'gm',
+  'लीटर': 'Ltr', 'लिटर': 'Ltr', 'litre': 'Ltr', 'liter': 'Ltr', 'ltr': 'Ltr', 'l': 'Ltr',
+  'मिलीलीटर': 'ml', 'मिली': 'ml', 'ml': 'ml',
+  'पीस': 'Pcs', 'नग': 'Pcs', 'piece': 'Pcs', 'pcs': 'Pcs', 'pc': 'Pcs',
+  'पैकेट': 'Pkt', 'packet': 'Pkt', 'pkt': 'Pkt',
+  'बोरी': 'Bag', 'बैग': 'Bag', 'bag': 'Bag',
+  'दर्जन': 'Dozen', 'dozen': 'Dozen'
+};
+
+const UNIT_PATTERN = Object.keys(UNIT_MAP)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
+function normalizeHindiNumbers(input: string): string {
+  const devMap: Record<string, string> = {
+    '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
+    '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
   };
-  return str.replace(/[०-९]/g, (c) => map[c] ?? c);
+  return String(input || '')
+    .replace(/[०-९]/g, (d) => devMap[d] || d)
+    .replace(/(\d+)\s*½/g, '$1.5')
+    .replace(/½/g, '0.5')
+    .replace(/(?:^|\s)आधा(?=\s|$)/g, ' 0.5')
+    .replace(/(?:^|\s)डेढ़(?=\s|$)/g, ' 1.5')
+    .replace(/(?:^|\s)ढाई(?=\s|$)/g, ' 2.5')
+    .trim();
+}
+
+export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
+  const text = normalizeHindiNumbers(rawInput);
+  if (!text) return { status: 'not_entry' };
+
+  // 1. Do not intercept questions, navigation, Udhaar, or income commands
+  const nonEntryPattern = /(बताओ|कितना|कितने|क्या|कहाँ|कब|दिखाओ|खोलो|बैलेंस|balance|total|today|आज का|महीने|हफ्ते|उधार|udhaar|udhar|सेटेल|settle|माफ|हटाओ|डिलीट|delete|स्कैन|scan|आए|मिले|सैलरी|salary|income|received|वापस|wapas|क्यों|why|compare)/i;
+  if (nonEntryPattern.test(text)) {
+    return { status: 'not_entry' };
+  }
+
+  let working = ` ${text} `;
+
+  // 2. Extract Payment Mode
+  let paymentMode: 'cash' | 'upi' = 'cash';
+  if (/(?:^|\s)(upi|यूपीआई|ऑनलाइन|online|bank|बैंक|फोनपे|phonepe|gpay|paytm)(?=\s|$|[.,!?])/i.test(working)) {
+    paymentMode = 'upi';
+    working = working.replace(/(?:^|\s)(upi|यूपीआई|ऑनलाइन|online|bank|बैंक|फोनपे|phonepe|gpay|paytm)(?=\s|$|[.,!?])/gi, ' ');
+  } else {
+    working = working.replace(/(?:^|\s)(cash|कैश|नकद|नगद|रोकड़ा|rokda|nakad)(?=\s|$|[.,!?])/gi, ' ');
+  }
+
+  // 3. Extract EXPLICIT per-unit rate first (e.g., "₹80 किलो", "80 रुपये किलो", "80/kg", "80 के भाव")
+  let explicitRate: number | undefined;
+  const rateUnitPattern = '(किलोग्राम|किलो|किग्रा|kg|kilo|लीटर|लिटर|ltr|litre|liter|दर्जन|dozen|पीस|pcs)';
+  const explicitRateRegex = new RegExp(
+    `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per)?\\s*${rateUnitPattern})|(?:(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/)?\\s*${rateUnitPattern})|(?:(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr))`,
+    'i'
+  );
+  const rateMatch = working.match(explicitRateRegex);
+  if (rateMatch) {
+    const rNum = rateMatch[1] || rateMatch[3] || rateMatch[5];
+    if (rNum) {
+      explicitRate = parseFloat(rNum);
+      working = working.replace(rateMatch[0], ' ');
+    }
+  }
+
+  // 4. CRITICAL: Extract Quantity + Unit BEFORE extracting total rupee amount
+  let quantity = 1;
+  let unit = 'Pcs';
+  let hasQtyUnit = false;
+
+  const qtyUnitRegex = new RegExp(
+    `(?:^|\\s)(\\d+(?:\\.\\d+)?)\\s*(${UNIT_PATTERN})(?=\\s|$|[.,!?])`,
+    'i'
+  );
+  const qtyMatch = working.match(qtyUnitRegex);
+  if (qtyMatch) {
+    quantity = parseFloat(qtyMatch[1]);
+    unit = UNIT_MAP[qtyMatch[2].toLowerCase()] || qtyMatch[2];
+    hasQtyUnit = true;
+    working = working.replace(qtyMatch[0], ' ');
+  }
+
+  // 5. Compute Amount from explicit rate OR extract remaining Rupee Amount
+  let amount: number | undefined;
+  const effectiveQty = (unit === 'gm' || unit === 'ml') ? quantity / 1000 : quantity;
+
+  if (explicitRate && explicitRate > 0) {
+    amount = hasQtyUnit
+      ? Number((explicitRate * effectiveQty).toFixed(2))
+      : explicitRate;
+  } else {
+    const amountRegex = /(?:₹|rs\.?|inr)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:रुपये|रुपए|रूपये|रुपया|rs\.?|₹)?/i;
+    const amtMatch = working.match(amountRegex);
+    if (amtMatch) {
+      const rawNum = amtMatch[1] || amtMatch[2];
+      if (rawNum) {
+        amount = parseFloat(rawNum);
+        working = working.replace(amtMatch[0], ' ');
+      }
+    }
+  }
+
+  // 6. Clean remaining text for Item Name
+  const fillerWords = /(?:^|\s)(का|की|के|को|में|से|पर|के लिए|रुपये|रुपए|रूपये|रुपया|भाव|रेट|rs\.?|₹|लिखो|लिख दो|जोड़ो|जोड़ दो|डालो|ऐड करो|खर्च|add|paid|spent|for|of)(?=\s|$|[.,!?])/gi;
+  const itemName = working
+    .replace(fillerWords, ' ')
+    .replace(/[₹,.:;!?-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // 7. Strict Guards (NEVER save "₹8 ग्राम" or unit words as items)
+  const isOnlyUnitWord = itemName !== '' && Boolean(UNIT_MAP[itemName.toLowerCase()]);
+
+  if (hasQtyUnit && (!amount || amount <= 0)) {
+    const label = itemName && !isOnlyUnitWord ? `${itemName} (${quantity} ${unit})` : `${quantity} ${unit}`;
+    return {
+      status: 'incomplete',
+      missingReason: `⚠️ "${label}" की कीमत नहीं मिली। कृपया रुपये भी बताएं — जैसे: "10 किलो आलू 500 रुपये"`
+    };
+  }
+
+  if (!amount || amount <= 0) {
+    return { status: 'not_entry' };
+  }
+
+  if (!itemName || isOnlyUnitWord) {
+    return {
+      status: 'incomplete',
+      missingReason: `⚠️ ₹${amount} के लिए सामान का नाम नहीं मिला। कृपया नाम भी बताएं — जैसे: "₹${amount} चाय"`
+    };
+  }
+
+  const finalRate = explicitRate
+    ? explicitRate
+    : (effectiveQty > 0 ? Number((amount / effectiveQty).toFixed(2)) : amount);
+
+  return {
+    status: 'valid',
+    itemName,
+    quantity,
+    unit,
+    amount: Number(amount.toFixed(2)),
+    rate: finalRate,
+    paymentMode
+  };
 }
 
 /**
@@ -179,66 +323,45 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
     return { handled: true, reply };
   }
 
-  // 2. Instant Simple Entry: `<amount> <item> [cash|कैश|upi|ऑनलाइन]`
-  const hasUdhaarOrIncomeOrCmdWords =
-    /(उधार|udhaar|udhar|सेटेल|settle|माफ|delete|हटा|mitao|remove|salary|सैलरी|income|आमदनी|मिला|wapas|वापस|space|स्पेस|change|switch|\?|कितना|kitna|क्या|kya|क्यों|why|compare)/i.test(
-      lower
-    );
+  // 2. Instant Simple & Qty/Rate Entry via unit-first & rate-first parser (`parseLocalShopEntry`)
+  const hasQuestionOrCmdWords =
+    /(\?|space|स्पेस|change|switch)/i.test(lower);
 
-  if (!hasUdhaarOrIncomeOrCmdWords && hasDigits) {
-    let matchedAmount: number | null = null;
-    let rawDesc = '';
-    let explicitPayment: 'CASH' | 'UPI' | null = null;
-
-    // Pattern A: "150 दूध कैश" / "₹100 चाय कैश" / "50 chai upi"
-    const mStart = raw.match(
-      /^[₹]?\s*(\d+(?:\.\d{1,2})?)\s*(?:₹|rs\.?|inr|रुपये|रुपए|rupaye)?\s+(.+)$/i
-    );
-    if (mStart) {
-      matchedAmount = Math.round(Number(mStart[1]));
-      rawDesc = mStart[2].trim();
-    } else {
-      // Pattern B: "दूध 150 कैश" / "chai 50 upi"
-      const mEnd = raw.match(
-        /^([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s]{1,28}?)\s+[₹]?\s*(\d+(?:\.\d{1,2})?)(?:\s*(?:₹|rs\.?|रुपये|rupaye))?(?:\s+(cash|कैश|नकद|rokda|upi|gpay|phonepe|paytm|online|ऑनलाइन|बैंक|bank))?$/i
-      );
-      if (mEnd) {
-        matchedAmount = Math.round(Number(mEnd[2]));
-        rawDesc = [mEnd[1], mEnd[3]].filter(Boolean).join(' ').trim();
-      }
+  if (!hasQuestionOrCmdWords && hasDigits) {
+    const parsed = parseLocalShopEntry(raw);
+    if (parsed.status === 'incomplete' && parsed.missingReason) {
+      return {
+        handled: true,
+        reply: parsed.missingReason,
+      };
     }
 
-    if (matchedAmount && matchedAmount > 0 && rawDesc) {
-      if (/\b(upi|gpay|phonepe|paytm|online|bank)\b|(ऑनलाइन|बैंक|यूपीआई)/i.test(rawDesc)) {
-        explicitPayment = 'UPI';
-      } else if (/\b(cash|rokda|nakad)\b|(कैश|नकद)/i.test(rawDesc)) {
-        explicitPayment = 'CASH';
-      }
-
-      const cleanedItem = rawDesc
-        .replace(
-          /\b(cash|rokda|nakad|upi|gpay|phonepe|paytm|online|bank|rs\.?|inr|rupaye)\b/gi,
-          ' '
-        )
-        .replace(/(कैश|नकद|ऑनलाइन|बैंक|यूपीआई|रुपये|रुपए|के|का|की|में)/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      // Only treat as a crisp instant simple entry if item name is 1-4 words (complex multi-item sentences go to Layer 2 AI)
-      const wordCount = cleanedItem ? cleanedItem.split(/\s+/).length : 0;
-      if (cleanedItem && wordCount >= 1 && wordCount <= 4) {
-        const paymentMode: 'CASH' | 'UPI' = explicitPayment || 'CASH';
+    if (
+      parsed.status === 'valid' &&
+      parsed.amount &&
+      parsed.amount > 0 &&
+      parsed.itemName
+    ) {
+      const wordCount = parsed.itemName.split(/\s+/).length;
+      if (wordCount <= 5) {
+        const paymentMode: 'CASH' | 'UPI' =
+          parsed.paymentMode === 'upi' ? 'UPI' : 'CASH';
         const modeLabel = paymentMode === 'UPI' ? 'UPI' : 'Cash';
+        const hasQtyUnit = !(parsed.quantity === 1 && parsed.unit === 'Pcs');
+        const qtyLabel = hasQtyUnit ? ` (${parsed.quantity} ${parsed.unit} · ${modeLabel})` : ` (${modeLabel})`;
         return {
           handled: true,
-          reply: `✅ ₹${matchedAmount} ${cleanedItem} (${modeLabel}) जुड़ गया`,
+          reply: `✅ ₹${parsed.amount} ${parsed.itemName}${qtyLabel} जुड़ गया`,
           undoable: true,
           action: {
             type: 'ADD_ENTRY',
             payload: {
               txType: 'EXPENSE',
-              amount: matchedAmount,
-              itemName: cleanedItem,
+              amount: parsed.amount,
+              itemName: parsed.itemName,
+              quantity: parsed.quantity,
+              unit: parsed.unit,
+              rate: parsed.rate,
               paymentMode,
             },
           },
