@@ -66,8 +66,13 @@ export function cleanTextForSpeech(rawText: string): string {
     .replace(/₹/g, ` ${rupeeWord} `)
     .replace(/\b(?:Rs\.?|INR)\b/gi, ` ${rupeeWord} `);
 
-  // 4. Normalize separators & slashes so TTS pauses naturally
+  // 4. Normalize per-unit rates, math operators, separators & slashes so TTS pauses naturally
   text = text
+    .replace(/\/kg\b/gi, isHindiContext ? ' प्रति किलो ' : ' per kg ')
+    .replace(/\/ltr\b/gi, isHindiContext ? ' प्रति लीटर ' : ' per litre ')
+    .replace(/×/g, isHindiContext ? ' गुणा ' : ' times ')
+    .replace(/÷/g, isHindiContext ? ' भाग ' : ' divided by ')
+    .replace(/=/g, isHindiContext ? ' बराबर ' : ' equals ')
     .replace(/\//g, isHindiContext ? ' या ' : ' or ')
     .replace(/[·•—–|]/g, ', ');
 

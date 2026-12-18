@@ -29,6 +29,8 @@ const STORAGE_KEYS = {
   APP_MODE: 'hisab_app_mode',
   LEGACY_APP_MODE: 'hisab_kitab_app_mode_v3',
   LANGUAGE: 'hisab_kitab_language_v3',
+  DRIVE_DIRTY: 'hisab_drive_dirty',
+  LOCAL_UPDATED_AT: 'hisab_local_updated_at',
 };
 
 const LEGACY_KEYS = [
@@ -86,6 +88,22 @@ const safeStorage = {
     memoryStore.delete(key);
   },
 };
+
+let suppressDirtyFlag = false;
+
+function markLocalStorageDirty(): void {
+  if (suppressDirtyFlag) return;
+  const iso = new Date().toISOString();
+  safeStorage.setItem(STORAGE_KEYS.DRIVE_DIRTY, 'true');
+  safeStorage.setItem(STORAGE_KEYS.LOCAL_UPDATED_AT, iso);
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('hisab:local-data-dirty', { detail: { updatedAt: iso } }));
+    }
+  } catch {
+    // ignore in non-DOM test environments
+  }
+}
 
 export function createDefaultWalletsForWorkspace(workspaceId: string, prefix: string): Wallet[] {
   const now = Date.now();
@@ -339,14 +357,19 @@ export class LocalStorageDB {
       safeStorage.removeItem(legacyKey);
     });
 
-    this.saveWorkspaces(INITIAL_WORKSPACES);
-    this.saveWallets(INITIAL_WALLETS.map((w) => ({ ...w, initialBalance: 0 })));
-    this.saveMembers(INITIAL_MEMBERS);
-    this.saveCategories(INITIAL_CATEGORIES);
-    this.saveTransactions([]);
-    this.saveSubscriptions([]);
-    safeStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, 'ws-personal');
-    safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+    suppressDirtyFlag = true;
+    try {
+      this.saveWorkspaces(INITIAL_WORKSPACES);
+      this.saveWallets(INITIAL_WALLETS.map((w) => ({ ...w, initialBalance: 0 })));
+      this.saveMembers(INITIAL_MEMBERS);
+      this.saveCategories(INITIAL_CATEGORIES);
+      this.saveTransactions([]);
+      this.saveSubscriptions([]);
+      safeStorage.setItem(STORAGE_KEYS.ACTIVE_WORKSPACE_ID, 'ws-personal');
+      safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+    } finally {
+      suppressDirtyFlag = false;
+    }
     return true;
   }
 
@@ -398,6 +421,7 @@ export class LocalStorageDB {
 
   static saveWorkspaces(list: Workspace[]) {
     safeStorage.setItem(STORAGE_KEYS.WORKSPACES, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static getActiveWorkspaceId(): string {
@@ -517,6 +541,7 @@ export class LocalStorageDB {
 
   static saveWallets(list: Wallet[]) {
     safeStorage.setItem(STORAGE_KEYS.WALLETS, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static addWallet(wallet: Wallet): Wallet {
@@ -639,6 +664,7 @@ export class LocalStorageDB {
 
   static saveMembers(list: Member[]) {
     safeStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static getCategories(workspaceId?: string): Category[] {
@@ -660,6 +686,7 @@ export class LocalStorageDB {
 
   static saveCategories(list: Category[]) {
     safeStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static addCategory(category: Category): Category {
@@ -689,6 +716,7 @@ export class LocalStorageDB {
 
   static saveTransactions(list: Transaction[]) {
     safeStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static addTransaction(tx: Transaction) {
@@ -758,6 +786,7 @@ export class LocalStorageDB {
 
   static saveSubscriptions(list: Subscription[]) {
     safeStorage.setItem(STORAGE_KEYS.SUBSCRIPTIONS, JSON.stringify(list));
+    markLocalStorageDirty();
   }
 
   static getAppPin(): string {
@@ -868,13 +897,18 @@ export class LocalStorageDB {
     try {
       const data = JSON.parse(jsonString);
       if (data.transactions && Array.isArray(data.transactions)) {
-        if (data.workspaces) this.saveWorkspaces(data.workspaces);
-        if (data.wallets) this.saveWallets(data.wallets);
-        if (data.members) this.saveMembers(data.members);
-        if (data.categories) this.saveCategories(data.categories);
-        if (data.transactions) this.saveTransactions(data.transactions);
-        if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
-        safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+        suppressDirtyFlag = true;
+        try {
+          if (data.workspaces) this.saveWorkspaces(data.workspaces);
+          if (data.wallets) this.saveWallets(data.wallets);
+          if (data.members) this.saveMembers(data.members);
+          if (data.categories) this.saveCategories(data.categories);
+          if (data.transactions) this.saveTransactions(data.transactions);
+          if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
+          safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+        } finally {
+          suppressDirtyFlag = false;
+        }
         return true;
       }
       return false;
@@ -898,13 +932,18 @@ export class LocalStorageDB {
 
   static importDatabaseState(data: any): boolean {
     if (data && data.transactions && Array.isArray(data.transactions)) {
-      if (data.workspaces) this.saveWorkspaces(data.workspaces);
-      if (data.wallets) this.saveWallets(data.wallets);
-      if (data.members) this.saveMembers(data.members);
-      if (data.categories) this.saveCategories(data.categories);
-      if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
-      this.saveTransactions(data.transactions);
-      safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+      suppressDirtyFlag = true;
+      try {
+        if (data.workspaces) this.saveWorkspaces(data.workspaces);
+        if (data.wallets) this.saveWallets(data.wallets);
+        if (data.members) this.saveMembers(data.members);
+        if (data.categories) this.saveCategories(data.categories);
+        if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
+        this.saveTransactions(data.transactions);
+        safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
+      } finally {
+        suppressDirtyFlag = false;
+      }
       return true;
     }
     return false;

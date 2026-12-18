@@ -32,6 +32,7 @@ import {
   findPreviousItemRate,
 } from '../utils/localHisabAI';
 import { recalcItemLine } from '../utils/coreFixes';
+import { DigitalCalculatorIcon } from './DigitalCalculatorIcon';
 
 const CUSTOM_OPTION_VALUE = '__CUSTOM__';
 
@@ -67,6 +68,8 @@ interface QuickAddModalProps {
   onDeleteTransaction?: (id: string) => void;
   onCreateCustomWallet: (name: string) => Wallet;
   onCreateCustomCategory: (name: string, type: TransactionType) => Category;
+  onOpenCalculator?: (currentAmountExpr: string) => void;
+  externalCalcPrice?: { amount: number; seq: number } | null;
 }
 
 export const QuickAddModal: React.FC<QuickAddModalProps> = ({
@@ -85,6 +88,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   onDeleteTransaction,
   onCreateCustomWallet,
   onCreateCustomCategory,
+  onOpenCalculator,
+  externalCalcPrice,
 }) => {
   const isHi = lang === 'hi';
 
@@ -153,12 +158,17 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     );
   };
 
+  const latestListsRef = React.useRef({ wallets, categories, members });
+  latestListsRef.current = { wallets, categories, members };
+
   useEffect(() => {
     setShowDeleteConfirm(false);
     if (!isOpen) {
       setFormError(null);
       return;
     }
+    const { wallets: curWallets, categories: curCategories, members: curMembers } =
+      latestListsRef.current;
 
     if (editingTransaction) {
       const editTab =
@@ -208,16 +218,16 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       setNote(editingTransaction.note || '');
       setDatePreset('CUSTOM');
       setCustomDateStr(new Date(editingTransaction.timestamp).toISOString().split('T')[0]);
-      setSelectedWalletId(editingTransaction.walletId || getFallbackWalletId(wallets));
+      setSelectedWalletId(editingTransaction.walletId || getFallbackWalletId(curWallets));
       setDestinationWalletId(
-        editingTransaction.destinationWalletId || wallets[1]?.id || wallets[0]?.id || ''
+        editingTransaction.destinationWalletId || curWallets[1]?.id || curWallets[0]?.id || ''
       );
       setSelectedCategoryId(
-        editingTransaction.categoryId || getFallbackCategoryId(categories, editTab)
+        editingTransaction.categoryId || getFallbackCategoryId(curCategories, editTab)
       );
       setSelectedPaidById(
         editingTransaction.paidByMemberId ||
-          (members.find((m) => m.isSelf) || members[0])?.id ||
+          (curMembers.find((m) => m.isSelf) || curMembers[0])?.id ||
           ''
       );
       setSelectedBoughtForId(editingTransaction.boughtForMemberId || '');
@@ -253,12 +263,12 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       setNote(initialPrefill.note || '');
       setDatePreset('TODAY');
       setCustomDateStr(new Date().toISOString().split('T')[0]);
-      setSelectedWalletId(initialPrefill.walletId || getFallbackWalletId(wallets));
+      setSelectedWalletId(initialPrefill.walletId || getFallbackWalletId(curWallets));
       setDestinationWalletId(
-        initialPrefill.destinationWalletId || wallets[1]?.id || wallets[0]?.id || ''
+        initialPrefill.destinationWalletId || curWallets[1]?.id || curWallets[0]?.id || ''
       );
       setSelectedCategoryId(
-        initialPrefill.categoryId || getFallbackCategoryId(categories, preTab)
+        initialPrefill.categoryId || getFallbackCategoryId(curCategories, preTab)
       );
       return;
     }
@@ -281,13 +291,31 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setDatePreset('TODAY');
     setCustomDateStr(new Date().toISOString().split('T')[0]);
     setSelectedWalletId((prev) =>
-      prev && wallets.some((w) => w.id === prev) ? prev : getFallbackWalletId(wallets)
+      prev && curWallets.some((w) => w.id === prev) ? prev : getFallbackWalletId(curWallets)
     );
-    setDestinationWalletId(wallets[1]?.id || wallets[0]?.id || '');
-    setSelectedCategoryId(getFallbackCategoryId(categories, 'EXPENSE'));
-    setSelectedPaidById((members.find((m) => m.isSelf) || members[0])?.id || '');
+    setDestinationWalletId(curWallets[1]?.id || curWallets[0]?.id || '');
+    setSelectedCategoryId(getFallbackCategoryId(curCategories, 'EXPENSE'));
+    setSelectedPaidById((curMembers.find((m) => m.isSelf) || curMembers[0])?.id || '');
     setSelectedBoughtForId('');
-  }, [isOpen, editingTransaction, initialPrefill, wallets, categories, members]);
+  }, [isOpen, editingTransaction, initialPrefill]);
+
+  const lastCalcSeqRef = React.useRef<number>(0);
+  useEffect(() => {
+    if (!isOpen || !externalCalcPrice) return;
+    if (externalCalcPrice.seq === lastCalcSeqRef.current) return;
+    lastCalcSeqRef.current = externalCalcPrice.seq;
+    const nextVal = String(externalCalcPrice.amount);
+    setFormError(null);
+    setAmountExpr(nextVal);
+    const q = parseFloat(quantity);
+    if (externalCalcPrice.amount > 0 && !isNaN(q) && q > 0) {
+      const res = recalcItemLine(
+        { quantity: q, unit, rate: 0, amount: externalCalcPrice.amount },
+        'amount'
+      );
+      setRateExpr(String(res.rate));
+    }
+  }, [isOpen, externalCalcPrice, quantity, unit]);
 
   const evaluatedCurrentAmount = useMemo(
     () => evaluateMathExpression(amountExpr),
@@ -816,8 +844,20 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0"
                 aria-label="Price in Rupees"
-                className="w-full pl-8 pr-3 py-2.5 text-lg font-bold font-mono tabular-nums rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
+                className="w-full pl-8 pr-12 py-2.5 text-lg font-bold font-mono tabular-nums rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
               />
+              {onOpenCalculator && (
+                <button
+                  type="button"
+                  data-testid="qa-open-calculator-btn"
+                  onClick={() => onOpenCalculator(amountExpr)}
+                  aria-label="Open Shop Calculator"
+                  title={isHi ? 'कैलकुलेटर खोलें' : 'Open Shop Calculator'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <DigitalCalculatorIcon />
+                </button>
+              )}
             </div>
           </div>
 

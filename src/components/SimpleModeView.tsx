@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Transaction,
   Wallet,
@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { getItemAndShopSuggestions } from '../utils/localHisabAI';
+import { DigitalCalculatorIcon } from './DigitalCalculatorIcon';
 import {
   Plus,
   Camera,
@@ -31,6 +32,8 @@ interface SimpleModeViewProps {
   onDeleteTransaction: (id: string) => void;
   onOpenOcrScanner?: () => void;
   onModalOpenChange?: (isOpen: boolean) => void;
+  onOpenCalculator?: (currentPriceStr: string) => void;
+  externalCalcPrice?: { amount: number; mode: 'apply' | 'open'; seq: number } | null;
 }
 
 type SimpleUnit = 'kg' | 'gm' | 'Pcs' | 'Ltr';
@@ -79,6 +82,8 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   onDeleteTransaction,
   onOpenOcrScanner,
   onModalOpenChange,
+  onOpenCalculator,
+  externalCalcPrice,
 }) => {
   const isHi = lang === 'hi';
 
@@ -92,6 +97,28 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const itemInputRef = useRef<HTMLInputElement>(null);
+  const lastCalcSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!externalCalcPrice || externalCalcPrice.seq === lastCalcSeqRef.current) return;
+    lastCalcSeqRef.current = externalCalcPrice.seq;
+    const nextPrice = String(externalCalcPrice.amount);
+    if (externalCalcPrice.mode === 'open') {
+      setEditingTx(null);
+      setItemName('');
+      setQuantity('1');
+      setUnit('kg');
+      setPriceStr(nextPrice);
+      setFormError(null);
+      setShowDeleteConfirm(false);
+      setIsModalOpen(true);
+      onModalOpenChange?.(true);
+      setTimeout(() => itemInputRef.current?.focus(), 60);
+    } else {
+      setFormError(null);
+      setPriceStr(nextPrice);
+    }
+  }, [externalCalcPrice, onModalOpenChange]);
 
   const { itemSuggestions } = useMemo(
     () => getItemAndShopSuggestions(transactions, lang),
@@ -488,8 +515,20 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                     }}
                     placeholder="0"
                     data-testid="simple-input-price"
-                    className="w-full pl-9 pr-4 py-3 rounded-2xl border-2 border-slate-200 focus:border-emerald-600 focus:outline-none text-xl font-black font-mono tabular-nums text-slate-900"
+                    className="w-full pl-9 pr-12 py-3 rounded-2xl border-2 border-slate-200 focus:border-emerald-600 focus:outline-none text-xl font-black font-mono tabular-nums text-slate-900"
                   />
+                  {onOpenCalculator && (
+                    <button
+                      type="button"
+                      data-testid="simple-open-calculator-btn"
+                      onClick={() => onOpenCalculator(priceStr)}
+                      aria-label="Open Shop Calculator"
+                      title={isHi ? 'कैलकुलेटर खोलें' : 'Open Shop Calculator'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <DigitalCalculatorIcon />
+                    </button>
+                  )}
                 </div>
               </div>
 

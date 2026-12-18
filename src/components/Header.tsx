@@ -4,10 +4,12 @@ import { Language } from '../types';
 import { getTranslation } from '../utils/i18n';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo } from './BrandLogo';
+import { DigitalCalculatorIcon } from './DigitalCalculatorIcon';
 
 interface HeaderProps {
   lang: Language;
   onToggleLang: () => void;
+  onOpenCalculator: () => void;
   onOpenSettings: () => void;
   showSpacesBar?: boolean;
   activeWorkspaceName?: string;
@@ -18,6 +20,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   lang,
   onToggleLang,
+  onOpenCalculator,
   onOpenSettings,
   showSpacesBar = false,
   activeWorkspaceName = 'Personal',
@@ -54,6 +57,18 @@ export const Header: React.FC<HeaderProps> = ({
             {lang === 'hi' ? 'हि / EN' : 'EN / हि'}
           </button>
 
+          {/* Compact Digital Calculator Icon Button */}
+          <button
+            type="button"
+            onClick={onOpenCalculator}
+            title={lang === 'hi' ? 'कैलकुलेटर' : 'Shop Calculator'}
+            aria-label="Shop Calculator"
+            data-testid="header-calculator-btn"
+            className="w-9 h-9 shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+          >
+            <DigitalCalculatorIcon />
+          </button>
+
           {/* Compact Settings Gear Icon Button */}
           <button
             type="button"
@@ -61,7 +76,7 @@ export const Header: React.FC<HeaderProps> = ({
             title={getTranslation(lang, 'settings')}
             aria-label="Settings"
             data-testid="header-settings-btn"
-            className="w-8 h-8 shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+            className="w-9 h-9 shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4 text-slate-700" />
           </button>

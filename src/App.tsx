@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Home,
   HandCoins,
@@ -58,12 +58,26 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { RecentTransactionsPreview } from './components/RecentTransactionsPreview';
 import { SimpleModeView } from './components/SimpleModeView';
 import { RobotFace } from './components/RobotFace';
+import { ShopCalculatorModal } from './components/ShopCalculatorModal';
 import { formatIndianCurrency } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 import { getDueAutoLogEntries, RecurringRule } from './utils/coreFixes';
 import { getBotProfile, BotProfile, RobotExpressionState } from './utils/botProfile';
 import { FastBotNavTab } from './utils/fastBotRouter';
 import { checkServerGeminiStatus } from './utils/geminiClient';
+import {
+  type CloudRestoreAvailable,
+  getDriveBridgeConfig,
+  getAutoBackupEnabled,
+  isDriveDirty,
+  getLastCloudBackupAt,
+  getLastSyncError,
+  getLocalEntryCount,
+  checkDriveStatus,
+  uploadToDrive,
+  restoreFromDrive,
+  shouldTriggerBridgeAutoBackup,
+} from './utils/driveBridgeBackup';
 import {
   getVisibleFeatures,
   saveVisibleFeatures,
@@ -166,8 +180,32 @@ export default function App() {
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
 
-  // Undo delete support
+  // Shop Calculator Modal state & bidirectional integration
+  const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+  const [calculatorInitialAmount, setCalculatorInitialAmount] = useState<string>('');
+  const [calculatorSource, setCalculatorSource] = useState<'header' | 'quickAdd' | 'simple'>('header');
+  const [quickAddExternalCalcPrice, setQuickAddExternalCalcPrice] = useState<{
+    amount: number;
+    seq: number;
+  } | null>(null);
+  const [simpleExternalCalcPrice, setSimpleExternalCalcPrice] = useState<{
+    amount: number;
+    mode: 'apply' | 'open';
+    seq: number;
+  } | null>(null);
+
+  // Undo delete support (strict 5-second auto-dismiss timer)
   const [recentlyDeletedTx, setRecentlyDeletedTx] = useState<Transaction | null>(null);
+  const [undoToastSeq, setUndoToastSeq] = useState(0);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) {
+        clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
 
   const processMonthlyAutoLogs = () => {
     const allSubs = LocalStorageDB.getSubscriptions();
@@ -286,6 +324,10 @@ export default function App() {
   // Hardware Android Back Button & Escape key handler: close any open modal before exiting the app
   useEffect(() => {
     const closeTopModalIfOpen = (): boolean => {
+      if (isCalculatorOpen) {
+        setIsCalculatorOpen(false);
+        return true;
+      }
       if (isBotSheetOpen) {
         setIsBotSheetOpen(false);
         return true;
@@ -367,6 +409,7 @@ export default function App() {
       }
     };
   }, [
+    isCalculatorOpen,
     isBotSheetOpen,
     isVoiceOverlayOpen,
     isQuickAddOpen,
@@ -430,12 +473,24 @@ export default function App() {
   const handleDeleteTransaction = (id: string) => {
     const deleted = LocalStorageDB.deleteTransactionWithBalance(id);
     if (deleted) {
+      if (undoTimerRef.current) {
+        clearTimeout(undoTimerRef.current);
+      }
       setRecentlyDeletedTx(deleted);
+      setUndoToastSeq((s) => s + 1);
+      undoTimerRef.current = setTimeout(() => {
+        setRecentlyDeletedTx(null);
+        undoTimerRef.current = null;
+      }, 5000);
       loadData();
     }
   };
 
   const handleUndoDelete = () => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
     if (recentlyDeletedTx) {
       LocalStorageDB.addTransactionWithBalance(recentlyDeletedTx);
       setRecentlyDeletedTx(null);
@@ -506,6 +561,10 @@ export default function App() {
   };
 
   const handleResetAllToZero = () => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
     LocalStorageDB.resetAllDataToZero();
     setRecentlyDeletedTx(null);
     loadData();
@@ -553,21 +612,157 @@ export default function App() {
     loadData();
   };
 
-  const handleTriggerSync = () => {
-    setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
-    setTimeout(() => {
-      const snapshotBytes = new Blob([LocalStorageDB.generateBackupSnapshot()]).size;
-      const updated: SyncStatus = {
-        ...syncStatus,
-        isSyncing: false,
-        lastSyncedAt: Date.now(),
-        backupSizeBytes: snapshotBytes,
-        statusMessage: 'All records synced to hidden Google Drive AppData folder',
-      };
-      LocalStorageDB.saveSyncStatus(updated);
-      setSyncStatus(updated);
-    }, 800);
+  const [cloudRestoreAvailable, setCloudRestoreAvailable] = useState<CloudRestoreAvailable | null>(null);
+  const [restoreBannerDismissed, setRestoreBannerDismissed] = useState(false);
+  const [isRestoringFromBanner, setIsRestoringFromBanner] = useState(false);
+  const cloudRestoreAvailableRef = useRef<CloudRestoreAvailable | null>(null);
+  const hasCheckedStartupCloudRef = useRef(false);
+
+  useEffect(() => {
+    cloudRestoreAvailableRef.current = cloudRestoreAvailable;
+  }, [cloudRestoreAvailable]);
+
+  const syncDriveStatusSnapshot = () => {
+    const cfg = getDriveBridgeConfig();
+    const lastIso = getLastCloudBackupAt();
+    const lastErr = getLastSyncError();
+    const dirty = isDriveDirty();
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const hasConflict = Boolean(cloudRestoreAvailableRef.current);
+    const updated: SyncStatus = {
+      lastSyncedAt: lastIso ? new Date(lastIso).getTime() : undefined,
+      isSyncing: false,
+      driveConnected: cfg.isConfigured,
+      driveEmail: undefined,
+      backupSizeBytes: new Blob([LocalStorageDB.generateBackupSnapshot()]).size,
+      pendingChangesCount: dirty ? 1 : 0,
+      statusMessage: hasConflict
+        ? 'Sync Paused — Cloud Backup Found'
+        : !cfg.isConfigured
+        ? 'Local Storage Only'
+        : lastErr
+        ? lastErr
+        : !isOnline && dirty
+        ? 'Pending Sync — Waiting for Internet'
+        : 'Drive Auto-Backup Active',
+    };
+    LocalStorageDB.saveSyncStatus(updated);
+    setSyncStatus(updated);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hisab:drive-sync-updated'));
+    }
   };
+
+  const isAutoSyncRunningRef = useRef(false);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleTriggerSync = async () => {
+    if (isAutoSyncRunningRef.current) return;
+    const cfg = getDriveBridgeConfig();
+    if (!cfg.isConfigured) return;
+    if (cloudRestoreAvailableRef.current) {
+      syncDriveStatusSnapshot();
+      return;
+    }
+    isAutoSyncRunningRef.current = true;
+    setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
+    try {
+      await uploadToDrive(cfg.url, cfg.pin, false);
+    } finally {
+      isAutoSyncRunningRef.current = false;
+      syncDriveStatusSnapshot();
+    }
+  };
+
+  const handleBannerRestoreNow = async () => {
+    const cfg = getDriveBridgeConfig();
+    if (!cfg.isConfigured || isRestoringFromBanner) return;
+    setIsRestoringFromBanner(true);
+    try {
+      const res = await restoreFromDrive(cfg.url, cfg.pin);
+      if (res.ok) {
+        setCloudRestoreAvailable(null);
+        setRestoreBannerDismissed(false);
+        loadData();
+        syncDriveStatusSnapshot();
+      } else {
+        setSyncModalTab('BACKUP');
+        setIsSyncModalOpen(true);
+      }
+    } finally {
+      setIsRestoringFromBanner(false);
+    }
+  };
+
+  // Fresh-install overwrite protection: once per session, check cloud if never synced before
+  useEffect(() => {
+    if (hasCheckedStartupCloudRef.current) return;
+    hasCheckedStartupCloudRef.current = true;
+
+    const cfg = getDriveBridgeConfig();
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : false;
+    const neverBackedUp = !getLastCloudBackupAt();
+    if (!isOnline || !cfg.isConfigured || !neverBackedUp) return;
+
+    void checkDriveStatus(cfg.url, cfg.pin).then((res) => {
+      if (!res.ok || !res.exists) return;
+      const cloudCount = res.entryCount || 0;
+      const localCount = getLocalEntryCount();
+      if (cloudCount > 0 && localCount < cloudCount) {
+        setCloudRestoreAvailable({ entryCount: cloudCount, updatedAt: res.updatedAt });
+        cloudRestoreAvailableRef.current = { entryCount: cloudCount, updatedAt: res.updatedAt };
+        syncDriveStatusSnapshot();
+      }
+    });
+  }, []);
+
+  // Offline-first auto-backup engine (6s debounce on edits + immediate on reconnect)
+  useEffect(() => {
+    const runAutoBackupIfEligible = () => {
+      const cfg = getDriveBridgeConfig();
+      const eligible = shouldTriggerBridgeAutoBackup({
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : false,
+        autoBackupEnabled: getAutoBackupEnabled(),
+        dirty: isDriveDirty(),
+        bridgeUrl: cfg.url,
+        bridgePin: cfg.pin,
+        localEntryCount: getLocalEntryCount(),
+        cloudRestoreAvailable: Boolean(cloudRestoreAvailableRef.current),
+        isSyncing: isAutoSyncRunningRef.current,
+      });
+      if (eligible) {
+        void handleTriggerSync();
+      }
+    };
+
+    const scheduleDebouncedBackup = () => {
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+      }
+      autoSyncTimerRef.current = setTimeout(() => {
+        autoSyncTimerRef.current = null;
+        runAutoBackupIfEligible();
+      }, 6000);
+    };
+
+    const handleOnline = () => {
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+      runAutoBackupIfEligible();
+    };
+
+    window.addEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
+      window.removeEventListener('online', handleOnline);
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   const openManualAddModal = () => {
     setEditingTransaction(null);
@@ -595,11 +790,26 @@ export default function App() {
   };
 
   // Strict Space-scoped state (never mixes data across Spaces)
-  const scopedWallets = wallets.filter((w) => w.workspaceId === activeWorkspaceId);
-  const scopedMembers = members.filter((m) => m.workspaceId === activeWorkspaceId);
-  const scopedCategories = categories.filter((c) => c.workspaceId === activeWorkspaceId);
-  const scopedTransactions = transactions.filter((t) => t.workspaceId === activeWorkspaceId);
-  const scopedSubscriptions = subscriptions.filter((s) => s.workspaceId === activeWorkspaceId);
+  const scopedWallets = useMemo(
+    () => wallets.filter((w) => w.workspaceId === activeWorkspaceId),
+    [wallets, activeWorkspaceId]
+  );
+  const scopedMembers = useMemo(
+    () => members.filter((m) => m.workspaceId === activeWorkspaceId),
+    [members, activeWorkspaceId]
+  );
+  const scopedCategories = useMemo(
+    () => categories.filter((c) => c.workspaceId === activeWorkspaceId),
+    [categories, activeWorkspaceId]
+  );
+  const scopedTransactions = useMemo(
+    () => transactions.filter((t) => t.workspaceId === activeWorkspaceId),
+    [transactions, activeWorkspaceId]
+  );
+  const scopedSubscriptions = useMemo(
+    () => subscriptions.filter((s) => s.workspaceId === activeWorkspaceId),
+    [subscriptions, activeWorkspaceId]
+  );
 
   const activeWorkspace: Workspace =
     workspaces.find((w) => w.id === activeWorkspaceId) ||
@@ -679,6 +889,7 @@ export default function App() {
 
   const isHi = lang === 'hi';
   const hasAnyOverlayModalOpen =
+    isCalculatorOpen ||
     isQuickAddOpen ||
     isVoiceOverlayOpen ||
     isManageSpacesOpen ||
@@ -696,6 +907,11 @@ export default function App() {
       <Header
         lang={lang}
         onToggleLang={handleToggleLang}
+        onOpenCalculator={() => {
+          setCalculatorSource('header');
+          setCalculatorInitialAmount('');
+          setIsCalculatorOpen(true);
+        }}
         onOpenSettings={() => {
           setSyncModalTab('GENERAL');
           setIsSyncModalOpen(true);
@@ -714,19 +930,59 @@ export default function App() {
           !(appMode === 'simple' && simpleSubTab === 'HISTORY') && (
             <div
               data-testid="global-undo-toast"
-              className="mb-3 bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between shadow-lg text-xs"
+              className="relative overflow-hidden mb-3 bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between gap-3 shadow-lg text-xs"
             >
-              <span>
-                Deleted {recentlyDeletedTx.vendor || recentlyDeletedTx.itemName || recentlyDeletedTx.note || 'transaction'}.
+              <span className="min-w-0 truncate">
+                Deleted{' '}
+                {recentlyDeletedTx.vendor ||
+                  recentlyDeletedTx.itemName ||
+                  recentlyDeletedTx.note ||
+                  'transaction'}{' '}
+                <span className="text-slate-400 font-mono text-[11px]">(5s)</span>
               </span>
               <button
                 type="button"
                 data-testid="global-undo-btn"
                 onClick={handleUndoDelete}
-                className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px] cursor-pointer"
+                className="font-bold text-emerald-400 hover:text-emerald-300 uppercase tracking-wider text-[11px] shrink-0 cursor-pointer"
               >
                 {getTranslation(lang, 'undo')}
               </button>
+              <div
+                key={undoToastSeq}
+                className="undo-progress-bar"
+                aria-hidden="true"
+              />
+            </div>
+          )}
+
+          {cloudRestoreAvailable && !restoreBannerDismissed && transactions.length === 0 && (
+            <div
+              data-testid="top-cloud-restore-notice"
+              className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2.5 flex-wrap shadow-2xs"
+            >
+              <span className="text-xs font-bold text-amber-950 leading-snug">
+                Google Drive में {cloudRestoreAvailable.entryCount} एंट्री का बैकअप मिला — क्या रिस्टोर करना है?
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="top-restore-now-btn"
+                  disabled={isRestoringFromBanner}
+                  onClick={() => void handleBannerRestoreNow()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-[11px] font-black cursor-pointer"
+                >
+                  {isRestoringFromBanner ? 'Restoring...' : 'Restore Now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRestoreBannerDismissed(true)}
+                  aria-label="Dismiss restore notice"
+                  className="p-1.5 rounded-lg text-amber-800 hover:bg-amber-100 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -743,6 +999,7 @@ export default function App() {
               onDeleteTransaction={handleDeleteTransaction}
               onUndoDelete={handleUndoDelete}
               canUndo={Boolean(recentlyDeletedTx)}
+              undoToastKey={undoToastSeq}
               deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
               onExportCsv={handleExportCsvDirect}
               onImportCsv={() => {
@@ -764,6 +1021,12 @@ export default function App() {
               onDeleteTransaction={handleDeleteTransaction}
               onOpenOcrScanner={() => setIsOcrModalOpen(true)}
               onModalOpenChange={setIsSimpleModalOpen}
+              onOpenCalculator={(currentPriceStr) => {
+                setCalculatorSource('simple');
+                setCalculatorInitialAmount(currentPriceStr);
+                setIsCalculatorOpen(true);
+              }}
+              externalCalcPrice={simpleExternalCalcPrice}
             />
           )
         ) : (
@@ -851,30 +1114,30 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Two Clean Side-by-Side Stat Pills: ↓ Received (आया) & Balance (बचा) */}
-                  <div className="grid grid-cols-2 gap-2.5">
+                  {/* Two Clean Side-by-Side Stat Pills: ↓ Received & Balance (compact, zero clipping) */}
+                  <div className="grid grid-cols-2 gap-2">
                     <div
                       data-testid="home-total-received"
-                      className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between gap-1"
+                      className="px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between gap-1.5 min-w-0"
                     >
-                      <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1 min-w-0 truncate">
+                      <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1 whitespace-nowrap">
                         <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span className="truncate">{isHi ? 'आया (Received)' : 'Received (आया)'}</span>
+                        <span className="whitespace-nowrap">{isHi ? 'आया' : 'Received'}</span>
                       </span>
-                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-emerald-700 shrink-0">
+                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-emerald-700 shrink-0 whitespace-nowrap">
                         {hideBalance ? '••••' : formatIndianCurrency(monthlyIncome)}
                       </span>
                     </div>
 
                     <div
                       data-testid="home-total-balance"
-                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-1"
+                      className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-1.5 min-w-0"
                     >
-                      <span className="text-[11px] font-bold text-slate-700 truncate">
-                        {isHi ? 'बचा (Balance)' : 'Balance (बचा)'}
+                      <span className="text-[11px] font-bold text-slate-700 whitespace-nowrap">
+                        {isHi ? 'बचा' : 'Balance'}
                       </span>
                       <span
-                        className={`text-xs sm:text-sm font-black font-mono tabular-nums shrink-0 ${
+                        className={`text-xs sm:text-sm font-black font-mono tabular-nums shrink-0 whitespace-nowrap ${
                           totalBalance >= 0 ? 'text-emerald-700' : 'text-slate-900'
                         }`}
                       >
@@ -1176,6 +1439,7 @@ export default function App() {
             onDeleteTransaction={handleDeleteTransaction}
             onUndoDelete={handleUndoDelete}
             canUndo={Boolean(recentlyDeletedTx)}
+            undoToastKey={undoToastSeq}
             deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
             onExportCsv={handleExportCsvDirect}
             onImportCsv={() => {
@@ -1403,6 +1667,40 @@ export default function App() {
             onDeleteTransaction={handleDeleteTransaction}
             onCreateCustomWallet={handleCreateCustomWallet}
             onCreateCustomCategory={handleCreateCustomCategory}
+            onOpenCalculator={(currentExpr) => {
+              setCalculatorSource('quickAdd');
+              setCalculatorInitialAmount(currentExpr);
+              setIsCalculatorOpen(true);
+            }}
+            externalCalcPrice={quickAddExternalCalcPrice}
+          />
+
+          <ShopCalculatorModal
+            isOpen={isCalculatorOpen}
+            lang={lang}
+            initialAmount={calculatorInitialAmount}
+            onClose={() => setIsCalculatorOpen(false)}
+            onApplyAmount={(amt) => {
+              const seq = Date.now();
+              setIsCalculatorOpen(false);
+              if (calculatorSource === 'quickAdd') {
+                setQuickAddExternalCalcPrice({ amount: amt, seq });
+                return;
+              }
+              if (calculatorSource === 'simple') {
+                setSimpleExternalCalcPrice({ amount: amt, mode: 'apply', seq });
+                return;
+              }
+              // Opened from Header: open the appropriate Add Item form pre-filled with amt
+              if (appMode === 'simple') {
+                setSimpleSubTab('HOME');
+                setSimpleExternalCalcPrice({ amount: amt, mode: 'open', seq });
+              } else {
+                setEditingTransaction(null);
+                setManualEntryPrefill({ amount: amt });
+                setIsQuickAddOpen(true);
+              }
+            }}
           />
 
           {/* Google-Style Voice AI + Ask Hisab AI Bottom Overlay */}
@@ -1583,6 +1881,14 @@ export default function App() {
             onOpenShareReport={() => setIsReportModalOpen(true)}
             lang={lang}
             onToggleLang={handleToggleLang}
+            cloudRestoreAvailable={cloudRestoreAvailable}
+            onSetCloudRestoreAvailable={(info) => {
+              setCloudRestoreAvailable(info);
+              cloudRestoreAvailableRef.current = info;
+              if (info) setRestoreBannerDismissed(false);
+              syncDriveStatusSnapshot();
+            }}
+            onSyncStateChanged={syncDriveStatusSnapshot}
           />
 
           <AppWidgetModal

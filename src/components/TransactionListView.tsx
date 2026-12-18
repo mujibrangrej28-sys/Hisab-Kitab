@@ -31,6 +31,7 @@ interface TransactionListViewProps {
   onDeleteTransaction?: (id: string) => void;
   onUndoDelete: () => void;
   canUndo: boolean;
+  undoToastKey?: number;
   deletedTxTitle?: string;
   onExportCsv?: () => void;
   onImportCsv?: () => void;
@@ -59,6 +60,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
   onEditTransaction,
   onUndoDelete,
   canUndo,
+  undoToastKey = 0,
   deletedTxTitle,
   onExportCsv,
   onImportCsv,
@@ -180,15 +182,27 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
 
       {/* Undo Notification Snackbar */}
       {canUndo && (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between shadow-lg text-xs">
-          <span>Deleted {deletedTxTitle || 'transaction'}.</span>
+        <div
+          data-testid="ledger-undo-toast"
+          className="relative overflow-hidden bg-slate-900 text-white px-4 py-3 rounded-xl flex items-center justify-between gap-3 shadow-lg text-xs"
+        >
+          <span className="min-w-0 truncate">
+            Deleted {deletedTxTitle || 'transaction'}{' '}
+            <span className="text-slate-400 font-mono text-[11px]">(5s)</span>
+          </span>
           <button
+            type="button"
             onClick={onUndoDelete}
-            className="flex items-center gap-1.5 font-bold text-emerald-400 hover:text-emerald-300 transition-colors uppercase tracking-wider text-[11px]"
+            className="flex items-center gap-1.5 font-bold text-emerald-400 hover:text-emerald-300 transition-colors uppercase tracking-wider text-[11px] shrink-0 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>{getTranslation(lang, 'undo')}</span>
           </button>
+          <div
+            key={undoToastKey}
+            className="undo-progress-bar"
+            aria-hidden="true"
+          />
         </div>
       )}
 

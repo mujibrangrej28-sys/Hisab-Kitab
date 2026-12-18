@@ -1,0 +1,553 @@
+import { LocalStorageDB } from '../db/storage';
+import { AppMode, Transaction } from '../types';
+import { getBotProfile, saveBotProfile, type BotProfile } from './botProfile';
+
+export const BRIDGE_STORAGE_KEYS = {
+  URL: 'hisab_drive_bridge_url',
+  PIN: 'hisab_drive_bridge_pin',
+  DIRTY: 'hisab_drive_dirty',
+  AUTO_BACKUP: 'hisab_drive_autobackup',
+  LAST_BACKUP_AT: 'hisab_drive_last_backup_at',
+  LAST_ERROR: 'hisab_drive_last_error',
+  LOCAL_UPDATED_AT: 'hisab_local_updated_at',
+} as const;
+
+export const BRIDGE_TIMEOUT_MS = 15000;
+const MAX_IMAGE_FIELD_LENGTH = 2000;
+
+export const APPS_SCRIPT_BAD_RESPONSE_ERROR =
+  'Apps Script से गलत जवाब मिला — URL और Deploy Access (Anyone) जांचें';
+
+export interface DriveBridgeConfig {
+  url: string;
+  pin: string;
+  isConfigured: boolean;
+  usingBuildSecrets: boolean;
+}
+
+export interface CloudRestoreAvailable {
+  entryCount: number;
+  updatedAt?: string;
+}
+
+export interface DriveBridgePayload {
+  schemaVersion: 1;
+  updatedAt: string;
+  appMode: AppMode;
+  botProfile?: BotProfile;
+  transactions: unknown[];
+  udhaar: unknown[];
+  spaces: unknown[];
+  wallets: unknown[];
+  recurring: unknown[];
+  members?: unknown[];
+  categories?: unknown[];
+}
+
+export interface DriveStatusResult {
+  ok: boolean;
+  exists?: boolean;
+  entryCount?: number;
+  updatedAt?: string;
+  sizeBytes?: number;
+  error?: string;
+}
+
+export interface DriveUploadResult {
+  ok: boolean;
+  updatedAt?: string;
+  entryCount?: number;
+  error?: string;
+}
+
+export interface DriveRestoreResult {
+  ok: boolean;
+  entryCount?: number;
+  updatedAt?: string;
+  data?: DriveBridgePayload;
+  error?: string;
+}
+
+function readStorage(key: string): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readEnvVar(name: 'VITE_DRIVE_BRIDGE_URL' | 'VITE_DRIVE_BRIDGE_PIN'): string {
+  try {
+    const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+    return (env?.[name] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function isValidBridgeUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function getBridgeUrl(): string {
+  return (readStorage(BRIDGE_STORAGE_KEYS.URL) || '').trim() || readEnvVar('VITE_DRIVE_BRIDGE_URL');
+}
+
+export function getBridgePin(): string {
+  return (readStorage(BRIDGE_STORAGE_KEYS.PIN) || '').trim() || readEnvVar('VITE_DRIVE_BRIDGE_PIN');
+}
+
+export function isUsingBuildSecrets(): boolean {
+  const localUrl = (readStorage(BRIDGE_STORAGE_KEYS.URL) || '').trim();
+  const localPin = (readStorage(BRIDGE_STORAGE_KEYS.PIN) || '').trim();
+  const envUrl = readEnvVar('VITE_DRIVE_BRIDGE_URL');
+  const envPin = readEnvVar('VITE_DRIVE_BRIDGE_PIN');
+  return !localUrl && !localPin && Boolean(envUrl && envPin);
+}
+
+export function getDriveBridgeConfig(): DriveBridgeConfig {
+  const url = getBridgeUrl();
+  const pin = getBridgePin();
+  return {
+    url,
+    pin,
+    isConfigured: Boolean(url && pin),
+    usingBuildSecrets: isUsingBuildSecrets(),
+  };
+}
+
+export function saveDriveBridgeConfig(url: string, pin: string): DriveBridgeConfig {
+  const cleanUrl = (url || '').trim();
+  const cleanPin = (pin || '').trim();
+  if (cleanUrl) {
+    writeStorage(BRIDGE_STORAGE_KEYS.URL, cleanUrl);
+  } else {
+    removeStorage(BRIDGE_STORAGE_KEYS.URL);
+  }
+  if (cleanPin) {
+    writeStorage(BRIDGE_STORAGE_KEYS.PIN, cleanPin);
+  } else {
+    removeStorage(BRIDGE_STORAGE_KEYS.PIN);
+  }
+  if (cleanUrl && cleanPin && readStorage(BRIDGE_STORAGE_KEYS.AUTO_BACKUP) === null) {
+    setAutoBackupEnabled(true);
+  }
+  return getDriveBridgeConfig();
+}
+
+export function clearDriveBridgeConfig(): void {
+  removeStorage(BRIDGE_STORAGE_KEYS.URL);
+  removeStorage(BRIDGE_STORAGE_KEYS.PIN);
+  removeStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR);
+}
+
+export function getAutoBackupEnabled(): boolean {
+  const raw = readStorage(BRIDGE_STORAGE_KEYS.AUTO_BACKUP);
+  if (raw === null) return true;
+  return raw !== 'false';
+}
+
+export function setAutoBackupEnabled(enabled: boolean): void {
+  writeStorage(BRIDGE_STORAGE_KEYS.AUTO_BACKUP, enabled ? 'true' : 'false');
+}
+
+export function isDriveDirty(): boolean {
+  return readStorage(BRIDGE_STORAGE_KEYS.DIRTY) === 'true';
+}
+
+export function markDriveDirty(isoTimestamp?: string): string {
+  const ts = isoTimestamp || new Date().toISOString();
+  writeStorage(BRIDGE_STORAGE_KEYS.DIRTY, 'true');
+  writeStorage(BRIDGE_STORAGE_KEYS.LOCAL_UPDATED_AT, ts);
+  return ts;
+}
+
+export function clearDriveDirty(backupIsoTimestamp?: string): string {
+  const ts = backupIsoTimestamp || new Date().toISOString();
+  removeStorage(BRIDGE_STORAGE_KEYS.DIRTY);
+  writeStorage(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT, ts);
+  removeStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR);
+  return ts;
+}
+
+export function getLastCloudBackupAt(): string | null {
+  return readStorage(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT);
+}
+
+export function getLastSyncError(): string | null {
+  return readStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR);
+}
+
+export function setLastSyncError(message: string | null): void {
+  if (message && message.trim()) {
+    writeStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR, message.trim());
+  } else {
+    removeStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR);
+  }
+}
+
+export function getLocalEntryCount(): number {
+  return LocalStorageDB.getTransactions().length;
+}
+
+export function shouldTriggerBridgeAutoBackup(params: {
+  isOnline: boolean;
+  autoBackupEnabled: boolean;
+  dirty: boolean;
+  bridgeUrl: string;
+  bridgePin: string;
+  localEntryCount: number;
+  cloudRestoreAvailable: boolean;
+  isSyncing?: boolean;
+}): boolean {
+  return (
+    Boolean(params.isOnline) &&
+    Boolean(params.autoBackupEnabled) &&
+    Boolean(params.dirty) &&
+    Boolean(params.bridgeUrl && params.bridgeUrl.trim()) &&
+    Boolean(params.bridgePin && params.bridgePin.trim()) &&
+    params.localEntryCount > 0 &&
+    !params.cloudRestoreAvailable &&
+    !params.isSyncing
+  );
+}
+
+export function stripHeavyImages<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image/')) {
+      return '' as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripHeavyImages(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === 'string') {
+        const lowerKey = k.toLowerCase();
+        const isImageKey =
+          lowerKey.includes('image') ||
+          lowerKey.includes('photo') ||
+          lowerKey.includes('dataurl') ||
+          lowerKey.includes('receipt');
+        if (v.startsWith('data:image/') || (isImageKey && v.length > MAX_IMAGE_FIELD_LENGTH)) {
+          continue;
+        }
+      }
+      out[k] = stripHeavyImages(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function isUdhaarTransaction(tx: Transaction): boolean {
+  return tx.type === 'UDHAAR_GIVEN' || tx.type === 'UDHAAR_TAKEN';
+}
+
+export function buildCloudPayload(): DriveBridgePayload {
+  const state = LocalStorageDB.exportDatabaseState();
+  const allTxs = Array.isArray(state.transactions) ? state.transactions : [];
+  const regularTxs = allTxs.filter((tx) => !isUdhaarTransaction(tx));
+  const udhaarTxs = allTxs.filter((tx) => isUdhaarTransaction(tx));
+
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    appMode: LocalStorageDB.getAppMode(),
+    botProfile: stripHeavyImages(getBotProfile()),
+    transactions: stripHeavyImages(regularTxs),
+    udhaar: stripHeavyImages(udhaarTxs),
+    spaces: stripHeavyImages(state.workspaces || []),
+    wallets: stripHeavyImages(state.wallets || []),
+    recurring: stripHeavyImages(state.subscriptions || []),
+    members: stripHeavyImages(state.members || []),
+    categories: stripHeavyImages(state.categories || []),
+  };
+}
+
+export function validateBridgeBackupData(raw: unknown): raw is DriveBridgePayload {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  const hasTx = Array.isArray(obj.transactions);
+  const hasUdhaar = Array.isArray(obj.udhaar);
+  if (!hasTx && !hasUdhaar) return false;
+  const optionalArrays = ['spaces', 'workspaces', 'wallets', 'recurring', 'subscriptions', 'members', 'categories'];
+  for (const key of optionalArrays) {
+    if (obj[key] !== undefined && !Array.isArray(obj[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeTransactionsForRestore(raw: Record<string, unknown>): Transaction[] {
+  const txList = Array.isArray(raw.transactions) ? (raw.transactions as Transaction[]) : [];
+  const udhaarList = Array.isArray(raw.udhaar) ? (raw.udhaar as Transaction[]) : [];
+  const localReceiptById = new Map<string, string>();
+  for (const localTx of LocalStorageDB.getTransactions()) {
+    if (localTx.id && localTx.receiptImagePath) {
+      localReceiptById.set(localTx.id, localTx.receiptImagePath);
+    }
+  }
+
+  const seen = new Set<string>();
+  const combined: Transaction[] = [];
+  for (const item of [...txList, ...udhaarList]) {
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.id === 'string' && item.id ? item.id : `restored-${combined.length}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const preservedReceipt = item.receiptImagePath || localReceiptById.get(id);
+    combined.push(
+      preservedReceipt ? { ...item, id, receiptImagePath: preservedReceipt } : { ...item, id }
+    );
+  }
+  return combined;
+}
+
+export function applyBridgeBackupData(
+  data: unknown,
+  updatedAt?: string
+): { ok: boolean; entryCount: number; updatedAt: string } {
+  if (!validateBridgeBackupData(data)) {
+    return { ok: false, entryCount: 0, updatedAt: '' };
+  }
+  const obj = data as unknown as Record<string, unknown>;
+  const mergedTransactions = mergeTransactionsForRestore(obj);
+  const workspaces = Array.isArray(obj.spaces)
+    ? obj.spaces
+    : Array.isArray(obj.workspaces)
+    ? obj.workspaces
+    : undefined;
+  const subscriptions = Array.isArray(obj.recurring)
+    ? obj.recurring
+    : Array.isArray(obj.subscriptions)
+    ? obj.subscriptions
+    : undefined;
+
+  const ok = LocalStorageDB.importDatabaseState({
+    version: 3,
+    workspaces,
+    wallets: Array.isArray(obj.wallets) ? obj.wallets : undefined,
+    members: Array.isArray(obj.members) ? obj.members : undefined,
+    categories: Array.isArray(obj.categories) ? obj.categories : undefined,
+    subscriptions,
+    transactions: mergedTransactions,
+  });
+
+  if (!ok) {
+    return { ok: false, entryCount: 0, updatedAt: '' };
+  }
+
+  if (obj.appMode === 'simple' || obj.appMode === 'pro') {
+    LocalStorageDB.setAppMode(obj.appMode);
+  }
+  if (obj.botProfile && typeof obj.botProfile === 'object') {
+    saveBotProfile(obj.botProfile as Partial<BotProfile>);
+  }
+
+  const finalUpdatedAt =
+    updatedAt ||
+    (typeof obj.updatedAt === 'string' && obj.updatedAt) ||
+    new Date().toISOString();
+  clearDriveDirty(finalUpdatedAt);
+  return { ok: true, entryCount: mergedTransactions.length, updatedAt: finalUpdatedAt };
+}
+
+async function postToBridge(
+  url: string,
+  payload: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<{ ok: boolean; json?: Record<string, unknown>; error?: string }> {
+  const cleanUrl = (url || '').trim();
+  if (!isValidBridgeUrl(cleanUrl)) {
+    return {
+      ok: false,
+      error: 'कृपया सही HTTPS Google Apps Script URL डालें (https://script.google.com/.../exec)',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetchImpl(cleanUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const rawText = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return { ok: false, error: APPS_SCRIPT_BAD_RESPONSE_ERROR };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: APPS_SCRIPT_BAD_RESPONSE_ERROR };
+    }
+
+    const json = parsed as Record<string, unknown>;
+    if (!response.ok || json.ok === false) {
+      const serverErr =
+        typeof json.error === 'string' && json.error.trim()
+          ? json.error.trim()
+          : `Drive Bridge error (HTTP ${response.status})`;
+      return { ok: false, error: serverErr };
+    }
+
+    return { ok: true, json };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        error: 'कनेक्शन टाइमआउट (15s) — इंटरनेट स्पीड जांचें और दोबारा कोशिश करें',
+      };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error connecting to Drive Bridge.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function checkDriveStatus(
+  url: string,
+  pin: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<DriveStatusResult> {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) {
+    return { ok: false, error: 'कृपया Secret PIN डालें।' };
+  }
+  const res = await postToBridge(url, { action: 'status', pin: cleanPin }, fetchImpl, timeoutMs);
+  if (!res.ok || !res.json) {
+    return { ok: false, error: res.error || APPS_SCRIPT_BAD_RESPONSE_ERROR };
+  }
+  return {
+    ok: true,
+    exists: Boolean(res.json.exists),
+    entryCount: typeof res.json.entryCount === 'number' ? res.json.entryCount : 0,
+    updatedAt: typeof res.json.updatedAt === 'string' ? res.json.updatedAt : undefined,
+    sizeBytes: typeof res.json.sizeBytes === 'number' ? res.json.sizeBytes : undefined,
+  };
+}
+
+export async function uploadToDrive(
+  url: string,
+  pin: string,
+  forceEmpty = false,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<DriveUploadResult> {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) {
+    const error = 'कृपया Secret PIN डालें।';
+    setLastSyncError(error);
+    return { ok: false, error };
+  }
+  const data = buildCloudPayload();
+  const totalEntries = data.transactions.length + data.udhaar.length;
+  const res = await postToBridge(
+    url,
+    { action: 'backup', pin: cleanPin, data, forceEmpty },
+    fetchImpl,
+    timeoutMs
+  );
+  if (!res.ok || !res.json) {
+    const error = res.error || APPS_SCRIPT_BAD_RESPONSE_ERROR;
+    setLastSyncError(error);
+    return { ok: false, error };
+  }
+  const savedAt =
+    typeof res.json.updatedAt === 'string' && res.json.updatedAt
+      ? res.json.updatedAt
+      : data.updatedAt;
+  const entryCount =
+    typeof res.json.entryCount === 'number' ? res.json.entryCount : totalEntries;
+  clearDriveDirty(savedAt);
+  return { ok: true, updatedAt: savedAt, entryCount };
+}
+
+export async function restoreFromDrive(
+  url: string,
+  pin: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<DriveRestoreResult> {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) {
+    return { ok: false, error: 'कृपया Secret PIN डालें।' };
+  }
+  const res = await postToBridge(url, { action: 'restore', pin: cleanPin }, fetchImpl, timeoutMs);
+  if (!res.ok || !res.json) {
+    return { ok: false, error: res.error || APPS_SCRIPT_BAD_RESPONSE_ERROR };
+  }
+  const cloudData = res.json.data;
+  if (!validateBridgeBackupData(cloudData)) {
+    return {
+      ok: false,
+      error: 'बैकअप डेटा अमान्य है — कोई लोकल डेटा नहीं बदला गया।',
+    };
+  }
+  const cloudUpdatedAt =
+    typeof res.json.updatedAt === 'string' ? res.json.updatedAt : cloudData.updatedAt;
+  const applied = applyBridgeBackupData(cloudData, cloudUpdatedAt);
+  if (!applied.ok) {
+    return {
+      ok: false,
+      error: 'लोकल डेटाबेस में रिस्टोर करते समय समस्या आई।',
+    };
+  }
+  return {
+    ok: true,
+    entryCount: applied.entryCount,
+    updatedAt: applied.updatedAt,
+    data: cloudData,
+  };
+}

@@ -32,14 +32,16 @@ jobs:
         env:
           VITE_CONFIG_NATIVE_IGNORE_WARNING: true
           VITE_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VITE_DRIVE_BRIDGE_URL: ${{ secrets.DRIVE_BRIDGE_URL }}
+          VITE_DRIVE_BRIDGE_PIN: ${{ secrets.DRIVE_BRIDGE_PIN }}
         run: |
-          printf 'VITE_GEMINI_API_KEY=%s\n' "${VITE_GEMINI_API_KEY}" > .env.production
+          printf 'VITE_GEMINI_API_KEY=%s\nVITE_DRIVE_BRIDGE_URL=%s\nVITE_DRIVE_BRIDGE_PIN=%s\n' "${VITE_GEMINI_API_KEY}" "${VITE_DRIVE_BRIDGE_URL}" "${VITE_DRIVE_BRIDGE_PIN}" > .env.production
           npm install --legacy-peer-deps
           npm run build
 
       - name: Generate & Sync Android Project
         run: |
-          npm install @capacitor-community/speech-recognition @capacitor-community/text-to-speech --legacy-peer-deps
+          npm install @capacitor-community/speech-recognition @capacitor-community/text-to-speech @capacitor/filesystem @capacitor/share --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi

@@ -4,6 +4,8 @@ import {
   FAST_BOT_SYSTEM_PROMPT,
   routeLayer1Local,
   parseLocalShopEntry,
+  extractMarwariWeight,
+  evaluateLocalShopMath,
   stripCmdTagForDisplay,
   parseCmdEndTag,
   buildCompactFastAiContext,
@@ -456,6 +458,123 @@ test('parseLocalShopEntry and routeLayer1Local prevent saving "8 ग्राम
   assert.equal(implicitTomato.unit, 'gm');
   assert.equal(implicitTomato.rate, 80);
   assert.equal(implicitTomato.amount, 8);
+});
+
+test('extractMarwariWeight & evaluateLocalShopMath handle all Paav fractions, exactGrams, and 0ms arithmetic', () => {
+  // 1. All 15 longest-first Marwari Paav weights
+  const cases: Array<[string, number, string, number, string]> = [
+    ['पौने चार पाव', 938, 'gm', 0.9375, 'पौने चार पाव'],
+    ['साढ़े तीन पाव', 875, 'gm', 0.875, 'साढ़े तीन पाव'],
+    ['सवा तीन पाव', 813, 'gm', 0.8125, 'सवा तीन पाव'],
+    ['पौने तीन पाव', 688, 'gm', 0.6875, 'पौने तीन पाव'],
+    ['ढाई पाव', 625, 'gm', 0.625, 'ढाई पाव'],
+    ['सवा आधा किलो', 625, 'gm', 0.625, 'ढाई पाव'],
+    ['सवा दो पाव', 563, 'gm', 0.5625, 'सवा दो पाव'],
+    ['पौने दो पाव', 438, 'gm', 0.4375, 'पौने दो पाव'],
+    ['डेढ़ पाव', 375, 'gm', 0.375, 'डेढ़ पाव'],
+    ['सवा पाव', 313, 'gm', 0.3125, 'सवा पाव'],
+    ['आधा पाव', 125, 'gm', 0.125, 'आधा पाव'],
+    ['चार पाव', 1, 'kg', 1, 'एक किलो'],
+    ['तीन पाव', 750, 'gm', 0.75, 'तीन पाव'],
+    ['दो पाव', 500, 'gm', 0.5, 'आधा किलो'],
+    ['एक पाव', 250, 'gm', 0.25, '1 पाव'],
+    ['पाव भर', 250, 'gm', 0.25, '1 पाव'],
+  ];
+
+  for (const [phrase, expectedDisp, expectedUnit, expectedKg, expectedLabel] of cases) {
+    const wt = extractMarwariWeight(` ${phrase} टमाटर `);
+    assert.equal(wt.found, true, `Should match ${phrase}`);
+    assert.equal(wt.displayQty, expectedDisp, `Display qty mismatch for ${phrase}`);
+    assert.equal(wt.unit, expectedUnit, `Unit mismatch for ${phrase}`);
+    assert.equal(wt.exactKg, expectedKg, `Exact kg mismatch for ${phrase}`);
+    assert.equal(wt.label, expectedLabel, `Label mismatch for ${phrase}`);
+  }
+
+  // "पाव भाजी" must NOT be treated as 250 gm weight
+  const pavBhaji = parseLocalShopEntry('पाव भाजी 120');
+  assert.equal(pavBhaji.status, 'valid');
+  assert.equal(pavBhaji.itemName, 'पाव भाजी');
+  assert.equal(pavBhaji.amount, 120);
+  assert.equal(pavBhaji.unit, 'Pcs');
+
+  // 2. Exact math uses 312.5 gm (0.3125 kg) NOT rounded 313 gm -> 80 * 0.3125 = ₹25 exact!
+  const sawaPavTomato = parseLocalShopEntry('सवा पाव टमाटर 80 रुपये किलो');
+  assert.equal(sawaPavTomato.status, 'valid');
+  assert.equal(sawaPavTomato.itemName, 'टमाटर');
+  assert.equal(sawaPavTomato.quantity, 313);
+  assert.equal(sawaPavTomato.exactGrams, 312.5);
+  assert.equal(sawaPavTomato.unit, 'gm');
+  assert.equal(sawaPavTomato.rate, 80);
+  assert.equal(sawaPavTomato.amount, 25);
+
+  const pauneDoPavTomato = parseLocalShopEntry('पौने दो पाव टमाटर 80 रुपये किलो');
+  assert.equal(pauneDoPavTomato.status, 'valid');
+  assert.equal(pauneDoPavTomato.quantity, 438);
+  assert.equal(pauneDoPavTomato.exactGrams, 437.5);
+  assert.equal(pauneDoPavTomato.amount, 35);
+
+  // Incomplete pure Hindi phrase without digits ("सवा पाव") NEVER saves an entry
+  const sawaPavRoute = routeLayer1Local({
+    query: 'सवा पाव',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(sawaPavRoute.handled, true);
+  assert.equal(sawaPavRoute.action, undefined);
+  assert.match(sawaPavRoute.reply, /कीमत नहीं मिली/);
+
+  // 3. Zero-error arithmetic & Weight×Rate calculator in 0ms
+  assert.equal(evaluateLocalShopMath('250 + 375 - 120'), '🧮 250 + 375 - 120 = 505');
+  assert.equal(evaluateLocalShopMath('45 गुना 8'), '🧮 45 × 8 = 360');
+  assert.equal(evaluateLocalShopMath('500 भाग 4'), '🧮 500 ÷ 4 = 125');
+  assert.equal(evaluateLocalShopMath('२५० + १२५'), '🧮 250 + 125 = 375');
+
+  const rateQuestion = evaluateLocalShopMath('सवा पाव 80 रुपये किलो कितना होगा?');
+  assert.equal(rateQuestion, '🧮 सवा पाव (~313 gm) × ₹80/kg = ₹25 (सटीक: ₹25.00)');
+
+  const pauneCharQuestion = evaluateLocalShopMath('पौने चार पाव 80 रुपये किलो कितना होगा?');
+  assert.equal(pauneCharQuestion, '🧮 पौने चार पाव (~938 gm) × ₹80/kg = ₹75 (सटीक: ₹75.00)');
+
+  // Route Layer 1 executes arithmetic & rate questions in 0ms without saving an entry
+  const routedMath = routeLayer1Local({
+    query: 'सवा पाव 80 रुपये किलो कितना होगा?',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routedMath.handled, true);
+  assert.equal(routedMath.action, undefined);
+  assert.match(routedMath.reply, /= ₹25/);
+
+  // Shop entry with 'रुपये' saves as ADD_ENTRY instead of triggering rate calculator
+  const routedSawaPavEntry = routeLayer1Local({
+    query: 'सवा पाव टमाटर 80 रुपये किलो',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routedSawaPavEntry.handled, true);
+  assert.equal(routedSawaPavEntry.action?.type, 'ADD_ENTRY');
+  assert.equal(routedSawaPavEntry.action?.payload?.amount, 25);
+  assert.equal(routedSawaPavEntry.action?.payload?.quantity, 313);
+  assert.equal(routedSawaPavEntry.action?.payload?.unit, 'gm');
+  assert.equal(routedSawaPavEntry.action?.payload?.itemName, 'टमाटर');
 });
 
 test('Layer 2 system prompt is <120 words and compact context limits to last 8 transactions', () => {

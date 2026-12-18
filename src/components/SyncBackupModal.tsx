@@ -6,7 +6,6 @@ import {
   Upload,
   ShieldCheck,
   FileSpreadsheet,
-  RefreshCw,
   Archive,
   FolderArchive,
   Settings,
@@ -27,8 +26,10 @@ import {
 import JSZip from 'jszip';
 import { SyncStatus, Transaction, AppMode, Language } from '../types';
 import { LocalStorageDB } from '../db/storage';
-import { formatDate } from '../utils/formatters';
 import { BackupArchiveManager } from '../utils/backupArchive';
+import { exportBackupFile } from '../utils/nativeFileExport';
+import { DriveBridgeBackupCard } from './DriveBridgeBackupCard';
+import type { CloudRestoreAvailable } from '../utils/driveBridgeBackup';
 import {
   getPreferredGeminiModel,
   setPreferredGeminiModel,
@@ -93,6 +94,9 @@ interface SyncBackupModalProps {
   onOpenShareReport?: () => void;
   lang?: Language;
   onToggleLang?: () => void;
+  cloudRestoreAvailable?: CloudRestoreAvailable | null;
+  onSetCloudRestoreAvailable?: (info: CloudRestoreAvailable | null) => void;
+  onSyncStateChanged?: () => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -116,6 +120,9 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onOpenShareReport,
   lang = 'hi',
   onToggleLang,
+  cloudRestoreAvailable = null,
+  onSetCloudRestoreAvailable,
+  onSyncStateChanged,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => normalizeInitialTab(initialTab));
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -173,6 +180,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     ok: boolean;
     message: string;
   } | null>(null);
+
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
@@ -277,19 +285,16 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
         }
       }
       const blob = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'hisab-kitab-enterprise-source-and-skill.zip';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      await exportBackupFile(
+        blob,
+        'hisab-kitab-enterprise-source-and-skill.zip',
+        'Hisab Kitab Source Code'
+      );
       if (data.skillMd) {
         setSkillPreviewText(data.skillMd);
       }
       setSourceExportMsg(
-        `✅ Downloaded hisab-kitab-enterprise-source-and-skill.zip (${fileEntries.length} source files + SKILL.md)`
+        `✅ Exported hisab-kitab-enterprise-source-and-skill.zip (${fileEntries.length} source files + SKILL.md)`
       );
     } catch (err: unknown) {
       setSourceExportMsg(
@@ -312,15 +317,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       }
       setSkillPreviewText(mdContent);
       const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'SKILL.md';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      setSourceExportMsg('✅ Downloaded Developer SKILL.md & Troubleshooting Guide!');
+      await exportBackupFile(blob, 'SKILL.md', 'Hisab Kitab SKILL.md');
+      setSourceExportMsg('✅ Exported Developer SKILL.md & Troubleshooting Guide!');
     } catch (err: unknown) {
       setSourceExportMsg(
         err instanceof Error ? `❌ ${err.message}` : '❌ Failed to download SKILL.md'
@@ -349,16 +347,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     setIsZipping(true);
     try {
       const { blob, fileName, manifest } = await BackupArchiveManager.createFullBackupZip();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const exported = await exportBackupFile(blob, fileName, 'Hisab Kitab .zip Backup');
       setImportStatus(
-        `Created ${fileName} (${(blob.size / 1024).toFixed(1)} KB, ${manifest.receiptsCount} receipt photos archived)`
+        exported.mode === 'native-share'
+          ? `Ready to save/share ${fileName} (${(blob.size / 1024).toFixed(1)} KB, ${manifest.receiptsCount} receipts)`
+          : `Created ${fileName} (${(blob.size / 1024).toFixed(1)} KB, ${manifest.receiptsCount} receipt photos archived)`
       );
     } catch (err) {
       console.error(err);
@@ -385,17 +378,20 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     }
   };
 
-  const handleDownloadBak = () => {
-    const jsonStr = LocalStorageDB.generateBackupSnapshot();
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hisab_kitab_backup_${Date.now()}.bak`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const handleDownloadBak = async () => {
+    try {
+      const jsonStr = LocalStorageDB.generateBackupSnapshot();
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const fileName = `hisab_kitab_backup_${Date.now()}.bak`;
+      const exported = await exportBackupFile(blob, fileName, 'Hisab Kitab .bak Snapshot');
+      setImportStatus(
+        exported.mode === 'native-share'
+          ? `Ready to save/share ${fileName}`
+          : `Downloaded ${fileName}`
+      );
+    } catch {
+      setImportStatus('Failed to export .bak snapshot');
+    }
   };
 
   const handleBakFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -420,17 +416,20 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     reader.readAsText(file);
   };
 
-  const handleDownloadCsv = () => {
-    const csvStr = LocalStorageDB.exportTransactionsToCsv(activeWorkspaceId);
-    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hisab_kitab_export_${new Date().toISOString().split('T')[0]}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  const handleDownloadCsv = async () => {
+    try {
+      const csvStr = LocalStorageDB.exportTransactionsToCsv(activeWorkspaceId);
+      const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+      const fileName = `hisab_kitab_export_${new Date().toISOString().split('T')[0]}.csv`;
+      const exported = await exportBackupFile(blob, fileName, 'Hisab Kitab CSV Export');
+      setImportStatus(
+        exported.mode === 'native-share'
+          ? `Ready to save/share ${fileName}`
+          : `Exported ${fileName}`
+      );
+    } catch {
+      setImportStatus('Failed to export CSV');
+    }
   };
 
   const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -723,8 +722,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto px-5 pb-5 pt-3.5 space-y-4">
-          {importStatus && (
-            <div className="p-3 bg-emerald-600 text-white text-xs font-semibold rounded-lg text-center">
+          {importStatus && activeTab !== 'BACKUP' && (
+            <div
+              data-testid="backup-import-status"
+              className="p-3 bg-emerald-600 text-white text-xs font-semibold rounded-lg text-center"
+            >
               {importStatus}
             </div>
           )}
@@ -1097,65 +1099,24 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
               =============================================================== */}
           {activeTab === 'BACKUP' && (
             <div className="space-y-4" data-testid="settings-panel-backup">
-              {/* Honest Sync Status Box (Local Storage Only unless OAuth is genuinely active) */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                    <HardDrive className="w-4 h-4 text-emerald-700" />
-                    <span>{isHi ? 'डेटा स्टोरेज स्थिति' : 'Sync & Storage Status'}</span>
-                  </div>
-                  {syncStatus.driveConnected && syncStatus.driveEmail ? (
-                    <span
-                      data-testid="backup-sync-status-badge"
-                      className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md"
-                    >
-                      OAuth Connected
-                    </span>
-                  ) : (
-                    <span
-                      data-testid="backup-sync-status-badge"
-                      className="text-[11px] font-semibold text-slate-700 bg-slate-200 px-2 py-0.5 rounded-md"
-                    >
-                      Local Storage Only
-                    </span>
-                  )}
-                </div>
+              {/* Login-Free Personal Google Drive Bridge Auto-Backup & Restore Card */}
+              <DriveBridgeBackupCard
+                lang={lang}
+                isSyncingExternal={syncStatus.isSyncing}
+                cloudRestoreAvailable={cloudRestoreAvailable}
+                onSetCloudRestoreAvailable={(info) => onSetCloudRestoreAvailable?.(info)}
+                onDataRestored={onDataRestored}
+                onSyncStateChanged={() => onSyncStateChanged?.()}
+              />
 
-                {syncStatus.driveConnected && syncStatus.driveEmail ? (
-                  <>
-                    <div className="text-xs text-slate-600 space-y-1 pt-1">
-                      <div className="flex justify-between">
-                        <span>Account:</span>
-                        <span className="font-mono text-slate-800 font-medium">
-                          {syncStatus.driveEmail}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Last Synced:</span>
-                        <span className="text-slate-700">
-                          {syncStatus.lastSyncedAt
-                            ? formatDate(syncStatus.lastSyncedAt, 'long')
-                            : 'Not yet'}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      onClick={onTriggerSync}
-                      disabled={syncStatus.isSyncing}
-                      className="w-full mt-1 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.isSyncing ? 'animate-spin' : ''}`} />
-                      <span>{syncStatus.isSyncing ? 'Syncing...' : 'Sync Now'}</span>
-                    </button>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {isHi
-                      ? 'आपका सारा हिसाब सुरक्षित रूप से इसी डिवाइस (Local Storage) में सेव है। डेटा सुरक्षित रखने के लिए नीचे से .zip या .bak बैकअप डाउनलोड करें।'
-                      : 'All ledger entries are stored locally on this device (Local Storage Only). Export a .zip or .bak archive below anytime to keep an external copy.'}
-                  </p>
-                )}
-              </div>
+              {importStatus && (
+                <div
+                  data-testid="backup-import-status"
+                  className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900"
+                >
+                  {importStatus}
+                </div>
+              )}
 
               {/* Backup & Portability Options (.zip, .bak, CSV) */}
               <div className="grid grid-cols-2 gap-3 pt-1">

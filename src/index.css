@@ -134,3 +134,18 @@ body {
     animation: none !important;
   }
 }
+
+@keyframes undo-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.undo-progress-bar {
+  transform-origin: left;
+  animation: undo-shrink 5s linear forwards;
+}
+

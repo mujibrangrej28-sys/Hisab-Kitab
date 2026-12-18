@@ -16,6 +16,7 @@ import {
   FAST_BOT_SYSTEM_PROMPT,
   routeLayer1Local,
   parseLocalShopEntry,
+  evaluateLocalShopMath,
   stripCmdTagForDisplay,
   parseCmdEndTag,
   buildCompactFastAiContext,
@@ -446,6 +447,11 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       /\b(likho|likh|likhdo|add|jodo|dal|daal|save|entry|log|diye|diya|liye|liya|aayi|aaya|paid|spent|लिखो|लिख|जोड़ो)\b/i.test(
         lower
       );
+
+    const mathReply = evaluateLocalShopMath(trimmed);
+    if (mathReply) {
+      return { reply: mathReply };
+    }
 
     const shopEntry = parseLocalShopEntry(trimmed);
     if (shopEntry.status === 'incomplete' && shopEntry.missingReason) {
