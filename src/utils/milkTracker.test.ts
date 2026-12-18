@@ -194,4 +194,61 @@ describe('milkTracker engine', () => {
     assert.equal(ok2.ok, true);
     assert.equal(loadMilkTrackerData().overrides['2026-12-10']?.note, 'Party');
   });
+
+  it('supports backward-compatible extraEntries, filters qty<=0, updates totals, and cleans up default overrides', () => {
+    let data = getDefaultMilkTrackerData(new Date(2026, 11, 18));
+    data = updateMilkConfig(data, { startDate: '2026-12-10' }, '2026-12-12');
+
+    // Old override without extraEntries defaults safely to []
+    data = setMilkDayOverride(data, '2026-12-10', { morning: 1, evening: 1, note: 'Old note' });
+    const oldDay = getDayMilkEntry('2026-12-10', data, '2026-12-12');
+    assert.deepEqual(oldDay.extraEntries, []);
+    assert.equal(oldDay.extraTotal, 0);
+    assert.equal(oldDay.total, 2);
+
+    // Add Afternoon (1) + Night (0.5) + zero-qty entry (must be filtered out)
+    data = setMilkDayOverride(data, '2026-12-11', {
+      morning: 1,
+      evening: 1,
+      extraEntries: [
+        { id: 'ex1', label: 'Afternoon', time: '14:30', qty: 1 },
+        { id: 'ex2', label: 'Night', time: '22:00', qty: 0.5 },
+        { id: 'ex_zero', label: 'Invalid', qty: 0 },
+      ],
+    });
+    const extraDay = getDayMilkEntry('2026-12-11', data, '2026-12-12');
+    assert.equal(extraDay.extraEntries.length, 2);
+    assert.equal(extraDay.extraTotal, 1.5);
+    assert.equal(extraDay.total, 3.5);
+    assert.equal(extraDay.amount, 210);
+    assert.equal(extraDay.status, 'extra');
+    assert.equal(extraDay.isOverride, true);
+
+    // Month summary includes extraTotal in totalMilk, totalBill, and pendingAmount
+    // Active days: 10 (2), 11 (3.5), 12 (2) = 7.5 kg * ₹60 = ₹450
+    const summary = getMonthMilkSummary('2026-12', data, '2026-12-12');
+    assert.equal(summary.extraTotal, 1.5);
+    assert.equal(summary.totalMilk, 7.5);
+    assert.equal(summary.totalBill, 450);
+    assert.equal(summary.pendingAmount, 450);
+
+    // Saving default morning/evening with no note and empty extraEntries deletes override key
+    data = setMilkDayOverride(data, '2026-12-11', {
+      morning: 1,
+      evening: 1,
+      extraEntries: [{ id: 'ex_only_zero', label: 'Afternoon', qty: 0 }],
+    });
+    assert.equal('2026-12-11' in data.overrides, false);
+
+    // Saving non-default extra entry marks Drive dirty & round-trips in cloud payload
+    data = setMilkDayOverride(data, '2026-12-12', {
+      morning: 1,
+      evening: 1,
+      extraEntries: [{ id: 'ex3', label: 'दोपहर', time: '14:15', qty: 1 }],
+    });
+    saveMilkTrackerData(data);
+    assert.equal(store.get('hisab_drive_dirty'), 'true');
+    const cloud = buildCloudPayload();
+    assert.equal(cloud.milkTracker?.overrides['2026-12-12']?.extraEntries?.[0]?.time, '14:15');
+  });
 });

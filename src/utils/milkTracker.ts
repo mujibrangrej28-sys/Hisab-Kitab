@@ -18,11 +18,19 @@ export interface MilkConfig {
   rateHistory: MilkRateHistoryEntry[];
 }
 
+export interface MilkExtraEntry {
+  id: string;
+  label: string;
+  time?: string;
+  qty: number;
+}
+
 export interface MilkDayOverride {
   morning: number;
   evening: number;
   note?: string;
   customRate?: number;
+  extraEntries?: MilkExtraEntry[];
 }
 
 export interface MilkMonthPayment {
@@ -43,6 +51,8 @@ export interface MilkDayEntry {
   dateStr: string;
   morning: number;
   evening: number;
+  extraEntries: MilkExtraEntry[];
+  extraTotal: number;
   total: number;
   rate: number;
   amount: number;
@@ -56,6 +66,7 @@ export interface MilkMonthSummary {
   totalMilk: number;
   morningTotal: number;
   eveningTotal: number;
+  extraTotal: number;
   totalBill: number;
   paidAmount: number;
   pendingAmount: number;
@@ -167,6 +178,37 @@ function sanitizeNumberNonNeg(val: unknown, fallback: number): number {
   return round2(num);
 }
 
+export function sanitizeExtraEntries(raw: unknown): MilkExtraEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const result: MilkExtraEntry[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const qty = round2(Number(rec.qty));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim().slice(0, 48)
+        : `ex_${Date.now()}_${i}`;
+    const label =
+      typeof rec.label === 'string' && rec.label.trim()
+        ? rec.label.trim().slice(0, 40)
+        : 'Extra';
+    const time =
+      typeof rec.time === 'string' && /^\d{2}:\d{2}$/.test(rec.time.trim())
+        ? rec.time.trim()
+        : undefined;
+    result.push({
+      id,
+      label,
+      ...(time ? { time } : {}),
+      qty,
+    });
+  }
+  return result;
+}
+
 export function validateMilkTrackerData(raw: unknown): raw is MilkTrackerData {
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Record<string, unknown>;
@@ -206,6 +248,7 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
     for (const [dateKey, val] of Object.entries(obj.overrides as Record<string, unknown>)) {
       if (!isValidLocalDateStr(dateKey) || !val || typeof val !== 'object') continue;
       const ov = val as Record<string, unknown>;
+      const extraEntries = sanitizeExtraEntries(ov.extraEntries);
       const entry: MilkDayOverride = {
         morning: sanitizeNumberNonNeg(ov.morning, 0),
         evening: sanitizeNumberNonNeg(ov.evening, 0),
@@ -218,6 +261,9 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
         if (Number.isFinite(cr) && cr > 0) {
           entry.customRate = round2(cr);
         }
+      }
+      if (extraEntries.length > 0) {
+        entry.extraEntries = extraEntries;
       }
       overrides[dateKey] = entry;
     }
@@ -369,6 +415,8 @@ export function getDayMilkEntry(
       dateStr,
       morning: 0,
       evening: 0,
+      extraEntries: [],
+      extraTotal: 0,
       total: 0,
       rate,
       amount: 0,
@@ -382,6 +430,8 @@ export function getDayMilkEntry(
       dateStr,
       morning: 0,
       evening: 0,
+      extraEntries: [],
+      extraTotal: 0,
       total: 0,
       rate,
       amount: 0,
@@ -392,7 +442,9 @@ export function getDayMilkEntry(
 
   const morning = override ? sanitizeNumberNonNeg(override.morning, 0) : config.defaultMorning;
   const evening = override ? sanitizeNumberNonNeg(override.evening, 0) : config.defaultEvening;
-  const total = round2(morning + evening);
+  const extraEntries = override ? sanitizeExtraEntries(override.extraEntries) : [];
+  const extraTotal = round2(extraEntries.reduce((sum, e) => sum + e.qty, 0));
+  const total = round2(morning + evening + extraTotal);
   const amount = round2(total * rate);
   const defaultTotal = round2(config.defaultMorning + config.defaultEvening);
 
@@ -409,11 +461,13 @@ export function getDayMilkEntry(
     dateStr,
     morning,
     evening,
+    extraEntries,
+    extraTotal,
     total,
     rate,
     amount,
     note: override?.note,
-    isOverride: Boolean(override),
+    isOverride: Boolean(override) || extraTotal > 0,
     status,
   };
 }
@@ -427,6 +481,7 @@ export function getMonthMilkSummary(
   let totalMilk = 0;
   let morningTotal = 0;
   let eveningTotal = 0;
+  let extraTotal = 0;
   let totalBill = 0;
   let extraDaysCount = 0;
   let absentDaysCount = 0;
@@ -440,6 +495,7 @@ export function getMonthMilkSummary(
     activeDaysCount++;
     morningTotal = round2(morningTotal + entry.morning);
     eveningTotal = round2(eveningTotal + entry.evening);
+    extraTotal = round2(extraTotal + entry.extraTotal);
     totalMilk = round2(totalMilk + entry.total);
     totalBill = round2(totalBill + entry.amount);
 
@@ -455,6 +511,7 @@ export function getMonthMilkSummary(
     totalMilk,
     morningTotal,
     eveningTotal,
+    extraTotal,
     totalBill,
     paidAmount,
     pendingAmount,
@@ -550,7 +607,13 @@ export function updateMilkConfig(
 export function setMilkDayOverride(
   data: MilkTrackerData,
   dateStr: string,
-  override: { morning: number; evening: number; note?: string; customRate?: number }
+  override: {
+    morning: number;
+    evening: number;
+    note?: string;
+    customRate?: number;
+    extraEntries?: MilkExtraEntry[];
+  }
 ): MilkTrackerData {
   const morning = sanitizeNumberNonNeg(override.morning, 0);
   const evening = sanitizeNumberNonNeg(override.evening, 0);
@@ -559,13 +622,15 @@ export function setMilkDayOverride(
     override.customRate !== undefined && Number.isFinite(override.customRate) && override.customRate > 0
       ? round2(override.customRate)
       : undefined;
+  const extraEntries = sanitizeExtraEntries(override.extraEntries);
 
   const nextOverrides = { ...data.overrides };
   const isDefault =
     morning === data.config.defaultMorning &&
     evening === data.config.defaultEvening &&
     !note &&
-    customRate === undefined;
+    customRate === undefined &&
+    extraEntries.length === 0;
 
   if (isDefault) {
     delete nextOverrides[dateStr];
@@ -575,6 +640,7 @@ export function setMilkDayOverride(
       evening,
       ...(note ? { note } : {}),
       ...(customRate !== undefined ? { customRate } : {}),
+      ...(extraEntries.length > 0 ? { extraEntries } : {}),
     };
   }
 
