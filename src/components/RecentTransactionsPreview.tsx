@@ -38,32 +38,52 @@ export const RecentTransactionsPreview: React.FC<RecentTransactionsPreviewProps>
   const walletMap = new Map(wallets.map((w) => [w.id, w]));
   const memberMap = new Map(members.map((m) => [m.id, m]));
 
+  const count = transactions.length;
   const recentFour = [...transactions]
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, 4);
 
+  const countSubtitle =
+    count === 0
+      ? ''
+      : count <= 4
+      ? lang === 'hi'
+        ? `${count} एंट्री`
+        : `${count} ${count === 1 ? 'entry' : 'entries'}`
+      : lang === 'hi'
+      ? `आखिरी 4 (कुल ${count})`
+      : `Latest 4 of ${count}`;
+
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-      {/* Header with generous gap so "Last 4 entries" and "View All >" never crowd or overlap */}
+      {/* Header with dynamic entry count and generous gap */}
       <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <ReceiptText className="w-4 h-4 text-emerald-600 shrink-0" />
           <h3 className="text-sm font-bold text-slate-900 whitespace-nowrap">
             {getTranslation(lang, 'recentTransactions')}
           </h3>
-          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
-            · {getTranslation(lang, 'last4Entries')}
-          </span>
+          {countSubtitle && (
+            <span
+              data-testid="recent-transactions-subtitle"
+              className="text-[11px] font-medium text-slate-500 whitespace-nowrap"
+            >
+              {countSubtitle}
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={onViewAll}
-          className="flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 transition-colors whitespace-nowrap shrink-0 ml-2"
-        >
-          <span>{getTranslation(lang, 'viewAll')}</span>
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
+        {count > 0 && (
+          <button
+            type="button"
+            data-testid="recent-transactions-view-all"
+            onClick={onViewAll}
+            className="flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 transition-colors whitespace-nowrap shrink-0 ml-2 cursor-pointer"
+          >
+            <span>{getTranslation(lang, 'viewAll')}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {recentFour.length === 0 ? (
