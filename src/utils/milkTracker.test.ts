@@ -71,8 +71,41 @@ describe('milkTracker engine', () => {
     assert.equal(formatLocalYYYYMM(localMidnight), '2026-12');
   });
 
+  it('starts fresh installs clean at 0/0 with today startDate, zero bill, empty status, and hasMilkData false', () => {
+    const now = new Date(2026, 11, 18, 9, 0, 0);
+    const fresh = getDefaultMilkTrackerData(now);
+    assert.equal(fresh.config.defaultMorning, 0);
+    assert.equal(fresh.config.defaultEvening, 0);
+    assert.equal(fresh.config.startDate, '2026-12-18');
+    assert.equal(fresh.config.unit, 'kg');
+    assert.deepEqual(fresh.config.rateHistory, [{ effectiveFrom: '2026-12-18', rate: 60 }]);
+    assert.equal(hasMilkData(fresh), false);
+
+    const todayEntry = getDayMilkEntry('2026-12-18', fresh, '2026-12-18');
+    assert.equal(todayEntry.status, 'empty');
+    assert.equal(todayEntry.total, 0);
+    assert.equal(todayEntry.amount, 0);
+
+    const summary = getMonthMilkSummary('2026-12', fresh, '2026-12-18');
+    assert.equal(summary.totalMilk, 0);
+    assert.equal(summary.totalBill, 0);
+    assert.equal(summary.pendingAmount, 0);
+    assert.equal(summary.activeDaysCount, 0);
+
+    // Manually logging milk on a 0+0 default config marks that day non-empty and counts 1 billed day
+    const withEntry = setMilkDayOverride(fresh, '2026-12-18', { morning: 1, evening: 0 });
+    assert.equal(hasMilkData(withEntry), true);
+    const updatedDay = getDayMilkEntry('2026-12-18', withEntry, '2026-12-18');
+    assert.equal(updatedDay.status, 'extra');
+    assert.equal(updatedDay.total, 1);
+    const updatedSum = getMonthMilkSummary('2026-12', withEntry, '2026-12-18');
+    assert.equal(updatedSum.totalMilk, 1);
+    assert.equal(updatedSum.totalBill, 60);
+    assert.equal(updatedSum.activeDaysCount, 1);
+  });
+
   it('resolves rateHistory forward only and falls back safely to earliest rate (never ₹0)', () => {
-    const base = getDefaultMilkTrackerData(new Date(2026, 11, 18));
+    const base = getDefaultMilkTrackerData(new Date(2026, 11, 1));
     // Start date is 2026-12-01 at ₹60
     const updated = updateMilkConfig(
       base,
@@ -95,7 +128,11 @@ describe('milkTracker engine', () => {
 
   it('computes inactive, future, regular, extra, less, and absent days accurately and cleans default overrides', () => {
     let data = getDefaultMilkTrackerData(new Date(2026, 11, 18));
-    data = updateMilkConfig(data, { startDate: '2026-12-05' }, '2026-12-18');
+    data = updateMilkConfig(
+      data,
+      { startDate: '2026-12-05', defaultMorning: 1, defaultEvening: 1 },
+      '2026-12-18'
+    );
 
     assert.equal(getDayMilkEntry('2026-12-04', data, '2026-12-18').status, 'inactive');
     assert.equal(getDayMilkEntry('2026-12-04', data, '2026-12-18').total, 0);
@@ -197,7 +234,11 @@ describe('milkTracker engine', () => {
 
   it('supports backward-compatible extraEntries, filters qty<=0, updates totals, and cleans up default overrides', () => {
     let data = getDefaultMilkTrackerData(new Date(2026, 11, 18));
-    data = updateMilkConfig(data, { startDate: '2026-12-10' }, '2026-12-12');
+    data = updateMilkConfig(
+      data,
+      { startDate: '2026-12-10', defaultMorning: 1, defaultEvening: 1 },
+      '2026-12-12'
+    );
 
     // Old override without extraEntries defaults safely to []
     data = setMilkDayOverride(data, '2026-12-10', { morning: 1, evening: 1, note: 'Old note' });

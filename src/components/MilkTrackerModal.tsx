@@ -701,14 +701,28 @@ export const MilkTrackerModal: React.FC<MilkTrackerModalProps> = ({
               <span>
                 {existingMonthPayment && existingMonthPayment.paidAmount > 0
                   ? isHi
-                    ? '✏️ पेमेंट बदलें (Edit Payment)'
-                    : '✏️ Edit Payment'
+                    ? 'पेमेंट बदलें (Edit Payment)'
+                    : 'Edit Payment'
                   : isHi
-                  ? '💳 बिल जमा करें (Pay Bill)'
-                  : '💳 Pay Bill'}
+                  ? 'बिल जमा करें (Pay Bill)'
+                  : 'Pay Bill'}
               </span>
             </button>
           </div>
+
+          {/* Empty Setup Hint when default is 0+0 and month has 0 milk */}
+          {milkData.config.defaultMorning === 0 &&
+            milkData.config.defaultEvening === 0 &&
+            monthSummary.totalMilk === 0 && (
+              <div
+                data-testid="milk-empty-setup-hint"
+                className="px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-600 text-center leading-snug"
+              >
+                {isHi
+                  ? 'रोज़ का नियमित दूध सेट करने के लिए ऊपर ⚙️ Settings दबाएं, या किसी भी तारीख पर टैप करके जोड़ें'
+                  : 'Tap ⚙️ Settings above to set daily milk, or tap any date to log'}
+              </div>
+            )}
 
           {/* 3. Zero-Overflow 7-Column Calendar Grid */}
           <div className="space-y-1.5">
@@ -732,11 +746,15 @@ export const MilkTrackerModal: React.FC<MilkTrackerModalProps> = ({
                 const isToday = entry.dateStr === todayStr;
                 const isInactive = entry.status === 'inactive';
                 const isFuture = entry.status === 'future';
+                const isEmpty = entry.status === 'empty';
 
                 let cellStyle =
                   'bg-emerald-50/80 border-emerald-200 text-emerald-950 hover:bg-emerald-100/70';
                 if (isInactive || isFuture) {
                   cellStyle = 'bg-slate-50 border-slate-100 text-slate-400';
+                } else if (isEmpty) {
+                  cellStyle =
+                    'bg-slate-50 border-slate-200 text-slate-400 hover:bg-slate-100/80';
                 } else if (entry.status === 'extra') {
                   cellStyle =
                     'bg-blue-50 border-blue-400 text-blue-950 hover:bg-blue-100/70';
@@ -748,7 +766,7 @@ export const MilkTrackerModal: React.FC<MilkTrackerModalProps> = ({
                 const splitRaw = `${formatMilkQty(entry.morning)}+${formatMilkQty(entry.evening)}`;
                 const hasExtraTimed = entry.extraTotal > 0;
                 let bottomBadge = '';
-                if (!isInactive && !isFuture) {
+                if (!isInactive && !isFuture && !isEmpty) {
                   if (hasExtraTimed) {
                     const extraSplit = `${splitRaw}+`;
                     if (entry.morning > 0 && entry.evening > 0 && extraSplit.length <= 6) {
@@ -786,7 +804,7 @@ export const MilkTrackerModal: React.FC<MilkTrackerModalProps> = ({
                       {dayNum}
                     </span>
                     <span className="text-xs font-black leading-none tabular-nums">
-                      {isInactive || isFuture ? '—' : formatMilkQty(entry.total)}
+                      {isInactive || isFuture || isEmpty ? '—' : formatMilkQty(entry.total)}
                     </span>
                     <span className="text-[9px] font-bold leading-none tabular-nums opacity-75 h-[9px] whitespace-nowrap">
                       {bottomBadge}

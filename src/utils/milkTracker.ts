@@ -45,7 +45,7 @@ export interface MilkTrackerData {
   payments: Record<string, MilkMonthPayment>; // key: local YYYY-MM
 }
 
-export type MilkDayStatus = 'inactive' | 'future' | 'regular' | 'extra' | 'less' | 'absent';
+export type MilkDayStatus = 'inactive' | 'future' | 'empty' | 'regular' | 'extra' | 'less' | 'absent';
 
 export interface MilkDayEntry {
   dateStr: string;
@@ -157,13 +157,13 @@ export function sortRateHistory(entries: MilkRateHistoryEntry[]): MilkRateHistor
 }
 
 export function getDefaultMilkTrackerData(now: Date = new Date()): MilkTrackerData {
-  const startDate = getMonthFirstDayLocal(now);
+  const startDate = getTodayLocalYYYYMMDD(now);
   return {
     config: {
       enabled: true,
       unit: 'kg',
-      defaultMorning: 1,
-      defaultEvening: 1,
+      defaultMorning: 0,
+      defaultEvening: 0,
       startDate,
       rateHistory: [{ effectiveFrom: startDate, rate: 60 }],
     },
@@ -291,8 +291,8 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
     config: {
       enabled: typeof rawCfg.enabled === 'boolean' ? rawCfg.enabled : true,
       unit: rawCfg.unit === 'Ltr' ? 'Ltr' : 'kg',
-      defaultMorning: sanitizeNumberNonNeg(rawCfg.defaultMorning, 1),
-      defaultEvening: sanitizeNumberNonNeg(rawCfg.defaultEvening, 1),
+      defaultMorning: sanitizeNumberNonNeg(rawCfg.defaultMorning, 0),
+      defaultEvening: sanitizeNumberNonNeg(rawCfg.defaultEvening, 0),
       startDate,
       rateHistory,
     },
@@ -370,10 +370,8 @@ export function hasMilkData(data?: MilkTrackerData | null): boolean {
   if (Object.keys(data.payments || {}).length > 0) return true;
   const cfg = data.config;
   if (!cfg) return false;
-  if ((cfg.rateHistory || []).length > 1) return true;
-  if (cfg.defaultMorning !== 1 || cfg.defaultEvening !== 1 || cfg.unit !== 'kg') return true;
-  if (cfg.rateHistory?.[0]?.rate !== 60) return true;
-  return false;
+  if (cfg.defaultMorning === 0 && cfg.defaultEvening === 0) return false;
+  return true;
 }
 
 /**
@@ -450,7 +448,7 @@ export function getDayMilkEntry(
 
   let status: MilkDayStatus = 'regular';
   if (total === 0) {
-    status = 'absent';
+    status = defaultTotal === 0 ? 'empty' : 'absent';
   } else if (total > defaultTotal) {
     status = 'extra';
   } else if (total < defaultTotal) {
@@ -492,7 +490,7 @@ export function getMonthMilkSummary(
     const entry = getDayMilkEntry(dateStr, data, todayStr);
     if (entry.status === 'inactive' || entry.status === 'future') continue;
 
-    activeDaysCount++;
+    if (entry.total > 0) activeDaysCount++;
     morningTotal = round2(morningTotal + entry.morning);
     eveningTotal = round2(eveningTotal + entry.evening);
     extraTotal = round2(extraTotal + entry.extraTotal);

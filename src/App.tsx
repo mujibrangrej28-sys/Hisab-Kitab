@@ -797,6 +797,13 @@ export default function App() {
     const todayEntry = getDayMilkEntry(todayStr, milkData, todayStr);
     const monthSum = getMonthMilkSummary(ym, milkData, todayStr);
     const u = milkData.config.unit;
+    if (
+      milkData.config.defaultMorning === 0 &&
+      milkData.config.defaultEvening === 0 &&
+      monthSum.totalMilk === 0
+    ) {
+      return `0 ${u} · ₹0`;
+    }
     return lang === 'hi'
       ? `आज: ${formatMilkQty(todayEntry.total)} ${u} · माह: ${formatIndianCurrency(monthSum.totalBill)}`
       : `Today: ${formatMilkQty(todayEntry.total)} ${u} · Mo: ${formatIndianCurrency(monthSum.totalBill)}`;
