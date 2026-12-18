@@ -95,13 +95,19 @@ test('LocalStorageDB supports dynamic Space creation, rename, delete, and strict
 
 test('LocalStorageDB persists Simple Mode vs Professional Mode and includes General / Others category', () => {
   LocalStorageDB.resetAllDataToZero();
-  assert.equal(LocalStorageDB.getAppMode(), 'PROFESSIONAL');
+  assert.equal(LocalStorageDB.getAppMode(), 'pro');
 
+  LocalStorageDB.setAppMode('simple');
+  assert.equal(LocalStorageDB.getAppMode(), 'simple');
+
+  LocalStorageDB.setAppMode('pro');
+  assert.equal(LocalStorageDB.getAppMode(), 'pro');
+
+  // Legacy values migrate cleanly
   LocalStorageDB.setAppMode('SIMPLE');
-  assert.equal(LocalStorageDB.getAppMode(), 'SIMPLE');
-
+  assert.equal(LocalStorageDB.getAppMode(), 'simple');
   LocalStorageDB.setAppMode('PROFESSIONAL');
-  assert.equal(LocalStorageDB.getAppMode(), 'PROFESSIONAL');
+  assert.equal(LocalStorageDB.getAppMode(), 'pro');
 
   const cats = LocalStorageDB.getCategories('ws-personal');
   assert.ok(cats.some((c) => c.name === 'General / Others'));

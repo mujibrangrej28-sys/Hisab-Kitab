@@ -20,6 +20,9 @@ import {
   Eye,
   Clock,
   Terminal,
+  Languages,
+  Code2,
+  HardDrive,
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { SyncStatus, Transaction, AppMode, Language } from '../types';
@@ -61,9 +64,17 @@ import {
   type VisibleFeatureKey,
 } from '../utils/visibleFeatures';
 
+type SettingsTabId = 'GENERAL' | 'BACKUP' | 'DEVELOPER';
+
+function normalizeInitialTab(tab?: string): SettingsTabId {
+  if (tab === 'BACKUP' || tab === 'SYNC') return 'BACKUP';
+  if (tab === 'DEVELOPER') return 'DEVELOPER';
+  return 'GENERAL';
+}
+
 interface SyncBackupModalProps {
   isOpen: boolean;
-  initialTab?: 'SYNC' | 'SETTINGS';
+  initialTab?: SettingsTabId | 'SYNC' | 'SETTINGS';
   onClose: () => void;
   syncStatus: SyncStatus;
   onTriggerSync: () => void;
@@ -81,11 +92,12 @@ interface SyncBackupModalProps {
   onToggleVisibleFeature?: (key: VisibleFeatureKey) => void;
   onOpenShareReport?: () => void;
   lang?: Language;
+  onToggleLang?: () => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   isOpen,
-  initialTab = 'SETTINGS',
+  initialTab = 'GENERAL',
   onClose,
   syncStatus,
   onTriggerSync,
@@ -103,8 +115,9 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onToggleVisibleFeature,
   onOpenShareReport,
   lang = 'hi',
+  onToggleLang,
 }) => {
-  const [activeTab, setActiveTab] = useState<'SYNC' | 'SETTINGS'>(initialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(() => normalizeInitialTab(initialTab));
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState(false);
 
@@ -175,7 +188,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setActiveTab(initialTab);
+      setActiveTab(normalizeInitialTab(initialTab));
       setConfirmResetStep(false);
       setPinMsg(null);
       setAiTestResult(null);
@@ -598,6 +611,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
     setPinMsg({ type: 'success', text: '4-Digit PIN updated successfully.' });
   };
 
+  const isHi = lang === 'hi';
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
       <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
@@ -605,129 +620,544 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
         <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/90">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-              {activeTab === 'SYNC' ? (
+              {activeTab === 'BACKUP' ? (
                 <Cloud className="w-4 h-4" />
+              ) : activeTab === 'DEVELOPER' ? (
+                <Code2 className="w-4 h-4" />
               ) : (
                 <Settings className="w-4 h-4" />
               )}
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                {activeTab === 'SYNC'
-                  ? 'Google Drive Sync & Data Portability'
-                  : 'App Settings, Security & Reset'}
+                {activeTab === 'BACKUP'
+                  ? isHi
+                    ? 'बैकअप व डेटा सुरक्षा'
+                    : 'Backup & Restore'
+                  : activeTab === 'DEVELOPER'
+                  ? isHi
+                    ? 'एडवांस व डेवलपर टूल्स'
+                    : 'Developer & Advanced'
+                  : isHi
+                  ? 'सामान्य सेटिंग्स व सुरक्षा'
+                  : 'General Settings & Security'}
               </h3>
               <p className="text-[11px] text-slate-500">
-                {activeTab === 'SYNC'
-                  ? 'Zero-Firebase, WhatsApp-style hidden AppData storage'
-                  : 'Manage PIN lock, SMS parser, and ₹0 ledger reset'}
+                {activeTab === 'BACKUP'
+                  ? isHi
+                    ? 'स्थानीय .zip / .bak बैकअप और CSV एक्सपोर्ट'
+                    : 'Local .zip / .bak archives & CSV portability'
+                  : activeTab === 'DEVELOPER'
+                  ? isHi
+                    ? 'AI जांच, सोर्स कोड, रीसेट और API सेटअप'
+                    : 'AI model test, source zip, ledger reset & API override'
+                  : isHi
+                  ? 'मोड, भाषा, फीचर्स और PIN लॉक बदलें'
+                  : 'App mode, language, features & PIN lock'}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
+            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Tab Bar */}
-        <div className="shrink-0 flex border-b border-slate-100 bg-slate-50/50 px-5 pt-2 gap-2">
+        {/* 3-Tab Bar: General | Backup | Developer */}
+        <div
+          role="tablist"
+          aria-label="Settings Sections"
+          className="shrink-0 grid grid-cols-3 border-b border-slate-100 bg-slate-50/70 px-3 pt-2 gap-1"
+        >
           <button
             type="button"
-            onClick={() => setActiveTab('SETTINGS')}
-            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
-              activeTab === 'SETTINGS'
+            role="tab"
+            aria-selected={activeTab === 'GENERAL'}
+            data-testid="settings-tab-general"
+            onClick={() => setActiveTab('GENERAL')}
+            className={`pb-2.5 px-2 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'GENERAL'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Settings &amp; Security</span>
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isHi ? 'सामान्य (General)' : 'General'}</span>
           </button>
+
           <button
             type="button"
-            onClick={() => setActiveTab('SYNC')}
-            className={`pb-2.5 px-3 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
-              activeTab === 'SYNC'
+            role="tab"
+            aria-selected={activeTab === 'BACKUP'}
+            data-testid="settings-tab-backup"
+            onClick={() => setActiveTab('BACKUP')}
+            className={`pb-2.5 px-2 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'BACKUP'
                 ? 'border-emerald-600 text-emerald-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Cloud className="w-3.5 h-3.5" />
-            <span>Backup &amp; Drive Sync</span>
+            <HardDrive className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isHi ? 'बैकअप (Backup)' : 'Backup'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'DEVELOPER'}
+            data-testid="settings-tab-developer"
+            onClick={() => setActiveTab('DEVELOPER')}
+            className={`pb-2.5 px-2 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'DEVELOPER'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isHi ? 'एडवांस (Dev)' : 'Developer'}</span>
           </button>
         </div>
 
-        {/* Scrollable Body (pt-3 top padding prevents Simple/Pro mode cards clipping below tab bar) */}
-        <div className="flex-1 overflow-y-auto px-5 pb-5 pt-3 space-y-4">
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-5 pb-5 pt-3.5 space-y-4">
           {importStatus && (
             <div className="p-3 bg-emerald-600 text-white text-xs font-semibold rounded-lg text-center">
               {importStatus}
             </div>
           )}
 
-          {activeTab === 'SYNC' ? (
-            <>
-              {/* Status Box */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span>Google Drive AppData Sync</span>
+          {/* ===============================================================
+              TAB 1: GENERAL (सामान्य)
+              =============================================================== */}
+          {activeTab === 'GENERAL' && (
+            <div className="space-y-4" data-testid="settings-panel-general">
+              {/* 1. Simple Mode vs Professional Mode Selector Cards */}
+              <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <div>
+                  <div className="text-xs font-bold text-slate-900">
+                    {isHi ? 'ऐप मोड चुनें (App Experience Mode)' : 'App Mode (Simple vs Professional)'}
                   </div>
-                  <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md">
-                    Active &amp; Encrypted
-                  </span>
-                </div>
-
-                <div className="text-xs text-slate-600 space-y-1 pt-1">
-                  <div className="flex justify-between">
-                    <span>Account:</span>
-                    <span className="font-mono text-slate-800 font-medium">
-                      {syncStatus.driveEmail || 'mujibrangrej28@gmail.com'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Last Synced:</span>
-                    <span className="text-slate-700">
-                      {syncStatus.lastSyncedAt
-                        ? formatDate(syncStatus.lastSyncedAt, 'long')
-                        : 'Just now'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Encrypted Snapshot Size:</span>
-                    <span className="font-mono text-slate-700">
-                      {(syncStatus.backupSizeBytes / 1024).toFixed(1)} KB
-                    </span>
+                  <div className="text-[11px] text-slate-600">
+                    {isHi
+                      ? 'दोनों मोड एक ही हिसाब और डेटा को शेयर करते हैं'
+                      : 'Both modes read and write the exact same entries'}
                   </div>
                 </div>
 
-                <button
-                  onClick={onTriggerSync}
-                  disabled={syncStatus.isSyncing}
-                  className="w-full mt-2 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="mode-select-simple"
+                    onClick={() => onChangeAppMode('simple')}
+                    className={`p-3 rounded-xl text-left border-2 transition-all cursor-pointer space-y-1 ${
+                      appMode === 'simple'
+                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-black">
+                      {isHi ? 'सरल मोड (Simple Mode)' : 'Simple Mode (सरल मोड)'}
+                    </div>
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        appMode === 'simple' ? 'text-emerald-50' : 'text-slate-500'
+                      }`}
+                    >
+                      {isHi
+                        ? 'केवल कुल खर्च, 3-बॉक्स + सामान लिखें, बिल स्कैन और हिस्ट्री'
+                        : 'Ultra-easy shop view: Total Spent, 3-field Add Item, Scan Bill & History'}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="mode-select-pro"
+                    onClick={() => onChangeAppMode('pro')}
+                    className={`p-3 rounded-xl text-left border-2 transition-all cursor-pointer space-y-1 ${
+                      appMode === 'pro'
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-xs font-black">
+                      {isHi ? 'प्रोफेशनल मोड (Pro Mode)' : 'Professional Mode (प्रो मोड)'}
+                    </div>
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        appMode === 'pro' ? 'text-slate-200' : 'text-slate-500'
+                      }`}
+                    >
+                      {isHi
+                        ? 'पूरा लेजर, आया-गया, उधार खाता, बजट, स्पेस और वॉलेट'
+                        : 'Full ledger, Received & Balance, Udhaar, Budgets, Spaces & Wallets'}
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. App Language Toggle (EN / हिंदी) */}
+              {onToggleLang && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Languages className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {isHi ? 'ऐप की भाषा (Language)' : 'App Language (ऐप भाषा)'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {isHi ? 'English या हिंदी चुनें' : 'Switch between English & Hindi'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white border border-slate-200 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="settings-lang-en"
+                      onClick={() => {
+                        if (lang !== 'en') onToggleLang();
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        lang === 'en'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      EN
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-lang-hi"
+                      onClick={() => {
+                        if (lang !== 'hi') onToggleLang();
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        lang === 'hi'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      हिंदी
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Feature Visibility Toggles (Cleanly for Pro Mode) */}
+              {visibleFeatures && onToggleVisibleFeature && (
+                <div
+                  data-testid="settings-feature-toggles"
+                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.isSyncing ? 'animate-spin' : ''}`} />
-                  <span>
-                    {syncStatus.isSyncing
-                      ? 'Syncing to Drive AppData...'
-                      : 'Sync Now (WhatsApp-Style)'}
-                  </span>
-                </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        {isHi
+                          ? 'प्रो होम स्क्रीन फीचर (Feature Visibility)'
+                          : 'Pro Mode Feature Visibility'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {appMode === 'simple'
+                          ? isHi
+                            ? 'सरल मोड में अतिरिक्त फीचर स्वतः छिपे रहते हैं'
+                            : 'Extra modules stay hidden in Simple Mode (switch to Pro to customize)'
+                          : isHi
+                          ? 'जरूरत के हिसाब से विकल्प चालू या बंद करें'
+                          : 'Keep Home clean or enable extra ledger tools'}
+                      </div>
+                    </div>
+                    {appMode === 'pro' && onOpenShareReport && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenShareReport();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 whitespace-nowrap cursor-pointer"
+                      >
+                        📊 {isHi ? 'रिपोर्ट' : 'Summary'}
+                      </button>
+                    )}
+                  </div>
+
+                  {appMode === 'pro' && (
+                    <div className="space-y-1.5 pt-1">
+                      {VISIBLE_FEATURE_ITEMS.map((item) => {
+                        const isEnabled = visibleFeatures[item.key];
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => onToggleVisibleFeature(item.key)}
+                            data-testid={`settings-feature-toggle-${item.key}`}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                <span>{item.emoji}</span>
+                                <span className="truncate">
+                                  {isHi ? item.labelHi : item.labelEn}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                                isEnabled
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isEnabled ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 4. App Lock (PIN / Biometric) */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">App Security Lock</div>
+                      <div className="text-[11px] text-slate-500">
+                        Lock immediately with Fingerprint / Face / 4-digit PIN
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onLockNow();
+                    }}
+                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Lock App Now
+                  </button>
+                </div>
+
+                <div className="h-px bg-slate-200" />
+
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-emerald-600" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Biometric / PIN Lock on Startup
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Require fingerprint or 4-digit PIN when opening the app
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleAppLockOnStart}
+                    className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                      appLockOnStart
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {appLockOnStart ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="h-px bg-slate-200" />
+
+                <form onSubmit={handleChangePin} className="space-y-2.5">
+                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Change 4-Digit Security PIN</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={currentPin}
+                      onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Current PIN"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={newPin}
+                      onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="New PIN"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={confirmPin}
+                      onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Confirm PIN"
+                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
+                      required
+                    />
+                  </div>
+                  {pinMsg && (
+                    <p
+                      className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 ${
+                        pinMsg.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {pinMsg.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{pinMsg.text}</span>
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Update 4-Digit PIN
+                  </button>
+                </form>
               </div>
 
-              {/* Anti-Corruption Notice */}
-              <div className="text-xs text-slate-500 bg-emerald-50/50 p-3 rounded-lg border border-emerald-100">
-                <strong>Anti-Corruption Guarantee:</strong> Before any cloud upload or sync, a local
-                atomic <code className="font-mono text-slate-700">.bak</code> snapshot is preserved.
-                Even if battery managers kill the task mid-sync, your local ledger remains untampered.
+              {/* 5. Bank SMS Auto-Parser & Pro Space/Wallet Management */}
+              {appMode === 'pro' && (
+                <>
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-blue-600" />
+                      <div>
+                        <div className="text-xs font-bold text-slate-800">Bank SMS Auto-Parser</div>
+                        <div className="text-[11px] text-slate-500">
+                          Parse Indian Bank &amp; UPI alerts locally
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleSmsParser(!smsParserEnabled)}
+                      className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        smsParserEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {smsParserEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {(onOpenManageSpaces || onOpenWalletTransfer) && (
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="text-xs font-bold text-slate-800">
+                        Custom Khata (Spaces) &amp; Wallet Management
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {onOpenManageSpaces && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenManageSpaces();
+                            }}
+                            className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
+                          >
+                            📒 Manage Spaces
+                          </button>
+                        )}
+                        {onOpenWalletTransfer && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenWalletTransfer();
+                            }}
+                            className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
+                          >
+                            👛 Manage Wallets
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ===============================================================
+              TAB 2: BACKUP (बैकअप)
+              =============================================================== */}
+          {activeTab === 'BACKUP' && (
+            <div className="space-y-4" data-testid="settings-panel-backup">
+              {/* Honest Sync Status Box (Local Storage Only unless OAuth is genuinely active) */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <HardDrive className="w-4 h-4 text-emerald-700" />
+                    <span>{isHi ? 'डेटा स्टोरेज स्थिति' : 'Sync & Storage Status'}</span>
+                  </div>
+                  {syncStatus.driveConnected && syncStatus.driveEmail ? (
+                    <span
+                      data-testid="backup-sync-status-badge"
+                      className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md"
+                    >
+                      OAuth Connected
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="backup-sync-status-badge"
+                      className="text-[11px] font-semibold text-slate-700 bg-slate-200 px-2 py-0.5 rounded-md"
+                    >
+                      Local Storage Only
+                    </span>
+                  )}
+                </div>
+
+                {syncStatus.driveConnected && syncStatus.driveEmail ? (
+                  <>
+                    <div className="text-xs text-slate-600 space-y-1 pt-1">
+                      <div className="flex justify-between">
+                        <span>Account:</span>
+                        <span className="font-mono text-slate-800 font-medium">
+                          {syncStatus.driveEmail}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Last Synced:</span>
+                        <span className="text-slate-700">
+                          {syncStatus.lastSyncedAt
+                            ? formatDate(syncStatus.lastSyncedAt, 'long')
+                            : 'Not yet'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={onTriggerSync}
+                      disabled={syncStatus.isSyncing}
+                      className="w-full mt-1 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncStatus.isSyncing ? 'animate-spin' : ''}`} />
+                      <span>{syncStatus.isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {isHi
+                      ? 'आपका सारा हिसाब सुरक्षित रूप से इसी डिवाइस (Local Storage) में सेव है। डेटा सुरक्षित रखने के लिए नीचे से .zip या .bak बैकअप डाउनलोड करें।'
+                      : 'All ledger entries are stored locally on this device (Local Storage Only). Export a .zip or .bak archive below anytime to keep an external copy.'}
+                  </p>
+                )}
               </div>
 
-              {/* Backup & Portability Options */}
+              {/* Backup & Portability Options (.zip, .bak, CSV) */}
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <button
                   onClick={handleDownloadZip}
@@ -737,14 +1167,14 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5 text-emerald-800">
                       <Archive className="w-4 h-4 text-emerald-700" />
-                      <span className="text-xs font-bold">Download WhatsApp .zip Archive</span>
+                      <span className="text-xs font-bold">Download Full .zip Backup</span>
                     </div>
                     <span className="text-[10px] font-semibold text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
-                      DB + Receipts Folder
+                      DB + Receipts
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-500">
-                    Creates complete portable .zip with database.json + compressed receipt images
+                    Creates portable .zip with database.json + receipt images
                   </span>
                 </button>
 
@@ -757,7 +1187,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                     <span className="text-[10px] text-slate-400">Select Zip</span>
                   </div>
                   <span className="text-[11px] text-slate-500">
-                    Upload HisabKitab_DriveSync.zip to restore transactions and receipts
+                    Upload backup .zip to restore transactions and receipts
                   </span>
                   <input
                     ref={zipInputRef}
@@ -770,11 +1200,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
                 <button
                   onClick={handleDownloadBak}
-                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
+                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer"
                 >
                   <Download className="w-4 h-4 text-slate-600" />
                   <span className="text-xs font-bold text-slate-800">Download .bak</span>
-                  <span className="text-[11px] text-slate-400">Encrypted DB snapshot</span>
+                  <span className="text-[11px] text-slate-400">Local DB snapshot</span>
                 </button>
 
                 <label className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer">
@@ -792,7 +1222,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
                 <button
                   onClick={handleDownloadCsv}
-                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1"
+                  className="p-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-left transition-colors flex flex-col gap-1 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
                   <span className="text-xs font-bold text-slate-800">Export CSV</span>
@@ -812,116 +1242,15 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                   />
                 </label>
               </div>
-            </>
-          ) : (
-            <div className="space-y-4">
-              {/* Visible Home Features Checklist */}
-              {visibleFeatures && onToggleVisibleFeature && (
-                <div
-                  data-testid="settings-feature-toggles"
-                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">
-                        {lang === 'hi'
-                          ? 'होम स्क्रीन फीचर चुनें (Show/Hide Features)'
-                          : 'Home Screen Feature Toggles'}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {lang === 'hi'
-                          ? 'जरूरत के हिसाब से विकल्प चालू या बंद करें'
-                          : 'Keep Home clean or enable extra ledger tools'}
-                      </div>
-                    </div>
-                    {onOpenShareReport && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenShareReport();
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-emerald-800 whitespace-nowrap cursor-pointer"
-                      >
-                        📊 {lang === 'hi' ? 'रिपोर्ट' : 'Summary'}
-                      </button>
-                    )}
-                  </div>
+            </div>
+          )}
 
-                  <div className="space-y-1.5 pt-1">
-                    {VISIBLE_FEATURE_ITEMS.map((item) => {
-                      const isEnabled = visibleFeatures[item.key];
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => onToggleVisibleFeature(item.key)}
-                          data-testid={`settings-feature-toggle-${item.key}`}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-left cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                              <span>{item.emoji}</span>
-                              <span className="truncate">
-                                {lang === 'hi' ? item.labelHi : item.labelEn}
-                              </span>
-                            </div>
-                          </div>
-                          <span
-                            className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                              isEnabled
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {isEnabled ? 'ON' : 'OFF'}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* App Experience Mode Toggle (Strictly Inside Settings) */}
-              <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">
-                      App Experience Mode (ऐप मोड चुनें)
-                    </div>
-                    <div className="text-[11px] text-slate-600">
-                      Both modes share the exact same database &amp; entries
-                    </div>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onChangeAppMode('SIMPLE')}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer ${
-                      appMode === 'SIMPLE'
-                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    Simple Mode (सरल मोड)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeAppMode('PROFESSIONAL')}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer ${
-                      appMode === 'PROFESSIONAL'
-                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    Professional Mode (प्रोफेशनल मोड)
-                  </button>
-                </div>
-              </div>
-
-              {/* Server-Backed AI Status, Model Selector & Connection Test Card */}
+          {/* ===============================================================
+              TAB 3: DEVELOPER (एडवांस)
+              =============================================================== */}
+          {activeTab === 'DEVELOPER' && (
+            <div className="space-y-4" data-testid="settings-panel-developer">
+              {/* 1. AI Model & Connection Test Card */}
               <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -1024,8 +1353,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </div>
               </div>
 
-              {/* Google Enterprise Source Code & Developer SKILL.md Handover Card */}
-              <div className="p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-2.5">
+              {/* 2. Google Enterprise Source Code & Developer SKILL.md Download Card (Strictly Developer Tab) */}
+              <div
+                data-testid="developer-source-zip-card"
+                className="p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-2.5"
+              >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <FolderArchive className="w-4 h-4 text-indigo-700 shrink-0" />
@@ -1094,22 +1426,24 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 )}
               </div>
 
-              {/* Reset All Data to ₹0 */}
-              <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5">
+              {/* 3. Reset ₹0 Ledger (Strictly Developer Tab) */}
+              <div
+                data-testid="developer-reset-ledger-card"
+                className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2.5"
+              >
                 <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
                   <AlertTriangle className="w-4 h-4 text-rose-600" />
-                  <span>Reset Ledger &amp; Cached Balances</span>
+                  <span>Reset ₹0 Ledger &amp; Cached Balances</span>
                 </div>
                 <p className="text-xs text-rose-800/80">
-                  Wipes all local transactions, recurring reminders, and sets every wallet and Total
-                  Household Balance cleanly back to <strong>₹0</strong>.
+                  Wipes all local transactions, recurring reminders, and sets every wallet and balance cleanly back to <strong>₹0</strong>.
                 </p>
 
                 {!confirmResetStep ? (
                   <button
                     type="button"
                     onClick={() => setConfirmResetStep(true)}
-                    className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors shadow-xs"
+                    className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Reset All Data to ₹0</span>
@@ -1119,14 +1453,14 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                     <button
                       type="button"
                       onClick={handleConfirmResetAll}
-                      className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-lg transition-colors"
+                      className="flex-1 py-2 px-3 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
                     >
                       Confirm Wipe to ₹0
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmResetStep(false)}
-                      className="px-4 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
+                      className="px-4 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50 cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -1134,197 +1468,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 )}
               </div>
 
-              {/* Security & Lock Settings */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <div>
-                      <div className="text-xs font-bold text-slate-800">App Security Lock</div>
-                      <div className="text-[11px] text-slate-500">
-                        Lock immediately with Fingerprint / Face / 4-digit PIN
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onLockNow();
-                    }}
-                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
-                  >
-                    Lock App Now
-                  </button>
-                </div>
-
-                <div className="h-px bg-slate-200" />
-
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Lock className="w-4 h-4 text-emerald-600" />
-                    <div>
-                      <div className="text-xs font-bold text-slate-800">
-                        Biometric / PIN Lock on Startup
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Require fingerprint or 4-digit PIN when opening the app
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleAppLockOnStart}
-                    className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
-                      appLockOnStart
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-200 text-slate-600'
-                    }`}
-                  >
-                    {appLockOnStart ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="h-px bg-slate-200" />
-
-                <form onSubmit={handleChangePin} className="space-y-2.5">
-                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Change 4-Digit Security PIN</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={currentPin}
-                      onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Current PIN"
-                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
-                      required
-                    />
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={newPin}
-                      onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="New PIN"
-                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
-                      required
-                    />
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={confirmPin}
-                      onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Confirm PIN"
-                      className="px-2 py-2 text-[11px] text-center rounded-lg border border-slate-300 bg-white text-slate-900"
-                      required
-                    />
-                  </div>
-                  {pinMsg && (
-                    <p
-                      className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 ${
-                        pinMsg.type === 'success'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border border-rose-200'
-                      }`}
-                    >
-                      {pinMsg.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
-                      <span>{pinMsg.text}</span>
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors"
-                  >
-                    Update 4-Digit PIN
-                  </button>
-                </form>
-              </div>
-
-              {/* SMS Parser Setting */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <MessageSquare className="w-4 h-4 text-blue-600" />
-                  <div>
-                    <div className="text-xs font-bold text-slate-800">Bank SMS Auto-Parser</div>
-                    <div className="text-[11px] text-slate-500">
-                      Parse Indian Bank &amp; UPI alerts locally
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onToggleSmsParser(!smsParserEnabled)}
-                  className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
-                    smsParserEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
-                  }`}
-                >
-                  {smsParserEnabled ? 'ON' : 'OFF'}
-                </button>
-              </div>
-
-              {/* Custom Space / Khata & Wallet Management */}
-              {(onOpenManageSpaces || onOpenWalletTransfer) && (
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <div className="text-xs font-bold text-slate-800">
-                    Custom Khata (Spaces) &amp; Wallet Management
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {onOpenManageSpaces && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenManageSpaces();
-                        }}
-                        className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
-                      >
-                        📒 Manage Spaces / Khatas
-                      </button>
-                    )}
-                    {onOpenWalletTransfer && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenWalletTransfer();
-                        }}
-                        className="py-2 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer"
-                      >
-                        👛 Manage Wallets
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Shortcut to Backup & Restore inside Settings */}
-              <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Cloud className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div>
-                    <div className="text-xs font-bold text-emerald-950">
-                      Backup, Restore &amp; Drive Sync
-                    </div>
-                    <div className="text-[11px] text-emerald-800/80">
-                      WhatsApp-style .zip archives, .bak snapshots &amp; Drive AppData
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('SYNC')}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Open Backup
-                </button>
-              </div>
-
-              {/* Hidden 7-Tap Provider & Endpoint Switcher Panel (10-Min Auto-Lock) */}
+              {/* 4. Hidden 7-Tap Provider & Endpoint Switcher Panel (10-Min Auto-Lock) */}
               {overrideExpiresAt !== null && overrideRemainingMs > 0 && (() => {
                 const visionInfo = detectProviderVisionSupport(
                   overrideProvider,
@@ -1417,7 +1561,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Base URL & Model */}
+                    {/* Base URL, Model & Masked API Key (Always visible across all 3 provider tabs) */}
                     <div className="space-y-2">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-300 mb-1">
@@ -1584,7 +1728,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 );
               })()}
 
-              {/* App Version Label (7-Tap Secret Unlock Trigger) */}
+              {/* 5. App Version Label (7-Tap Secret Unlock Trigger - Strictly Developer Tab) */}
               <div className="pt-2 text-center space-y-1">
                 <button
                   type="button"

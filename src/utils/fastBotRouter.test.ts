@@ -354,6 +354,108 @@ test('parseLocalShopEntry and routeLayer1Local prevent saving "8 ग्राम
   const noItem = parseLocalShopEntry('₹100');
   assert.equal(noItem.status, 'incomplete');
   assert.match(noItem.missingReason || '', /सामान का नाम नहीं मिला/);
+
+  // 5. Complete Hindi Fraction & Colloquial Quantity cases
+  // आधा पाव (125 gm)
+  const aadhaPavIncomplete = parseLocalShopEntry('आधा पाव');
+  assert.equal(aadhaPavIncomplete.status, 'incomplete');
+  assert.match(aadhaPavIncomplete.missingReason || '', /125 gm/);
+
+  const routeAadhaPavIncomplete = routeLayer1Local({
+    query: 'आधा पाव',
+    lang: 'hi',
+    wallets: mockWallets,
+    transactions: mockTxs,
+    monthlyExpense: 2500,
+    monthlyIncome: 10000,
+    totalBalance: 5000,
+    activeWorkspaceName: 'Personal',
+    now,
+  });
+  assert.equal(routeAadhaPavIncomplete.handled, true);
+  assert.equal(routeAadhaPavIncomplete.action, undefined);
+
+  const aadhaPavValid = parseLocalShopEntry('आधा पाव अदरक 25');
+  assert.equal(aadhaPavValid.status, 'valid');
+  assert.equal(aadhaPavValid.quantity, 125);
+  assert.equal(aadhaPavValid.unit, 'gm');
+  assert.equal(aadhaPavValid.amount, 25);
+  assert.equal(aadhaPavValid.itemName, 'अदरक');
+
+  // पाव / पाव भर / पाव किलो (250 gm)
+  const pavBhar = parseLocalShopEntry('पाव भर मटर 30');
+  assert.equal(pavBhar.status, 'valid');
+  assert.equal(pavBhar.quantity, 250);
+  assert.equal(pavBhar.unit, 'gm');
+  assert.equal(pavBhar.amount, 30);
+
+  const pavKilo = parseLocalShopEntry('पाव किलो मिर्च 20');
+  assert.equal(pavKilo.status, 'valid');
+  assert.equal(pavKilo.quantity, 250);
+  assert.equal(pavKilo.unit, 'gm');
+  assert.equal(pavKilo.amount, 20);
+
+  // <N> पाव -> दो पाव (500 gm), तीन पाव (750 gm), चार पाव (1 kg)
+  const doPav = parseLocalShopEntry('दो पाव प्याज 30');
+  assert.equal(doPav.status, 'valid');
+  assert.equal(doPav.quantity, 500);
+  assert.equal(doPav.unit, 'gm');
+  assert.equal(doPav.amount, 30);
+
+  const teenPav = parseLocalShopEntry('तीन पाव गोभी 45');
+  assert.equal(teenPav.status, 'valid');
+  assert.equal(teenPav.quantity, 750);
+  assert.equal(teenPav.unit, 'gm');
+  assert.equal(teenPav.amount, 45);
+
+  const charPav = parseLocalShopEntry('चार पाव टमाटर 60');
+  assert.equal(charPav.status, 'valid');
+  assert.equal(charPav.quantity, 1);
+  assert.equal(charPav.unit, 'kg');
+  assert.equal(charPav.amount, 60);
+
+  // साढ़े / सवा / पौने / डेढ़ / ढाई
+  const sadheTeen = parseLocalShopEntry('साढ़े तीन किलो आलू 140');
+  assert.equal(sadheTeen.status, 'valid');
+  assert.equal(sadheTeen.quantity, 3.5);
+  assert.equal(sadheTeen.unit, 'kg');
+  assert.equal(sadheTeen.amount, 140);
+  assert.equal(sadheTeen.rate, 40);
+
+  const sawaDo = parseLocalShopEntry('सवा दो किलो चीनी 90');
+  assert.equal(sawaDo.status, 'valid');
+  assert.equal(sawaDo.quantity, 2.25);
+  assert.equal(sawaDo.unit, 'kg');
+  assert.equal(sawaDo.amount, 90);
+  assert.equal(sawaDo.rate, 40);
+
+  const pauneDo = parseLocalShopEntry('पौने दो किलो चावल 140');
+  assert.equal(pauneDo.status, 'valid');
+  assert.equal(pauneDo.quantity, 1.75);
+  assert.equal(pauneDo.unit, 'kg');
+  assert.equal(pauneDo.amount, 140);
+  assert.equal(pauneDo.rate, 80);
+
+  const dedhLtr = parseLocalShopEntry('डेढ़ लीटर दूध 90');
+  assert.equal(dedhLtr.status, 'valid');
+  assert.equal(dedhLtr.quantity, 1.5);
+  assert.equal(dedhLtr.unit, 'Ltr');
+  assert.equal(dedhLtr.amount, 90);
+
+  const dhaiKg = parseLocalShopEntry('ढाई किलो आटा 100');
+  assert.equal(dhaiKg.status, 'valid');
+  assert.equal(dhaiKg.quantity, 2.5);
+  assert.equal(dhaiKg.unit, 'kg');
+  assert.equal(dhaiKg.amount, 100);
+
+  // Implicit per-unit rate without ₹ sign ("100 ग्राम टमाटर 80 किलो")
+  const implicitTomato = parseLocalShopEntry('100 ग्राम टमाटर 80 किलो');
+  assert.equal(implicitTomato.status, 'valid');
+  assert.equal(implicitTomato.itemName, 'टमाटर');
+  assert.equal(implicitTomato.quantity, 100);
+  assert.equal(implicitTomato.unit, 'gm');
+  assert.equal(implicitTomato.rate, 80);
+  assert.equal(implicitTomato.amount, 8);
 });
 
 test('Layer 2 system prompt is <120 words and compact context limits to last 8 transactions', () => {

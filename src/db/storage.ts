@@ -26,7 +26,8 @@ const STORAGE_KEYS = {
   APP_PIN: 'hisab_kitab_app_pin_v3',
   APP_LOCK_ENABLED: 'hisab_kitab_app_lock_enabled_v3',
   SMS_PARSER_ENABLED: 'hisab_kitab_sms_parser_enabled_v3',
-  APP_MODE: 'hisab_kitab_app_mode_v3',
+  APP_MODE: 'hisab_app_mode',
+  LEGACY_APP_MODE: 'hisab_kitab_app_mode_v3',
   LANGUAGE: 'hisab_kitab_language_v3',
 };
 
@@ -788,12 +789,17 @@ export class LocalStorageDB {
   }
 
   static getAppMode(): AppMode {
-    const raw = safeStorage.getItem(STORAGE_KEYS.APP_MODE);
-    return raw === 'SIMPLE' ? 'SIMPLE' : 'PROFESSIONAL';
+    const raw =
+      safeStorage.getItem(STORAGE_KEYS.APP_MODE) ??
+      safeStorage.getItem(STORAGE_KEYS.LEGACY_APP_MODE);
+    const normalized = (raw || '').trim().toLowerCase();
+    return normalized === 'simple' ? 'simple' : 'pro';
   }
 
-  static setAppMode(mode: AppMode): void {
-    safeStorage.setItem(STORAGE_KEYS.APP_MODE, mode);
+  static setAppMode(mode: AppMode | 'SIMPLE' | 'PROFESSIONAL'): void {
+    const normalized: AppMode =
+      String(mode).trim().toLowerCase() === 'simple' ? 'simple' : 'pro';
+    safeStorage.setItem(STORAGE_KEYS.APP_MODE, normalized);
   }
 
   static getLanguage(): Language {
@@ -809,19 +815,29 @@ export class LocalStorageDB {
     const data = safeStorage.getItem(STORAGE_KEYS.SYNC_STATUS);
     if (!data) {
       const initial: SyncStatus = {
-        lastSyncedAt: Date.now(),
-        lastBackupHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        lastSyncedAt: undefined,
+        lastBackupHash: undefined,
         pendingChangesCount: 0,
         isSyncing: false,
-        driveConnected: true,
-        driveEmail: 'mujibrangrej28@gmail.com',
+        driveConnected: false,
+        driveEmail: undefined,
         backupSizeBytes: 0,
-        statusMessage: 'Synced to Google Drive AppData folder',
+        statusMessage: 'Local Storage Only',
       };
       this.saveSyncStatus(initial);
       return initial;
     }
-    return JSON.parse(data);
+    const parsed = JSON.parse(data) as SyncStatus;
+    // Ensure stale hardcoded demo email is not shown unless real OAuth email exists
+    if (parsed.driveEmail === 'mujibrangrej28@gmail.com' && !parsed.lastBackupHash?.startsWith('oauth-')) {
+      return {
+        ...parsed,
+        driveConnected: false,
+        driveEmail: undefined,
+        statusMessage: 'Local Storage Only',
+      };
+    }
+    return parsed;
   }
 
   static saveSyncStatus(status: SyncStatus) {

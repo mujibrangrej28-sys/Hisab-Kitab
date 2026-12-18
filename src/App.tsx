@@ -18,6 +18,7 @@ import {
   Check,
   X,
   Trash2,
+  ArrowDownLeft,
 } from 'lucide-react';
 import { App as CapacitorApp } from '@capacitor/app';
 import {
@@ -74,7 +75,8 @@ import {
 export default function App() {
   // Navigation, Experience Mode & Persisted Localization
   const [appMode, setAppMode] = useState<AppMode>(() => LocalStorageDB.getAppMode());
-  const [simpleSubTab, setSimpleSubTab] = useState<'HOME' | 'UDHAAR' | 'HISTORY'>('HOME');
+  const [simpleSubTab, setSimpleSubTab] = useState<'HOME' | 'HISTORY'>('HOME');
+  const [isSimpleModalOpen, setIsSimpleModalOpen] = useState(false);
   const [currentTab, setCurrentTab] = useState<
     'dashboard' | 'transactions' | 'family' | 'udhaar' | 'recurring' | 'calendar'
   >('dashboard');
@@ -93,7 +95,6 @@ export default function App() {
       const updated = saveVisibleFeatures({ [key]: !prev[key] });
       if (key === 'udhaarTab' && !updated.udhaarTab) {
         if (currentTab === 'udhaar') setCurrentTab('dashboard');
-        if (simpleSubTab === 'UDHAAR') setSimpleSubTab('HOME');
       }
       return updated;
     });
@@ -127,12 +128,12 @@ export default function App() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
-    lastSyncedAt: Date.now(),
+    lastSyncedAt: undefined,
     isSyncing: false,
-    driveConnected: true,
-    driveEmail: 'mujibrangrej28@gmail.com',
+    driveConnected: false,
+    driveEmail: undefined,
     backupSizeBytes: 0,
-    statusMessage: 'Synced to Google Drive AppData',
+    statusMessage: 'Local Storage Only',
     pendingChangesCount: 0,
   });
 
@@ -159,7 +160,7 @@ export default function App() {
   const [isSmsModalOpen, setIsSmsModalOpen] = useState(false);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
-  const [syncModalTab, setSyncModalTab] = useState<'SYNC' | 'SETTINGS'>('SETTINGS');
+  const [syncModalTab, setSyncModalTab] = useState<'GENERAL' | 'BACKUP' | 'DEVELOPER'>('GENERAL');
   const [isWidgetModalOpen, setIsWidgetModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -696,10 +697,10 @@ export default function App() {
         lang={lang}
         onToggleLang={handleToggleLang}
         onOpenSettings={() => {
-          setSyncModalTab('SETTINGS');
+          setSyncModalTab('GENERAL');
           setIsSyncModalOpen(true);
         }}
-        showSpacesBar={visibleFeatures.spaces}
+        showSpacesBar={appMode === 'pro' && visibleFeatures.spaces}
         activeWorkspaceName={activeWorkspace.name}
         isSynced={!syncStatus.isSyncing}
         onOpenManageSpaces={() => setIsManageSpacesOpen(true)}
@@ -710,7 +711,7 @@ export default function App() {
         {recentlyDeletedTx &&
           recentlyDeletedTx.workspaceId === activeWorkspaceId &&
           currentTab !== 'transactions' &&
-          !(appMode === 'SIMPLE' && simpleSubTab === 'HISTORY') && (
+          !(appMode === 'simple' && simpleSubTab === 'HISTORY') && (
             <div
               data-testid="global-undo-toast"
               className="mb-3 bg-slate-900 text-white px-4 py-2.5 rounded-xl flex items-center justify-between shadow-lg text-xs"
@@ -729,7 +730,7 @@ export default function App() {
             </div>
           )}
 
-        {appMode === 'SIMPLE' ? (
+        {appMode === 'simple' ? (
           simpleSubTab === 'HISTORY' ? (
             <TransactionListView
               key={activeWorkspaceId}
@@ -745,29 +746,24 @@ export default function App() {
               deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
               onExportCsv={handleExportCsvDirect}
               onImportCsv={() => {
-                setSyncModalTab('SYNC');
+                setSyncModalTab('BACKUP');
                 setIsSyncModalOpen(true);
               }}
               onOpenReport={() => setIsReportModalOpen(true)}
             />
           ) : (
             <SimpleModeView
-              activeSubTab={simpleSubTab}
-              onChangeSubTab={setSimpleSubTab}
               transactions={scopedTransactions}
               wallets={scopedWallets}
               categories={scopedCategories}
               members={scopedMembers}
               activeWorkspaceId={activeWorkspaceId}
-              totalBalance={totalBalance}
               lang={lang}
               onSaveTransaction={handleSaveTransaction}
               onUpdateTransaction={handleUpdateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
-              onUpdateWalletBalance={handleUpdateWalletBalance}
               onOpenOcrScanner={() => setIsOcrModalOpen(true)}
-              onOpenVoiceOverlay={() => setIsVoiceOverlayOpen(true)}
-              onOpenReport={() => setIsReportModalOpen(true)}
+              onModalOpenChange={setIsSimpleModalOpen}
             />
           )
         ) : (
@@ -808,31 +804,31 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 1. Single Clean Balance Card */}
+                {/* 1. Spent-First Hero Summary Card (This Month Spent on Top, Received & Balance underneath) */}
                 <div
                   data-testid="home-balance-card"
                   className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
                         <span>
-                          {isHi ? 'कुल बैलेंस' : 'Current Balance'}
+                          {isHi ? 'इस महीने का कुल खर्च (Spent)' : 'This Month Spent (कुल खर्च)'}
                         </span>
                         <button
                           type="button"
                           onClick={() => setHideBalance((h) => !h)}
-                          aria-label={hideBalance ? 'Show Balance' : 'Hide Balance'}
+                          aria-label={hideBalance ? 'Show Amounts' : 'Hide Amounts'}
                           className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
                         >
                           {hideBalance ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
                       <div
-                        data-testid="home-total-balance"
-                        className="text-3xl font-black tracking-tight text-slate-900 font-mono tabular-nums mt-0.5"
+                        data-testid="home-total-spent"
+                        className="text-3xl font-black tracking-tight text-rose-700 font-mono tabular-nums mt-0.5"
                       >
-                        {hideBalance ? '₹ ••••••' : formatIndianCurrency(totalBalance)}
+                        {hideBalance ? '₹ ••••••' : formatIndianCurrency(monthlyExpense)}
                       </div>
                     </div>
 
@@ -855,23 +851,34 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Compact Spent & Received Pills */}
+                  {/* Two Clean Side-by-Side Stat Pills: ↓ Received (आया) & Balance (बचा) */}
                   <div className="grid grid-cols-2 gap-2.5">
-                    <div className="px-3 py-2 rounded-xl bg-rose-50/80 border border-rose-100 flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-bold text-rose-700">
-                        {isHi ? 'खर्च' : 'Spent'}
+                    <div
+                      data-testid="home-total-received"
+                      className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between gap-1"
+                    >
+                      <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1 min-w-0 truncate">
+                        <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate">{isHi ? 'आया (Received)' : 'Received (आया)'}</span>
                       </span>
-                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-rose-700">
-                        {hideBalance ? '••••' : formatIndianCurrency(monthlyExpense)}
+                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-emerald-700 shrink-0">
+                        {hideBalance ? '••••' : formatIndianCurrency(monthlyIncome)}
                       </span>
                     </div>
 
-                    <div className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-bold text-emerald-700">
-                        {isHi ? 'आमदनी' : 'Received'}
+                    <div
+                      data-testid="home-total-balance"
+                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-1"
+                    >
+                      <span className="text-[11px] font-bold text-slate-700 truncate">
+                        {isHi ? 'बचा (Balance)' : 'Balance (बचा)'}
                       </span>
-                      <span className="text-xs sm:text-sm font-black font-mono tabular-nums text-emerald-700">
-                        {hideBalance ? '••••' : formatIndianCurrency(monthlyIncome)}
+                      <span
+                        className={`text-xs sm:text-sm font-black font-mono tabular-nums shrink-0 ${
+                          totalBalance >= 0 ? 'text-emerald-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {hideBalance ? '••••' : formatIndianCurrency(totalBalance)}
                       </span>
                     </div>
                   </div>
@@ -1172,7 +1179,7 @@ export default function App() {
             deletedTxTitle={recentlyDeletedTx?.vendor || recentlyDeletedTx?.note}
             onExportCsv={handleExportCsvDirect}
             onImportCsv={() => {
-              setSyncModalTab('SYNC');
+              setSyncModalTab('BACKUP');
               setIsSyncModalOpen(true);
             }}
             onOpenReport={() => setIsReportModalOpen(true)}
@@ -1262,7 +1269,7 @@ export default function App() {
               onClick={() => {
                 setIsSyncModalOpen(false);
                 setIsBotSheetOpen(false);
-                if (appMode === 'SIMPLE') {
+                if (appMode === 'simple') {
                   setSimpleSubTab('HOME');
                 } else {
                   setCurrentTab('dashboard');
@@ -1271,7 +1278,7 @@ export default function App() {
               className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
                 !isSyncModalOpen &&
                 !isBotSheetOpen &&
-                (appMode === 'SIMPLE'
+                (appMode === 'simple'
                   ? simpleSubTab === 'HOME'
                   : currentTab === 'dashboard')
                   ? 'text-emerald-700 font-bold'
@@ -1317,26 +1324,18 @@ export default function App() {
               </span>
             </button>
 
-            {/* Column 3 (Right): Udhaar (if enabled) OR History / Ledger fallback */}
-            {visibleFeatures.udhaarTab ? (
+            {/* Column 3 (Right): Always History in Simple Mode; Udhaar (if enabled) OR History in Pro Mode */}
+            {appMode === 'pro' && visibleFeatures.udhaarTab ? (
               <button
                 type="button"
                 data-testid="nav-udhaar-btn"
                 onClick={() => {
                   setIsSyncModalOpen(false);
                   setIsBotSheetOpen(false);
-                  if (appMode === 'SIMPLE') {
-                    setSimpleSubTab('UDHAAR');
-                  } else {
-                    setCurrentTab('udhaar');
-                  }
+                  setCurrentTab('udhaar');
                 }}
                 className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
-                  !isSyncModalOpen &&
-                  !isBotSheetOpen &&
-                  (appMode === 'SIMPLE'
-                    ? simpleSubTab === 'UDHAAR'
-                    : currentTab === 'udhaar')
+                  !isSyncModalOpen && !isBotSheetOpen && currentTab === 'udhaar'
                     ? 'text-amber-600 font-bold'
                     : 'text-slate-500 hover:text-slate-800 font-semibold'
                 }`}
@@ -1353,7 +1352,7 @@ export default function App() {
                 onClick={() => {
                   setIsSyncModalOpen(false);
                   setIsBotSheetOpen(false);
-                  if (appMode === 'SIMPLE') {
+                  if (appMode === 'simple') {
                     setSimpleSubTab('HISTORY');
                   } else {
                     setCurrentTab('transactions');
@@ -1362,7 +1361,7 @@ export default function App() {
                 className={`h-full flex flex-col items-center justify-end pb-2 gap-1 rounded-xl transition-colors cursor-pointer ${
                   !isSyncModalOpen &&
                   !isBotSheetOpen &&
-                  (appMode === 'SIMPLE'
+                  (appMode === 'simple'
                     ? simpleSubTab === 'HISTORY'
                     : currentTab === 'transactions')
                     ? 'text-emerald-700 font-bold'
@@ -1434,7 +1433,7 @@ export default function App() {
             isOpen={isBotSheetOpen}
             onOpen={() => setIsBotSheetOpen(true)}
             onClose={() => setIsBotSheetOpen(false)}
-            hideSideMic={hasAnyOverlayModalOpen}
+            hideSideMic={hasAnyOverlayModalOpen || isSimpleModalOpen}
             onRobotStateChange={setBotExpressionState}
             workspace={activeWorkspace}
             workspaces={workspaces}
@@ -1457,7 +1456,7 @@ export default function App() {
             onNavigate={(tab: FastBotNavTab) => {
               if (tab === 'settings') {
                 setIsBotSheetOpen(false);
-                setSyncModalTab('SETTINGS');
+                setSyncModalTab('GENERAL');
                 setIsSyncModalOpen(true);
                 return;
               }
@@ -1467,23 +1466,30 @@ export default function App() {
                 return;
               }
               if (tab === 'udhaar') {
-                if (appMode === 'SIMPLE') {
-                  setSimpleSubTab('UDHAAR');
-                } else {
-                  setCurrentTab('udhaar');
+                if (appMode === 'simple') {
+                  handleChangeAppMode('pro');
                 }
+                setCurrentTab('udhaar');
                 return;
               }
               if (tab === 'dashboard') {
-                if (appMode === 'SIMPLE') {
+                if (appMode === 'simple') {
                   setSimpleSubTab('HOME');
                 } else {
                   setCurrentTab('dashboard');
                 }
                 return;
               }
-              if (appMode === 'SIMPLE') {
-                handleChangeAppMode('PROFESSIONAL');
+              if (tab === 'transactions') {
+                if (appMode === 'simple') {
+                  setSimpleSubTab('HISTORY');
+                } else {
+                  setCurrentTab('transactions');
+                }
+                return;
+              }
+              if (appMode === 'simple') {
+                handleChangeAppMode('pro');
               }
               setCurrentTab(tab);
             }}
@@ -1504,12 +1510,16 @@ export default function App() {
                 setLang(value);
                 return true;
               }
-              if (
-                setting === 'appMode' &&
-                (value === 'SIMPLE' || value === 'PROFESSIONAL')
-              ) {
-                handleChangeAppMode(value);
-                return true;
+              if (setting === 'appMode') {
+                const lowerVal = value.trim().toLowerCase();
+                if (lowerVal === 'simple') {
+                  handleChangeAppMode('simple');
+                  return true;
+                }
+                if (lowerVal === 'pro' || lowerVal === 'professional') {
+                  handleChangeAppMode('pro');
+                  return true;
+                }
               }
               return false;
             }}
@@ -1572,6 +1582,7 @@ export default function App() {
             onToggleVisibleFeature={handleToggleVisibleFeature}
             onOpenShareReport={() => setIsReportModalOpen(true)}
             lang={lang}
+            onToggleLang={handleToggleLang}
           />
 
           <AppWidgetModal

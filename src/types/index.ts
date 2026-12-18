@@ -166,5 +166,5 @@ export interface ParsedHinglishResult {
 
 export type Language = 'en' | 'hi';
 
-export type AppMode = 'SIMPLE' | 'PROFESSIONAL';
+export type AppMode = 'simple' | 'pro';
 
