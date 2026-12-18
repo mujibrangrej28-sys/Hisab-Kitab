@@ -59,6 +59,19 @@ import { RecentTransactionsPreview } from './components/RecentTransactionsPrevie
 import { SimpleModeView } from './components/SimpleModeView';
 import { RobotFace } from './components/RobotFace';
 import { ShopCalculatorModal } from './components/ShopCalculatorModal';
+import { MilkTrackerModal } from './components/MilkTrackerModal';
+import {
+  type MilkTrackerData,
+  loadMilkTrackerData,
+  saveMilkTrackerData,
+  updateMilkConfig,
+  hasMilkData,
+  getTodayLocalYYYYMMDD,
+  getCurrentLocalYYYYMM,
+  getDayMilkEntry,
+  getMonthMilkSummary,
+  formatMilkQty,
+} from './utils/milkTracker';
 import { formatIndianCurrency } from './utils/formatters';
 import { getTranslation } from './utils/i18n';
 import { getDueAutoLogEntries, RecurringRule } from './utils/coreFixes';
@@ -102,6 +115,8 @@ export default function App() {
   const [showFeaturesChecklist, setShowFeaturesChecklist] = useState(false);
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [walletNameInput, setWalletNameInput] = useState('');
+  const [milkData, setMilkData] = useState<MilkTrackerData>(() => loadMilkTrackerData());
+  const [isMilkModalOpen, setIsMilkModalOpen] = useState(false);
   const [walletBalInput, setWalletBalInput] = useState('');
 
   const handleToggleVisibleFeature = (key: VisibleFeatureKey) => {
@@ -274,6 +289,7 @@ export default function App() {
     setTransactions(LocalStorageDB.getTransactions(activeId));
     setSubscriptions(LocalStorageDB.getSubscriptions(activeId));
     setSyncStatus(LocalStorageDB.getSyncStatus());
+    setMilkData(loadMilkTrackerData());
   };
 
   useEffect(() => {
@@ -727,6 +743,7 @@ export default function App() {
         bridgeUrl: cfg.url,
         bridgePin: cfg.pin,
         localEntryCount: getLocalEntryCount(),
+        hasMilkActivity: hasMilkData(loadMilkTrackerData()),
         cloudRestoreAvailable: Boolean(cloudRestoreAvailableRef.current),
         isSyncing: isAutoSyncRunningRef.current,
       });
@@ -763,6 +780,27 @@ export default function App() {
       }
     };
   }, []);
+
+  const handleChangeMilkData = (next: MilkTrackerData) => {
+    const saved = saveMilkTrackerData(next);
+    setMilkData(saved);
+  };
+
+  const handleToggleMilkTracker = (enabled: boolean) => {
+    const saved = saveMilkTrackerData(updateMilkConfig(milkData, { enabled }));
+    setMilkData(saved);
+  };
+
+  const milkSummaryLabel = useMemo(() => {
+    const todayStr = getTodayLocalYYYYMMDD();
+    const ym = getCurrentLocalYYYYMM();
+    const todayEntry = getDayMilkEntry(todayStr, milkData, todayStr);
+    const monthSum = getMonthMilkSummary(ym, milkData, todayStr);
+    const u = milkData.config.unit;
+    return lang === 'hi'
+      ? `आज: ${formatMilkQty(todayEntry.total)} ${u} · माह: ${formatIndianCurrency(monthSum.totalBill)}`
+      : `Today: ${formatMilkQty(todayEntry.total)} ${u} · Mo: ${formatIndianCurrency(monthSum.totalBill)}`;
+  }, [milkData, lang]);
 
   const openManualAddModal = () => {
     setEditingTransaction(null);
@@ -1027,6 +1065,9 @@ export default function App() {
                 setIsCalculatorOpen(true);
               }}
               externalCalcPrice={simpleExternalCalcPrice}
+              milkEnabled={milkData.config.enabled}
+              milkSummaryLabel={milkSummaryLabel}
+              onOpenMilkTracker={() => setIsMilkModalOpen(true)}
             />
           )
         ) : (
@@ -1278,6 +1319,24 @@ export default function App() {
                     <span>{isHi ? 'बिल स्कैन' : 'Scan Bill'}</span>
                   </button>
                 </div>
+
+                {/* Slim Daily Milk Tracker Entry Card (Pro Mode) */}
+                {milkData.config.enabled && (
+                  <button
+                    type="button"
+                    data-testid="home-milk-tracker-btn"
+                    onClick={() => setIsMilkModalOpen(true)}
+                    className="w-full px-3.5 py-2.5 rounded-2xl bg-white hover:bg-emerald-50/60 border border-slate-200 shadow-2xs flex items-center justify-between gap-2 transition-colors active:scale-[0.99] cursor-pointer"
+                  >
+                    <span className="text-xs sm:text-sm font-black text-slate-900 inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span>🥛</span>
+                      <span>{isHi ? 'दूध का हिसाब' : 'Milk Tracker'}</span>
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg whitespace-nowrap tabular-nums">
+                      {milkSummaryLabel}
+                    </span>
+                  </button>
+                )}
 
                 {/* 3. Centered "+ Show More Features" Pill + Enabled Tool Shortcuts */}
                 <div className="space-y-2">
@@ -1889,6 +1948,23 @@ export default function App() {
               syncDriveStatusSnapshot();
             }}
             onSyncStateChanged={syncDriveStatusSnapshot}
+            milkTrackerEnabled={milkData.config.enabled}
+            onToggleMilkTracker={handleToggleMilkTracker}
+          />
+
+          <MilkTrackerModal
+            isOpen={isMilkModalOpen}
+            onClose={() => setIsMilkModalOpen(false)}
+            lang={lang}
+            milkData={milkData}
+            onChangeMilkData={handleChangeMilkData}
+            transactions={scopedTransactions}
+            wallets={scopedWallets}
+            categories={scopedCategories}
+            members={scopedMembers}
+            activeWorkspaceId={activeWorkspaceId}
+            onSaveTransaction={handleSaveTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
           />
 
           <AppWidgetModal

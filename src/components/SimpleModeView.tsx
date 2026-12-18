@@ -34,6 +34,9 @@ interface SimpleModeViewProps {
   onModalOpenChange?: (isOpen: boolean) => void;
   onOpenCalculator?: (currentPriceStr: string) => void;
   externalCalcPrice?: { amount: number; mode: 'apply' | 'open'; seq: number } | null;
+  milkEnabled?: boolean;
+  milkSummaryLabel?: string;
+  onOpenMilkTracker?: () => void;
 }
 
 type SimpleUnit = 'kg' | 'gm' | 'Pcs' | 'Ltr';
@@ -84,6 +87,9 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   onModalOpenChange,
   onOpenCalculator,
   externalCalcPrice,
+  milkEnabled = false,
+  milkSummaryLabel = '',
+  onOpenMilkTracker,
 }) => {
   const isHi = lang === 'hi';
 
@@ -314,6 +320,26 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
           <span className="truncate">{isHi ? 'बिल स्कैन' : 'Scan Bill'}</span>
         </button>
       </div>
+
+      {/* Slim Daily Milk Tracker Entry Card */}
+      {milkEnabled && onOpenMilkTracker && (
+        <button
+          type="button"
+          data-testid="simple-milk-tracker-btn"
+          onClick={onOpenMilkTracker}
+          className="w-full px-3.5 py-2.5 rounded-2xl bg-white hover:bg-emerald-50/60 border border-slate-200 shadow-2xs flex items-center justify-between gap-2 transition-colors active:scale-[0.99] cursor-pointer"
+        >
+          <span className="text-xs sm:text-sm font-black text-slate-900 inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span>🥛</span>
+            <span>{isHi ? 'दूध का हिसाब' : 'Milk Tracker'}</span>
+          </span>
+          {milkSummaryLabel && (
+            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg whitespace-nowrap tabular-nums">
+              {milkSummaryLabel}
+            </span>
+          )}
+        </button>
+      )}
 
       {/* 3. Clean Recent Shop Items List (आलू · 10 kg · ₹500, Edit ✏️ only) */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">

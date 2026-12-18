@@ -97,6 +97,8 @@ interface SyncBackupModalProps {
   cloudRestoreAvailable?: CloudRestoreAvailable | null;
   onSetCloudRestoreAvailable?: (info: CloudRestoreAvailable | null) => void;
   onSyncStateChanged?: () => void;
+  milkTrackerEnabled?: boolean;
+  onToggleMilkTracker?: (enabled: boolean) => void;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -123,6 +125,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   cloudRestoreAvailable = null,
   onSetCloudRestoreAvailable,
   onSyncStateChanged,
+  milkTrackerEnabled = true,
+  onToggleMilkTracker,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => normalizeInitialTab(initialTab));
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -844,6 +848,39 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                       हिंदी
                     </button>
                   </div>
+                </div>
+              )}
+
+              {/* 2b. Daily Milk Tracker Show/Hide Toggle (Works in both Simple & Pro Mode) */}
+              {onToggleMilkTracker && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <span>🥛</span>
+                      <span>
+                        {isHi ? 'दूध का हिसाब (Milk Tracker)' : 'Milk Tracker (दूध का हिसाब)'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isHi
+                        ? 'बंद करने पर होम से छिप जाएगा (डेटा सुरक्षित रहेगा)'
+                        : 'Hide from Home anytime without deleting milk records'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={milkTrackerEnabled}
+                    data-testid="settings-milk-tracker-toggle"
+                    onClick={() => onToggleMilkTracker(!milkTrackerEnabled)}
+                    className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                      milkTrackerEnabled
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {milkTrackerEnabled ? 'ON' : 'OFF'}
+                  </button>
                 </div>
               )}
 

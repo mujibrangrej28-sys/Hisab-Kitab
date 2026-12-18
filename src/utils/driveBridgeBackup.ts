@@ -1,6 +1,12 @@
 import { LocalStorageDB } from '../db/storage';
 import { AppMode, Transaction } from '../types';
 import { getBotProfile, saveBotProfile, type BotProfile } from './botProfile';
+import {
+  type MilkTrackerData,
+  loadMilkTrackerData,
+  saveMilkTrackerData,
+  validateMilkTrackerData,
+} from './milkTracker';
 
 export const BRIDGE_STORAGE_KEYS = {
   URL: 'hisab_drive_bridge_url',
@@ -42,6 +48,7 @@ export interface DriveBridgePayload {
   recurring: unknown[];
   members?: unknown[];
   categories?: unknown[];
+  milkTracker?: MilkTrackerData;
 }
 
 export interface DriveStatusResult {
@@ -227,6 +234,7 @@ export function shouldTriggerBridgeAutoBackup(params: {
   bridgeUrl: string;
   bridgePin: string;
   localEntryCount: number;
+  hasMilkActivity?: boolean;
   cloudRestoreAvailable: boolean;
   isSyncing?: boolean;
 }): boolean {
@@ -236,7 +244,7 @@ export function shouldTriggerBridgeAutoBackup(params: {
     Boolean(params.dirty) &&
     Boolean(params.bridgeUrl && params.bridgeUrl.trim()) &&
     Boolean(params.bridgePin && params.bridgePin.trim()) &&
-    params.localEntryCount > 0 &&
+    (params.localEntryCount > 0 || Boolean(params.hasMilkActivity)) &&
     !params.cloudRestoreAvailable &&
     !params.isSyncing
   );
@@ -295,6 +303,7 @@ export function buildCloudPayload(): DriveBridgePayload {
     recurring: stripHeavyImages(state.subscriptions || []),
     members: stripHeavyImages(state.members || []),
     categories: stripHeavyImages(state.categories || []),
+    milkTracker: loadMilkTrackerData(),
   };
 }
 
@@ -377,6 +386,9 @@ export function applyBridgeBackupData(
   }
   if (obj.botProfile && typeof obj.botProfile === 'object') {
     saveBotProfile(obj.botProfile as Partial<BotProfile>);
+  }
+  if (obj.milkTracker !== undefined && validateMilkTrackerData(obj.milkTracker)) {
+    saveMilkTrackerData(obj.milkTracker, { markDirty: false });
   }
 
   const finalUpdatedAt =

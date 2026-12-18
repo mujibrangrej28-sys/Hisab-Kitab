@@ -9,6 +9,11 @@ import {
   AppMode,
   Language,
 } from '../types';
+import {
+  loadMilkTrackerData,
+  saveMilkTrackerData,
+  validateMilkTrackerData,
+} from '../utils/milkTracker';
 
 const CURRENT_SCHEMA_VERSION = '6';
 
@@ -886,6 +891,7 @@ export class LocalStorageDB {
       categories: this.getCategories(),
       transactions: this.getTransactions(),
       subscriptions: this.getSubscriptions(),
+      milkTracker: loadMilkTrackerData(),
     };
     return JSON.stringify(snapshot, null, 2);
   }
@@ -905,6 +911,9 @@ export class LocalStorageDB {
           if (data.categories) this.saveCategories(data.categories);
           if (data.transactions) this.saveTransactions(data.transactions);
           if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
+          if (data.milkTracker !== undefined && validateMilkTrackerData(data.milkTracker)) {
+            saveMilkTrackerData(data.milkTracker, { markDirty: false });
+          }
           safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
         } finally {
           suppressDirtyFlag = false;
@@ -927,6 +936,7 @@ export class LocalStorageDB {
       categories: this.getCategories(),
       transactions: this.getTransactions(),
       subscriptions: this.getSubscriptions(),
+      milkTracker: loadMilkTrackerData(),
     };
   }
 
@@ -940,6 +950,9 @@ export class LocalStorageDB {
         if (data.categories) this.saveCategories(data.categories);
         if (data.subscriptions) this.saveSubscriptions(data.subscriptions);
         this.saveTransactions(data.transactions);
+        if (data.milkTracker !== undefined && validateMilkTrackerData(data.milkTracker)) {
+          saveMilkTrackerData(data.milkTracker, { markDirty: false });
+        }
         safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
       } finally {
         suppressDirtyFlag = false;
