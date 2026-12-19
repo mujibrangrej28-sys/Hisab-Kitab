@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, User, Mic, Palette } from 'lucide-react';
-import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
+import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit, Member } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
@@ -33,6 +33,12 @@ import {
 } from '../utils/botProfile';
 import { BotBadge } from './BotAvatar';
 import { useSharedVoiceController } from '../hooks/useSharedVoiceController';
+import {
+  loadMemberProfiles,
+  loadBoughtForExtras,
+  findMemberIdByNameOrAlias,
+  type MemberProfile,
+} from '../utils/memberOptions';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -41,6 +47,9 @@ interface AskAiChatModalProps {
   workspaces: Workspace[];
   wallets: Wallet[];
   categories: Category[];
+  members?: Member[];
+  memberProfiles?: MemberProfile[];
+  boughtForExtras?: string[];
   transactions: Transaction[];
   totalBalance: number;
   monthlyExpense: number;
@@ -89,6 +98,9 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   workspaces,
   wallets,
   categories,
+  members = [],
+  memberProfiles,
+  boughtForExtras,
   transactions,
   totalBalance,
   monthlyExpense,
@@ -212,6 +224,11 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     return 'pcs';
   };
 
+  const getEffectiveMemberProfiles = (): MemberProfile[] =>
+    memberProfiles && memberProfiles.length > 0 ? memberProfiles : loadMemberProfiles();
+  const getEffectiveBoughtForExtras = (): string[] =>
+    boughtForExtras && boughtForExtras.length > 0 ? boughtForExtras : loadBoughtForExtras();
+
   const createAndSaveEntry = (params: {
     txType: TransactionType;
     amount: number;
@@ -226,8 +243,19 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     timestamp?: number;
     updatedAt?: string;
     spaceId?: string;
+    paidBy?: string;
+    boughtFor?: string;
   }): Transaction | null => {
     if (!onAddTransaction || !Number.isFinite(params.amount) || params.amount <= 0) return null;
+
+    const effProfiles = getEffectiveMemberProfiles();
+    const effPaidBy = params.paidBy || effProfiles[0]?.name;
+    const paidByMemberId = findMemberIdByNameOrAlias(effPaidBy, members, effProfiles);
+    const isHousehold =
+      !params.boughtFor || params.boughtFor.trim().toLowerCase() === 'entire household';
+    const boughtForMemberId = isHousehold
+      ? undefined
+      : findMemberIdByNameOrAlias(params.boughtFor, members, effProfiles);
 
     const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
     const bankWallet = wallets.find((w) => w.type === 'BANK_ACCOUNT');
@@ -269,6 +297,10 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       timestamp: ts,
       walletId: chosenWallet?.id || 'w-cash',
       categoryId: generalCat?.id || 'c-general',
+      paidByMemberId: isUdhaar ? undefined : paidByMemberId,
+      boughtForMemberId: isUdhaar ? undefined : boughtForMemberId,
+      paidBy: isUdhaar ? undefined : effPaidBy,
+      boughtFor: isUdhaar ? undefined : params.boughtFor || undefined,
       vendor: params.label,
       shopName: params.shopName || undefined,
       itemName: isUdhaar ? undefined : params.label,
@@ -302,6 +334,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         activeSpaceId: workspace.id,
         rawQuery,
         appLang: lang,
+        memberProfiles: getEffectiveMemberProfiles(),
+        boughtForExtras: getEffectiveBoughtForExtras(),
       });
       if (!sanitized) return {};
 
@@ -324,6 +358,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         timestamp: sanitized.timestamp,
         updatedAt: sanitized.updatedAt,
         spaceId: sanitized.spaceId,
+        paidBy: sanitized.paidBy,
+        boughtFor: sanitized.boughtFor,
       });
       if (created) {
         return { undoTx: { id: created.id, label: `₹${created.amount} ${sanitized.itemName}` } };
@@ -467,6 +503,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     setQuestion('');
 
     // LAYER 1: 0ms Instant Local Command Router (Zero Network Wait)
+    const effProfiles = getEffectiveMemberProfiles();
+    const effExtras = getEffectiveBoughtForExtras();
     const layer1 = routeLayer1Local({
       query: clean,
       lang,
@@ -476,6 +514,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       monthlyIncome,
       totalBalance,
       activeWorkspaceName: workspace.name,
+      memberProfiles: effProfiles,
+      boughtForExtras: effExtras,
     });
 
     if (layer1.handled) {
@@ -496,6 +536,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           rate: typeof p.rate === 'number' ? p.rate : undefined,
           rawNote: clean,
           isVoice,
+          paidBy: typeof p.paidBy === 'string' ? p.paidBy : undefined,
+          boughtFor: typeof p.boughtFor === 'string' ? p.boughtFor : undefined,
         });
         if (created && layer1.undoable) {
           undoTx = { id: created.id, label: `₹${created.amount} ${label}` };
@@ -553,6 +595,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           transactions,
           monthlyIncome,
           monthlyExpense,
+          memberProfiles: effProfiles,
+          boughtForExtras: effExtras,
         });
 
         const res = await streamFastHisabAi({

@@ -9,6 +9,11 @@ import {
   getDefaultMilkTrackerData,
   sanitizeExtraEntries,
 } from './milkTracker';
+import {
+  type MemberProfile,
+  sanitizeMemberProfiles,
+  sanitizeBoughtForExtras,
+} from './memberOptions';
 
 export const SYNC_STORAGE_KEYS = {
   DELETED_RECORDS: 'hisab_deleted_records',
@@ -33,6 +38,9 @@ export interface SyncableAppState {
   wallets: Wallet[];
   recurring: Subscription[];
   members?: Member[];
+  memberProfiles?: MemberProfile[];
+  boughtForExtras?: string[];
+  memberProfilesUpdatedAt?: string;
   categories?: Category[];
   milkTracker?: MilkTrackerData;
   deletedRecords?: Record<string, string>;
@@ -601,6 +609,11 @@ function buildCanonicalStateFingerprint(state: SyncableAppState): string {
     wallets,
     recurring,
     members,
+    ...(state.memberProfiles !== undefined ? { memberProfiles: state.memberProfiles } : {}),
+    ...(state.boughtForExtras !== undefined ? { boughtForExtras: state.boughtForExtras } : {}),
+    ...(state.memberProfilesUpdatedAt !== undefined
+      ? { memberProfilesUpdatedAt: state.memberProfilesUpdatedAt }
+      : {}),
     categories,
     ...(customItems !== undefined ? { customItems } : {}),
     ...(milkNormalized !== undefined ? { milkTracker: milkNormalized } : {}),
@@ -751,6 +764,80 @@ export function mergeCloudAndLocalState(
   // 5. Merge customItems union
   const mergedCustomItems = mergeCustomItems(local.customItems, cloud.customItems);
 
+  // 5b. Backward-safe Member Profiles & Bought For Extras merge (old-APK safe)
+  let mergedMemberProfiles: MemberProfile[] | undefined;
+  let mergedBoughtForExtras: string[] | undefined;
+  let mergedMemberProfilesUpdatedAt: string | undefined;
+  const hasAnyMemberProfileField =
+    local.memberProfiles !== undefined ||
+    cloud.memberProfiles !== undefined ||
+    local.boughtForExtras !== undefined ||
+    cloud.boughtForExtras !== undefined ||
+    local.memberProfilesUpdatedAt !== undefined ||
+    cloud.memberProfilesUpdatedAt !== undefined;
+
+  if (hasAnyMemberProfileField) {
+    const cleanLocalProfiles = sanitizeMemberProfiles(local.memberProfiles) || undefined;
+    const cleanCloudProfiles = sanitizeMemberProfiles(cloud.memberProfiles) || undefined;
+    const cleanLocalExtras = sanitizeBoughtForExtras(local.boughtForExtras) || undefined;
+    const cleanCloudExtras = sanitizeBoughtForExtras(cloud.boughtForExtras) || undefined;
+    const localHasTs = Boolean(
+      local.memberProfilesUpdatedAt &&
+        toIsoTimestamp(local.memberProfilesUpdatedAt) !== EPOCH_FALLBACK_ISO
+    );
+    const cloudHasTs = Boolean(
+      cloud.memberProfilesUpdatedAt &&
+        toIsoTimestamp(cloud.memberProfilesUpdatedAt) !== EPOCH_FALLBACK_ISO
+    );
+
+    if (localHasTs && cleanCloudProfiles === undefined) {
+      // Old-APK Protection: cloud backup came from an older APK without memberProfiles
+      mergedMemberProfiles = cleanLocalProfiles;
+      mergedBoughtForExtras = cleanLocalExtras;
+      mergedMemberProfilesUpdatedAt = toIsoTimestamp(local.memberProfilesUpdatedAt);
+    } else if (!localHasTs && cleanCloudProfiles !== undefined) {
+      // Local is untouched default; adopt cloud memberProfiles cleanly
+      mergedMemberProfiles = cleanCloudProfiles;
+      mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+      mergedMemberProfilesUpdatedAt = cloudHasTs
+        ? toIsoTimestamp(cloud.memberProfilesUpdatedAt)
+        : undefined;
+      updatedCount += 1;
+    } else if (localHasTs && cloudHasTs) {
+      const cmp = compareIsoTimestamps(
+        local.memberProfilesUpdatedAt,
+        cloud.memberProfilesUpdatedAt
+      );
+      if (cmp >= 0) {
+        mergedMemberProfiles = cleanLocalProfiles ?? cleanCloudProfiles;
+        mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+        mergedMemberProfilesUpdatedAt = toIsoTimestamp(local.memberProfilesUpdatedAt);
+      } else {
+        mergedMemberProfiles = cleanCloudProfiles ?? cleanLocalProfiles;
+        mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+        mergedMemberProfilesUpdatedAt = toIsoTimestamp(cloud.memberProfilesUpdatedAt);
+        if (
+          canonicalizeValue(cleanLocalProfiles) !== canonicalizeValue(mergedMemberProfiles) ||
+          canonicalizeValue(cleanLocalExtras) !== canonicalizeValue(mergedBoughtForExtras)
+        ) {
+          updatedCount += 1;
+        }
+      }
+    } else if (cleanLocalProfiles !== undefined) {
+      mergedMemberProfiles = cleanLocalProfiles;
+      mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+      mergedMemberProfilesUpdatedAt = local.memberProfilesUpdatedAt;
+    } else if (cleanCloudProfiles !== undefined) {
+      mergedMemberProfiles = cleanCloudProfiles;
+      mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+      mergedMemberProfilesUpdatedAt = cloud.memberProfilesUpdatedAt;
+    } else {
+      mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+      mergedMemberProfilesUpdatedAt =
+        local.memberProfilesUpdatedAt ?? cloud.memberProfilesUpdatedAt;
+    }
+  }
+
   // 6. Preserve per-phone UI preferences strictly from LOCAL during background merge
   const mergedState: SyncableAppState = {
     schemaVersion: 1,
@@ -766,6 +853,11 @@ export function mergeCloudAndLocalState(
     wallets: walletRes.merged,
     recurring: recurringRes.merged,
     members: mergedMembers,
+    ...(mergedMemberProfiles !== undefined ? { memberProfiles: mergedMemberProfiles } : {}),
+    ...(mergedBoughtForExtras !== undefined ? { boughtForExtras: mergedBoughtForExtras } : {}),
+    ...(mergedMemberProfilesUpdatedAt !== undefined
+      ? { memberProfilesUpdatedAt: mergedMemberProfilesUpdatedAt }
+      : {}),
     categories: mergedCategories,
     ...(milkRes.merged !== undefined ? { milkTracker: milkRes.merged } : {}),
     deletedRecords: mergedDeletedRecords,

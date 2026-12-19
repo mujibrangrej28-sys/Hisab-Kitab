@@ -595,7 +595,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                   className="w-full py-2.5 px-4 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
-                  <span>🗑️ Delete Entry / एंट्री हटाएं</span>
+                  <span>Delete Entry / एंट्री हटाएं</span>
                 </button>
               )}
             </form>

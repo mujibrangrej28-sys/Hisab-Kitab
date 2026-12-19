@@ -124,6 +124,14 @@ import {
   type VisibleFeatures,
   type VisibleFeatureKey,
 } from './utils/visibleFeatures';
+import {
+  type MemberProfile,
+  loadMemberProfiles,
+  saveMemberProfiles,
+  loadBoughtForExtras,
+  saveBoughtForExtras,
+  syncMemberProfilesToWorkspaceMembers,
+} from './utils/memberOptions';
 
 export default function App() {
   // Navigation, Experience Mode & Persisted Localization
@@ -179,6 +187,12 @@ export default function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('ws-personal');
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [memberProfiles, setMemberProfiles] = useState<MemberProfile[]>(() =>
+    loadMemberProfiles()
+  );
+  const [boughtForExtras, setBoughtForExtras] = useState<string[]>(() =>
+    loadBoughtForExtras()
+  );
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -346,6 +360,8 @@ export default function App() {
 
     setWallets(LocalStorageDB.getWallets(activeId));
     setMembers(LocalStorageDB.getMembers(activeId));
+    setMemberProfiles(loadMemberProfiles());
+    setBoughtForExtras(loadBoughtForExtras());
     setCategories(LocalStorageDB.getCategories(activeId));
     setTransactions(LocalStorageDB.getTransactions(activeId));
     setSubscriptions(LocalStorageDB.getSubscriptions(activeId));
@@ -764,6 +780,40 @@ export default function App() {
     LocalStorageDB.saveMembers(allMembers);
     mutationVersionRef.current += 1;
     loadData();
+  };
+
+  const handleChangeMemberProfiles = (nextProfiles: MemberProfile[]) => {
+    const nowIso = new Date().toISOString();
+    const saved = saveMemberProfiles(nextProfiles, { updatedAt: nowIso, markDirty: true });
+    setMemberProfiles(saved);
+
+    // Keep workspace Member records aligned so existing Family Khata / Reports / CSV stay connected
+    const allMembers = LocalStorageDB.getMembers();
+    const wsId = activeWorkspaceIdRef.current;
+    const otherMembers = allMembers.filter((m) => m.workspaceId !== wsId);
+    const existingWsMembers = allMembers.filter((m) => m.workspaceId === wsId);
+    const projected = syncMemberProfilesToWorkspaceMembers(saved, existingWsMembers, wsId);
+    LocalStorageDB.saveMembers([...otherMembers, ...projected]);
+    setMembers(projected);
+
+    mutationVersionRef.current += 1;
+    recordRealMutation(Boolean(cloudRestoreAvailableRef.current), nowIso);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hisab:local-data-dirty'));
+    }
+    setSyncStatus(LocalStorageDB.getSyncStatus());
+  };
+
+  const handleChangeBoughtForExtras = (nextExtras: string[]) => {
+    const nowIso = new Date().toISOString();
+    const saved = saveBoughtForExtras(nextExtras, { updatedAt: nowIso, markDirty: true });
+    setBoughtForExtras(saved);
+    mutationVersionRef.current += 1;
+    recordRealMutation(Boolean(cloudRestoreAvailableRef.current), nowIso);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hisab:local-data-dirty'));
+    }
+    setSyncStatus(LocalStorageDB.getSyncStatus());
   };
 
   const [cloudRestoreAvailable, setCloudRestoreAvailable] = useState<CloudRestoreAvailable | null>(null);
@@ -2299,6 +2349,10 @@ export default function App() {
               setIsCalculatorOpen(true);
             }}
             externalCalcPrice={quickAddExternalCalcPrice}
+            memberProfiles={memberProfiles}
+            boughtForExtras={boughtForExtras}
+            onChangeMemberProfiles={handleChangeMemberProfiles}
+            onChangeBoughtForExtras={handleChangeBoughtForExtras}
           />
 
           <ShopCalculatorModal
@@ -2366,6 +2420,9 @@ export default function App() {
             monthlyIncome={monthlyIncome}
             wallets={scopedWallets}
             categories={scopedCategories}
+            members={scopedMembers}
+            memberProfiles={memberProfiles}
+            boughtForExtras={boughtForExtras}
             transactions={scopedTransactions}
             lang={lang}
             milkData={milkData}

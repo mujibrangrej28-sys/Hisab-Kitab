@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, User, Mic, Palette, Volume2, VolumeX } from 'lucide-react';
-import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
+import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit, Member } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
 import { formatUnitShort } from '../utils/localHisabAI';
@@ -28,6 +28,12 @@ import {
   type OfflineBillCard,
 } from '../utils/fastBotRouter';
 import type { MilkTrackerData } from '../utils/milkTracker';
+import {
+  loadMemberProfiles,
+  loadBoughtForExtras,
+  findMemberIdByNameOrAlias,
+  type MemberProfile,
+} from '../utils/memberOptions';
 import {
   BOT_ACCENT_STYLES,
   ROBOT_HEAD_OPTIONS,
@@ -76,6 +82,9 @@ interface FloatingRobotAssistantProps {
   workspaces: Workspace[];
   wallets: Wallet[];
   categories: Category[];
+  members?: Member[];
+  memberProfiles?: MemberProfile[];
+  boughtForExtras?: string[];
   transactions: Transaction[];
   totalBalance: number;
   monthlyExpense: number;
@@ -133,6 +142,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   workspaces,
   wallets,
   categories,
+  members = [],
+  memberProfiles,
+  boughtForExtras,
   transactions,
   totalBalance,
   monthlyExpense,
@@ -401,6 +413,11 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     return 'pcs';
   };
 
+  const getEffectiveMemberProfiles = (): MemberProfile[] =>
+    memberProfiles && memberProfiles.length > 0 ? memberProfiles : loadMemberProfiles();
+  const getEffectiveBoughtForExtras = (): string[] =>
+    boughtForExtras && boughtForExtras.length > 0 ? boughtForExtras : loadBoughtForExtras();
+
   const createAndSaveEntry = (params: {
     txType: TransactionType;
     amount: number;
@@ -415,10 +432,21 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     timestamp?: number;
     updatedAt?: string | number;
     spaceId?: string;
+    paidBy?: string;
+    boughtFor?: string;
   }): Transaction | null => {
     if (!onAddTransaction || !params.amount || !Number.isFinite(params.amount) || params.amount <= 0) {
       return null;
     }
+
+    const effProfiles = getEffectiveMemberProfiles();
+    const effPaidBy = params.paidBy || effProfiles[0]?.name;
+    const paidByMemberId = findMemberIdByNameOrAlias(effPaidBy, members, effProfiles);
+    const isHousehold =
+      !params.boughtFor || params.boughtFor.trim().toLowerCase() === 'entire household';
+    const boughtForMemberId = isHousehold
+      ? undefined
+      : findMemberIdByNameOrAlias(params.boughtFor, members, effProfiles);
 
     const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
     const onlineWallet = wallets.find((w) => w.type === 'UPI' || w.type !== 'CASH') || cashWallet;
@@ -456,6 +484,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       timestamp: txTimestamp,
       walletId: chosenWallet?.id || 'w-cash',
       categoryId: generalCat?.id || 'c-general',
+      paidByMemberId: isUdhaar ? undefined : paidByMemberId,
+      boughtForMemberId: isUdhaar ? undefined : boughtForMemberId,
+      paidBy: isUdhaar ? undefined : effPaidBy,
+      boughtFor: isUdhaar ? undefined : params.boughtFor || undefined,
       vendor: params.label,
       shopName: params.shopName || undefined,
       itemName: isUdhaar ? undefined : params.label,
@@ -489,6 +521,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         activeSpaceId: workspace.id,
         rawQuery,
         appLang: lang,
+        memberProfiles: getEffectiveMemberProfiles(),
+        boughtForExtras: getEffectiveBoughtForExtras(),
       });
       if (!sanitized) return {};
 
@@ -511,6 +545,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         timestamp: sanitized.timestamp,
         updatedAt: sanitized.updatedAt,
         spaceId: sanitized.spaceId,
+        paidBy: sanitized.paidBy,
+        boughtFor: sanitized.boughtFor,
       });
       if (created) {
         return { undoTx: { id: created.id, label: `₹${created.amount} ${sanitized.itemName}` } };
@@ -599,7 +635,12 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       return { reply: mathReply };
     }
 
-    const shopEntry = parseLocalShopEntry(trimmed);
+    const effProfiles = getEffectiveMemberProfiles();
+    const effExtras = getEffectiveBoughtForExtras();
+    const shopEntry = parseLocalShopEntry(trimmed, lang, {
+      memberProfiles: effProfiles,
+      boughtForExtras: effExtras,
+    });
     if (shopEntry.status === 'incomplete' && shopEntry.missingReason) {
       return { reply: shopEntry.missingReason };
     }
@@ -614,14 +655,20 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         unit: shopEntry.unit,
         rate: shopEntry.rate,
         rawNote: trimmed,
+        paidBy: shopEntry.paidBy,
+        boughtFor: shopEntry.boughtFor,
       });
       if (created) {
         const hasQtyUnit = !(shopEntry.quantity === 1 && shopEntry.unit === 'Pcs');
         const qtyStr = hasQtyUnit ? ` (${shopEntry.quantity} ${shopEntry.unit})` : '';
+        const roleBits: string[] = [];
+        if (shopEntry.paidBy) roleBits.push(`Paid by: ${shopEntry.paidBy}`);
+        if (shopEntry.boughtFor) roleBits.push(`For: ${shopEntry.boughtFor}`);
+        const roleStr = roleBits.length > 0 ? ` · ${roleBits.join(' · ')}` : '';
         return {
           reply: `✅ ${formatIndianCurrency(created.amount)} ${shopEntry.itemName}${qtyStr} (${
             mode === 'UPI' ? 'UPI' : 'Cash'
-          }) जुड़ गया`,
+          }${roleStr}) जुड़ गया`,
           undoTx: { id: created.id, label: `₹${created.amount} ${shopEntry.itemName}` },
         };
       }
@@ -692,6 +739,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     setQuestion('');
 
     // LAYER 1: 0ms Instant Local Command Router
+    const effProfiles = getEffectiveMemberProfiles();
+    const effExtras = getEffectiveBoughtForExtras();
     const layer1 = routeLayer1Local({
       query: clean,
       lang,
@@ -702,6 +751,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       totalBalance,
       activeWorkspaceName: workspace.name,
       milkData,
+      memberProfiles: effProfiles,
+      boughtForExtras: effExtras,
     });
 
     if (layer1.handled) {
@@ -724,6 +775,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
             rate: it.rate,
             rawNote: clean,
             isVoice,
+            paidBy: it.paidBy,
+            boughtFor: it.boughtFor,
           });
           if (created) {
             createdIds.push(created.id);
@@ -752,6 +805,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
           rate: typeof p.rate === 'number' ? p.rate : undefined,
           rawNote: clean,
           isVoice,
+          paidBy: typeof p.paidBy === 'string' ? p.paidBy : undefined,
+          boughtFor: typeof p.boughtFor === 'string' ? p.boughtFor : undefined,
         });
         if (created && layer1.undoable) {
           undoTx = { id: created.id, label: `₹${created.amount} ${label}` };
@@ -810,6 +865,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
           transactions,
           monthlyIncome,
           monthlyExpense,
+          memberProfiles: effProfiles,
+          boughtForExtras: effExtras,
         });
 
         const res = await streamFastHisabAi({
@@ -944,6 +1001,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
         unit: it.unit,
         rate: it.rate,
         rawNote: `${msg.billCard.title}: ${it.name}`,
+        paidBy: it.paidBy,
+        boughtFor: it.boughtFor,
       });
       if (created) createdIds.push(created.id);
     }

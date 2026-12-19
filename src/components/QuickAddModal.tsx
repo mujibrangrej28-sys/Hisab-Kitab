@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Trash2,
+  Pencil,
 } from 'lucide-react';
 import {
   Wallet,
@@ -24,6 +25,17 @@ import {
 import { formatIndianCurrency } from '../utils/formatters';
 import { getTranslation } from '../utils/i18n';
 import { evaluateMathExpression, hasMathOperators } from '../utils/mathEval';
+import {
+  MANAGE_NAMES_SENTINEL,
+  loadMemberProfiles,
+  saveMemberProfiles,
+  loadBoughtForExtras,
+  saveBoughtForExtras,
+  buildSafeSelectOptions,
+  findMemberIdByNameOrAlias,
+  type MemberProfile,
+} from '../utils/memberOptions';
+import { ManageMemberNamesModal } from './ManageMemberNamesModal';
 import {
   UNIT_OPTIONS,
   formatUnitShort,
@@ -71,6 +83,10 @@ interface QuickAddModalProps {
   onCreateCustomCategory: (name: string, type: TransactionType) => Category;
   onOpenCalculator?: (currentAmountExpr: string) => void;
   externalCalcPrice?: { amount: number; seq: number } | null;
+  memberProfiles?: MemberProfile[];
+  boughtForExtras?: string[];
+  onChangeMemberProfiles?: (next: MemberProfile[]) => void;
+  onChangeBoughtForExtras?: (next: string[]) => void;
 }
 
 export const QuickAddModal: React.FC<QuickAddModalProps> = ({
@@ -91,6 +107,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   onCreateCustomCategory,
   onOpenCalculator,
   externalCalcPrice,
+  memberProfiles: propMemberProfiles,
+  boughtForExtras: propBoughtForExtras,
+  onChangeMemberProfiles,
+  onChangeBoughtForExtras,
 }) => {
   const isHi = lang === 'hi';
 
@@ -119,10 +139,26 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     wallets[1]?.id || wallets[0]?.id || ''
   );
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(categories[0]?.id || '');
-  const [selectedPaidById, setSelectedPaidById] = useState<string>(
-    (members.find((m) => m.isSelf) || members[0])?.id || ''
+  const [localMemberProfiles, setLocalMemberProfiles] = useState<MemberProfile[]>(() =>
+    propMemberProfiles && propMemberProfiles.length > 0 ? propMemberProfiles : loadMemberProfiles()
   );
-  const [selectedBoughtForId, setSelectedBoughtForId] = useState<string>('');
+  const [localBoughtForExtras, setLocalBoughtForExtras] = useState<string[]>(() =>
+    propBoughtForExtras && propBoughtForExtras.length > 0 ? propBoughtForExtras : loadBoughtForExtras()
+  );
+  const effectiveProfiles =
+    propMemberProfiles && propMemberProfiles.length > 0 ? propMemberProfiles : localMemberProfiles;
+  const effectiveBoughtForExtras =
+    propBoughtForExtras && propBoughtForExtras.length > 0 ? propBoughtForExtras : localBoughtForExtras;
+
+  const [selectedPaidByName, setSelectedPaidByName] = useState<string>(
+    () => effectiveProfiles[0]?.name || 'Self (You)'
+  );
+  const [selectedBoughtForName, setSelectedBoughtForName] = useState<string>(
+    () => effectiveBoughtForExtras[0] || 'Entire Household'
+  );
+  const [manageNamesOpen, setManageNamesOpen] = useState(false);
+  const [manageNamesTab, setManageNamesTab] = useState<'people' | 'boughtFor'>('people');
+  const [manageNamesTrigger, setManageNamesTrigger] = useState<'paidBy' | 'boughtFor'>('paidBy');
 
   // Custom / Manual inputs
   const [customWalletName, setCustomWalletName] = useState('');
@@ -159,17 +195,35 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     );
   };
 
-  const latestListsRef = React.useRef({ wallets, categories, members });
-  latestListsRef.current = { wallets, categories, members };
+  const latestListsRef = React.useRef({
+    wallets,
+    categories,
+    members,
+    profiles: effectiveProfiles,
+    extras: effectiveBoughtForExtras,
+  });
+  latestListsRef.current = {
+    wallets,
+    categories,
+    members,
+    profiles: effectiveProfiles,
+    extras: effectiveBoughtForExtras,
+  };
 
   useEffect(() => {
     setShowDeleteConfirm(false);
+    setManageNamesOpen(false);
     if (!isOpen) {
       setFormError(null);
       return;
     }
-    const { wallets: curWallets, categories: curCategories, members: curMembers } =
-      latestListsRef.current;
+    const {
+      wallets: curWallets,
+      categories: curCategories,
+      members: curMembers,
+      profiles: curProfiles,
+      extras: curExtras,
+    } = latestListsRef.current;
 
     if (editingTransaction) {
       const editTab =
@@ -226,12 +280,24 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       setSelectedCategoryId(
         editingTransaction.categoryId || getFallbackCategoryId(curCategories, editTab)
       );
-      setSelectedPaidById(
-        editingTransaction.paidByMemberId ||
-          (curMembers.find((m) => m.isSelf) || curMembers[0])?.id ||
-          ''
+      const txPaidByMemberName = editingTransaction.paidByMemberId
+        ? curMembers.find((m) => m.id === editingTransaction.paidByMemberId)?.name
+        : undefined;
+      setSelectedPaidByName(
+        editingTransaction.paidBy ||
+          txPaidByMemberName ||
+          curProfiles[0]?.name ||
+          'Self (You)'
       );
-      setSelectedBoughtForId(editingTransaction.boughtForMemberId || '');
+      const txBoughtForMemberName = editingTransaction.boughtForMemberId
+        ? curMembers.find((m) => m.id === editingTransaction.boughtForMemberId)?.name
+        : undefined;
+      setSelectedBoughtForName(
+        editingTransaction.boughtFor ||
+          txBoughtForMemberName ||
+          curExtras[0] ||
+          'Entire Household'
+      );
       return;
     }
 
@@ -296,8 +362,8 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     );
     setDestinationWalletId(curWallets[1]?.id || curWallets[0]?.id || '');
     setSelectedCategoryId(getFallbackCategoryId(curCategories, 'EXPENSE'));
-    setSelectedPaidById((curMembers.find((m) => m.isSelf) || curMembers[0])?.id || '');
-    setSelectedBoughtForId('');
+    setSelectedPaidByName(curProfiles[0]?.name || 'Self (You)');
+    setSelectedBoughtForName(curExtras[0] || 'Entire Household');
   }, [isOpen, editingTransaction, initialPrefill]);
 
   const lastCalcSeqRef = React.useRef<number>(0);
@@ -594,6 +660,15 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         : '';
 
     const effectiveType: TransactionType = editingUdhaarType || activeTab;
+    const paidByMemberId = findMemberIdByNameOrAlias(selectedPaidByName, members, effectiveProfiles);
+    const isHouseholdBoughtFor =
+      !selectedBoughtForName ||
+      selectedBoughtForName.trim().toLowerCase() === 'entire household' ||
+      selectedBoughtForName === effectiveBoughtForExtras[0] &&
+        !findMemberIdByNameOrAlias(selectedBoughtForName, members, effectiveProfiles);
+    const boughtForMemberId = isHouseholdBoughtFor
+      ? undefined
+      : findMemberIdByNameOrAlias(selectedBoughtForName, members, effectiveProfiles);
 
     const txObj: Transaction = {
       id: editingTransaction?.id || `tx-${Date.now()}`,
@@ -603,8 +678,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       timestamp,
       walletId: finalWalletId,
       categoryId: finalCategoryId,
-      paidByMemberId: selectedPaidById || undefined,
-      boughtForMemberId: selectedBoughtForId || undefined,
+      paidByMemberId,
+      boughtForMemberId,
+      paidBy: selectedPaidByName || effectiveProfiles[0]?.name,
+      boughtFor: selectedBoughtForName || undefined,
       vendor: cleanVendor,
       shopName: cleanShop || undefined,
       itemName: firstItem?.itemName || itemName.trim() || undefined,
@@ -1132,43 +1209,94 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               )}
 
               {/* Member Attribution */}
-              {activeTab !== 'TRANSFER' && members.length > 1 && (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      {getTranslation(lang, 'paidBy')}
-                    </label>
-                    <select
-                      value={selectedPaidById}
-                      onChange={(e) => setSelectedPaidById(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
-                    >
-                      {members.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
+              {activeTab !== 'TRANSFER' && (() => {
+                const profileNames = effectiveProfiles.map((p) => p.name);
+                const paidByOptions = buildSafeSelectOptions(profileNames, selectedPaidByName);
+                const boughtForBase = [...effectiveBoughtForExtras, ...profileNames];
+                const boughtForOptions = buildSafeSelectOptions(
+                  boughtForBase,
+                  selectedBoughtForName
+                );
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        data-testid="quick-add-edit-names-btn"
+                        onClick={() => {
+                          setManageNamesTrigger('paidBy');
+                          setManageNamesTab('people');
+                          setManageNamesOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 px-2 py-0.5 rounded-md hover:bg-emerald-50 cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>{isHi ? 'नाम एडिट करें' : 'Edit Names'}</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {getTranslation(lang, 'paidBy')}
+                        </label>
+                        <select
+                          data-testid="quick-add-paid-by-select"
+                          value={selectedPaidByName}
+                          onChange={(e) => {
+                            if (e.target.value === MANAGE_NAMES_SENTINEL) {
+                              e.target.value = selectedPaidByName;
+                              setManageNamesTrigger('paidBy');
+                              setManageNamesTab('people');
+                              setManageNamesOpen(true);
+                              return;
+                            }
+                            setSelectedPaidByName(e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                        >
+                          {paidByOptions.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                          <option value={MANAGE_NAMES_SENTINEL}>
+                            {isHi ? '+ नाम जोड़ें / बदलें...' : '+ Add / Edit Name...'}
+                          </option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          {getTranslation(lang, 'boughtFor')}
+                        </label>
+                        <select
+                          data-testid="quick-add-bought-for-select"
+                          value={selectedBoughtForName}
+                          onChange={(e) => {
+                            if (e.target.value === MANAGE_NAMES_SENTINEL) {
+                              e.target.value = selectedBoughtForName;
+                              setManageNamesTrigger('boughtFor');
+                              setManageNamesTab('people');
+                              setManageNamesOpen(true);
+                              return;
+                            }
+                            setSelectedBoughtForName(e.target.value);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                        >
+                          {boughtForOptions.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                          <option value={MANAGE_NAMES_SENTINEL}>
+                            {isHi ? '+ नाम जोड़ें / बदलें...' : '+ Add / Edit Name...'}
+                          </option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      {getTranslation(lang, 'boughtFor')}
-                    </label>
-                    <select
-                      value={selectedBoughtForId}
-                      onChange={(e) => setSelectedBoughtForId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
-                    >
-                      <option value="">{getTranslation(lang, 'entireFamily')}</option>
-                      {members.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Date Picker */}
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -1224,7 +1352,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
-                <span>🗑️ Delete Entry / एंट्री हटाएं</span>
+                <span>Delete Entry / एंट्री हटाएं</span>
               </button>
             </div>
           )}
@@ -1314,6 +1442,52 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
           </div>
         </div>
       )}
+
+      <ManageMemberNamesModal
+        isOpen={manageNamesOpen}
+        initialTab={manageNamesTab}
+        lang={lang}
+        memberProfiles={effectiveProfiles}
+        boughtForExtras={effectiveBoughtForExtras}
+        onClose={() => setManageNamesOpen(false)}
+        onChangeProfiles={(next, meta) => {
+          if (onChangeMemberProfiles) {
+            onChangeMemberProfiles(next);
+          } else {
+            const saved = saveMemberProfiles(next);
+            setLocalMemberProfiles(saved);
+          }
+          if (meta?.addedName) {
+            if (manageNamesTrigger === 'paidBy') {
+              setSelectedPaidByName(meta.addedName);
+            } else {
+              setSelectedBoughtForName(meta.addedName);
+            }
+          }
+          if (meta?.deletedName && !editingTransaction) {
+            if (selectedPaidByName === meta.deletedName) {
+              setSelectedPaidByName(next[0]?.name || 'Self (You)');
+            }
+            if (selectedBoughtForName === meta.deletedName) {
+              setSelectedBoughtForName(effectiveBoughtForExtras[0] || next[0]?.name || 'Entire Household');
+            }
+          }
+        }}
+        onChangeExtras={(next, meta) => {
+          if (onChangeBoughtForExtras) {
+            onChangeBoughtForExtras(next);
+          } else {
+            const saved = saveBoughtForExtras(next);
+            setLocalBoughtForExtras(saved);
+          }
+          if (meta?.addedName) {
+            setSelectedBoughtForName(meta.addedName);
+          }
+          if (meta?.deletedName && !editingTransaction && selectedBoughtForName === meta.deletedName) {
+            setSelectedBoughtForName(next[0] || effectiveProfiles[0]?.name || 'Entire Household');
+          }
+        }}
+      />
     </div>
   );
 };

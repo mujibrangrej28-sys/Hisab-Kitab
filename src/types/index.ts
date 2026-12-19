@@ -94,6 +94,8 @@ export interface Transaction {
   categoryId: string;
   paidByMemberId?: string;
   boughtForMemberId?: string;
+  paidBy?: string;
+  boughtFor?: string;
   vendor?: string;
   shopName?: string;
   itemName?: string;

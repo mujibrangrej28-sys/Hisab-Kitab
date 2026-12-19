@@ -15,6 +15,18 @@ import {
   saveLedgerResetAt,
   saveLastCloudUpdatedAt,
 } from './multiDeviceSync';
+import {
+  type MemberProfile,
+  hasCustomMemberProfilesStored,
+  loadMemberProfiles,
+  loadBoughtForExtras,
+  loadMemberProfilesUpdatedAt,
+  saveMemberProfiles,
+  saveBoughtForExtras,
+  saveMemberProfilesUpdatedAt,
+  sanitizeMemberProfiles,
+  sanitizeBoughtForExtras,
+} from './memberOptions';
 
 export const BRIDGE_STORAGE_KEYS = {
   URL: 'hisab_drive_bridge_url',
@@ -75,6 +87,9 @@ export interface DriveBridgePayload {
   wallets: unknown[];
   recurring: unknown[];
   members?: unknown[];
+  memberProfiles?: MemberProfile[];
+  boughtForExtras?: string[];
+  memberProfilesUpdatedAt?: string;
   categories?: unknown[];
   milkTracker?: MilkTrackerData;
   deletedRecords?: Record<string, string>;
@@ -438,6 +453,8 @@ export function buildCloudPayload(): DriveBridgePayload {
   const customItems = readCustomItemsFromStorage();
   const deletedRecords = loadDeletedRecords();
   const ledgerResetAt = loadLedgerResetAt();
+  const memberProfilesUpdatedAt = loadMemberProfilesUpdatedAt();
+  const includeMembersMeta = hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt);
 
   return {
     schemaVersion: 1,
@@ -453,6 +470,13 @@ export function buildCloudPayload(): DriveBridgePayload {
     wallets: stripHeavyImages(state.wallets || []),
     recurring: stripHeavyImages(state.subscriptions || []),
     members: stripHeavyImages(state.members || []),
+    ...(includeMembersMeta
+      ? {
+          memberProfiles: loadMemberProfiles(),
+          boughtForExtras: loadBoughtForExtras(),
+          ...(memberProfilesUpdatedAt ? { memberProfilesUpdatedAt } : {}),
+        }
+      : {}),
     categories: stripHeavyImages(state.categories || []),
     milkTracker,
     ...(Object.keys(deletedRecords).length > 0 ? { deletedRecords } : {}),
@@ -467,6 +491,8 @@ export function buildLocalSyncableState(): SyncableAppState {
   const customItems = readCustomItemsFromStorage();
   const deletedRecords = loadDeletedRecords();
   const ledgerResetAt = loadLedgerResetAt();
+  const memberProfilesUpdatedAt = loadMemberProfilesUpdatedAt();
+  const includeMembersMeta = hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt);
 
   return {
     schemaVersion: 1,
@@ -482,6 +508,13 @@ export function buildLocalSyncableState(): SyncableAppState {
     wallets: state.wallets || [],
     recurring: state.subscriptions || [],
     members: state.members || [],
+    ...(includeMembersMeta
+      ? {
+          memberProfiles: loadMemberProfiles(),
+          boughtForExtras: loadBoughtForExtras(),
+          ...(memberProfilesUpdatedAt ? { memberProfilesUpdatedAt } : {}),
+        }
+      : {}),
     categories: state.categories || [],
     milkTracker,
     deletedRecords,
@@ -525,6 +558,23 @@ export function applyMergedStateToStorage(
     }
     if (merged.milkTracker && validateMilkTrackerData(merged.milkTracker)) {
       saveMilkTrackerData(merged.milkTracker, { markDirty: false });
+    }
+    const cleanProfiles = sanitizeMemberProfiles(merged.memberProfiles);
+    if (cleanProfiles) {
+      saveMemberProfiles(cleanProfiles, {
+        markDirty: false,
+        updatedAt: merged.memberProfilesUpdatedAt,
+      });
+    }
+    const cleanExtras = sanitizeBoughtForExtras(merged.boughtForExtras);
+    if (cleanExtras) {
+      saveBoughtForExtras(cleanExtras, {
+        markDirty: false,
+        updatedAt: merged.memberProfilesUpdatedAt,
+      });
+    }
+    if (merged.memberProfilesUpdatedAt) {
+      saveMemberProfilesUpdatedAt(merged.memberProfilesUpdatedAt);
     }
     saveDeletedRecords(merged.deletedRecords || {});
     saveLedgerResetAt(merged.ledgerResetAt);
@@ -634,6 +684,19 @@ export function applyBridgeBackupData(
         { ...currentMilk, config: { ...currentMilk.config, enabled: obj.showMilkTracker } },
         { markDirty: false }
       );
+    }
+    const cleanProfiles = sanitizeMemberProfiles(obj.memberProfiles);
+    const updatedTs =
+      typeof obj.memberProfilesUpdatedAt === 'string' ? obj.memberProfilesUpdatedAt : undefined;
+    if (cleanProfiles) {
+      saveMemberProfiles(cleanProfiles, { markDirty: false, updatedAt: updatedTs });
+    }
+    const cleanExtras = sanitizeBoughtForExtras(obj.boughtForExtras);
+    if (cleanExtras) {
+      saveBoughtForExtras(cleanExtras, { markDirty: false, updatedAt: updatedTs });
+    }
+    if (updatedTs) {
+      saveMemberProfilesUpdatedAt(updatedTs);
     }
   });
 
@@ -806,6 +869,11 @@ export function sanitizeSyncablePayloadForCloud(state: SyncableAppState): DriveB
     wallets: stripHeavyImages(state.wallets || []),
     recurring: stripHeavyImages(state.recurring || []),
     members: stripHeavyImages(state.members || []),
+    ...(state.memberProfiles !== undefined ? { memberProfiles: state.memberProfiles } : {}),
+    ...(state.boughtForExtras !== undefined ? { boughtForExtras: state.boughtForExtras } : {}),
+    ...(state.memberProfilesUpdatedAt !== undefined
+      ? { memberProfilesUpdatedAt: state.memberProfilesUpdatedAt }
+      : {}),
     categories: stripHeavyImages(state.categories || []),
     ...(state.milkTracker ? { milkTracker: state.milkTracker } : {}),
     ...(Object.keys(deletedRecords).length > 0 ? { deletedRecords } : {}),
