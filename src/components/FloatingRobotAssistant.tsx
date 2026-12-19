@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Send, User, Mic, MicOff, Palette, Volume2, VolumeX } from 'lucide-react';
+import { X, Send, User, Mic, Palette, Volume2, VolumeX } from 'lucide-react';
 import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
@@ -52,7 +52,7 @@ import {
   type BotVoiceGender,
 } from '../utils/ttsEngine';
 import { RobotFace } from './RobotFace';
-import { startVoiceRecognition } from '../utils/voiceInput';
+import { useSharedVoiceController } from '../hooks/useSharedVoiceController';
 
 interface FloatingRobotAssistantProps {
   isOpen: boolean;
@@ -132,20 +132,45 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 }) => {
   const [question, setQuestion] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState<boolean>(() => getBotAutoSpeak());
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [voiceLang, setVoiceLang] = useState<BotVoiceLang>(() => getBotVoiceLang());
   const [voiceGender, setVoiceGender] = useState<BotVoiceGender>(() => getBotVoiceGender());
-  const [voiceError, setVoiceError] = useState<string | null>(null);
   const ttsEngineLabel = getTtsEngineLabel();
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const stopMicRef = useRef<(() => void) | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const handleAskRef = useRef<(text: string, isVoice?: boolean) => void>(() => {});
   const wasOpenRef = useRef(isOpen);
+
+  const {
+    voicePhase,
+    isStarting,
+    isListening,
+    voiceError,
+    setVoiceError,
+    startVoice,
+    stopVoice,
+    cancelVoiceImmediate,
+    toggleVoice,
+  } = useSharedVoiceController({
+    onBeforeStart: () => {
+      setIsSpeaking(false);
+    },
+    onPartialResult: (partial) => {
+      setQuestion(partial);
+    },
+    onResult: (finalText) => {
+      handleAskRef.current(finalText, true);
+    },
+    onFallbackToKeyboard: () => {
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 60);
+    },
+  });
 
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
@@ -157,7 +182,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 
   const robotState: RobotExpressionState = isListening
     ? 'listening'
-    : isSending
+    : isStarting || isSending
     ? 'thinking'
     : isSpeaking
     ? 'speaking'
@@ -206,9 +231,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 
   useEffect(() => {
     if (wasOpenRef.current && !isOpen) {
-      stopMicRef.current?.();
-      stopMicRef.current = null;
-      setIsListening(false);
+      cancelVoiceImmediate();
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       stopSpeaking();
@@ -216,15 +239,15 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       setShowCustomizer(false);
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen]);
+  }, [isOpen, cancelVoiceImmediate]);
 
   useEffect(() => {
     return () => {
-      stopMicRef.current?.();
+      cancelVoiceImmediate();
       streamAbortRef.current?.abort();
       stopSpeaking();
     };
-  }, []);
+  }, [cancelVoiceImmediate]);
 
   const triggerAutoSpeakIfEnabled = (replyText: string) => {
     if (!autoSpeak || !replyText.trim()) return;
@@ -251,9 +274,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   };
 
   const handleCloseSheet = () => {
-    stopMicRef.current?.();
-    stopMicRef.current = null;
-    setIsListening(false);
+    cancelVoiceImmediate();
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     stopSpeaking();
@@ -532,9 +553,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     if (!clean || isSending) return;
 
     // Stop any active mic session + prevent echo & unlock Android WebView speech on user send gesture
-    stopMicRef.current?.();
-    stopMicRef.current = null;
-    setIsListening(false);
+    cancelVoiceImmediate();
     stopSpeaking();
     setIsSpeaking(false);
     unlockSpeechSynthesis();
@@ -719,69 +738,22 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     triggerAutoSpeakIfEnabled(fallback.reply);
   };
 
-  const startInstantVoiceCommand = async () => {
-    stopSpeaking();
-    setIsSpeaking(false);
-    setVoiceError(null);
-    unlockSpeechSynthesis();
-    setIsListening(true);
-    const listenLang = voiceLang === 'en' ? 'en-IN' : 'hi-IN';
-    const stop = await startVoiceRecognition({
-      language: listenLang,
-      onPartialResult: (partial) => {
-        setQuestion(partial);
-      },
-      onResult: (finalText) => {
-        setIsListening(false);
-        stopMicRef.current = null;
-        if (finalText.trim()) {
-          handleAsk(finalText.trim(), true);
-        }
-      },
-      onError: (err) => {
-        setIsListening(false);
-        stopMicRef.current = null;
-        setVoiceError(err);
-      },
-      onFallbackToKeyboard: () => {
-        setIsListening(false);
-        stopMicRef.current = null;
-        setTimeout(() => {
-          inputRef.current?.focus();
-        }, 60);
-      },
-      onEnd: () => {
-        setIsListening(false);
-      },
-    });
-    stopMicRef.current = stop;
+  handleAskRef.current = (text: string, isVoiceFlag?: boolean) => {
+    void handleAsk(text, isVoiceFlag);
   };
 
   const handleSideMicTap = () => {
-    stopSpeaking();
-    setIsSpeaking(false);
-    unlockSpeechSynthesis();
     setShowCustomizer(false);
     onOpen();
-    if (!isListening) {
-      void startInstantVoiceCommand();
+    if (voicePhase === 'idle') {
+      const listenLang = voiceLang === 'en' ? 'en-IN' : 'hi-IN';
+      void startVoice(listenLang);
     }
   };
 
   const handleToggleMic = async () => {
-    // Echo prevention: immediately stop any active bot voice before recording
-    stopSpeaking();
-    setIsSpeaking(false);
-    unlockSpeechSynthesis();
-
-    if (isListening) {
-      stopMicRef.current?.();
-      stopMicRef.current = null;
-      setIsListening(false);
-      return;
-    }
-
-    await startInstantVoiceCommand();
+    const listenLang = voiceLang === 'en' ? 'en-IN' : 'hi-IN';
+    await toggleVoice(listenLang);
   };
 
   const handleUndoTransaction = (msgId: string, txId: string) => {
@@ -900,12 +872,17 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                         Speaking...
                       </span>
                     )}
-                    {!isSpeaking && isListening && (
+                    {!isSpeaking && isStarting && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[9px] font-bold animate-pulse shrink-0">
+                        Starting...
+                      </span>
+                    )}
+                    {!isSpeaking && !isStarting && isListening && (
                       <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-bold animate-pulse shrink-0">
                         Listening...
                       </span>
                     )}
-                    {!isSpeaking && !isListening && isSending && (
+                    {!isSpeaking && !isStarting && !isListening && isSending && (
                       <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[9px] font-bold animate-pulse shrink-0">
                         Thinking...
                       </span>
@@ -1356,7 +1333,28 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   <div ref={messagesEndRef} />
                 </div>
 
-                {/* Silent In-App Listening Indicator & Pulsing Stop Button */}
+                {/* Honest Starting / Listening Indicator & Stop Button */}
+                {isStarting && (
+                  <div
+                    data-testid="voice-starting-banner"
+                    className="px-3 py-1.5 border-t border-slate-200 bg-slate-100 flex items-center justify-between gap-2 shrink-0"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                      <span className="text-[11px] font-bold text-slate-800 truncate">
+                        {lang === 'hi' ? 'माइक शुरू हो रहा है...' : 'Starting...'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={stopVoice}
+                      className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+
                 {isListening && (
                   <div
                     data-testid="voice-listening-banner"
@@ -1426,15 +1424,19 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   <button
                     type="button"
                     onClick={handleToggleMic}
-                    aria-label={isListening ? 'Stop voice input' : 'Voice input'}
+                    aria-label={
+                      isListening || isStarting ? 'Stop voice input' : 'Voice input'
+                    }
                     data-testid="fast-bot-mic-btn"
                     className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 cursor-pointer ${
                       isListening
                         ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                        : isStarting
+                        ? 'bg-amber-500 text-white border-amber-500 animate-pulse'
                         : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
                     }`}
                   >
-                    {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                    <Mic className={`w-3.5 h-3.5 ${isListening ? 'animate-pulse' : ''}`} />
                   </button>
 
                   <input

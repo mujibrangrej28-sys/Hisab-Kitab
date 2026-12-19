@@ -302,6 +302,27 @@ export function stopSpeaking(): void {
   }
 }
 
+export async function stopSpeakingAsync(): Promise<void> {
+  activePlaybackToken += 1;
+  clearWebFallbackTimer();
+
+  if (isNativePlatformActive()) {
+    try {
+      await getNativeTtsPlugin().stop();
+    } catch {
+      // ignore native stop failures
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore web cancel failures
+  }
+}
+
 function speakWithWebSpeech(
   cleanText: string,
   lang: 'hi-IN' | 'en-IN',

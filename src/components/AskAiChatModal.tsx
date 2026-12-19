@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Send, User, Mic, MicOff, Palette } from 'lucide-react';
+import { X, Send, User, Mic, Palette } from 'lucide-react';
 import { Wallet, Category, Transaction, Workspace, Language, TransactionType, ItemUnit } from '../types';
 import { formatIndianCurrency } from '../utils/formatters';
 import { parseHinglishText } from '../utils/nlpParser';
@@ -31,7 +31,7 @@ import {
   type BotAccentId,
 } from '../utils/botProfile';
 import { BotBadge } from './BotAvatar';
-import { startVoiceRecognition } from '../utils/voiceInput';
+import { useSharedVoiceController } from '../hooks/useSharedVoiceController';
 
 interface AskAiChatModalProps {
   isOpen: boolean;
@@ -105,14 +105,30 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 }) => {
   const [question, setQuestion] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [showCustomizer, setShowCustomizer] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const stopMicRef = useRef<(() => void) | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const handleAskRef = useRef<(text: string, isVoice?: boolean) => void>(() => {});
+
+  const {
+    isStarting,
+    isListening,
+    cancelVoiceImmediate,
+    toggleVoice,
+  } = useSharedVoiceController({
+    onPartialResult: (partial) => {
+      setQuestion(partial);
+    },
+    onResult: (finalText) => {
+      handleAskRef.current(finalText, true);
+    },
+    onFallbackToKeyboard: () => {
+      inputRef.current?.focus();
+    },
+  });
 
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
@@ -153,9 +169,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       });
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     } else {
-      stopMicRef.current?.();
-      stopMicRef.current = null;
-      setIsListening(false);
+      cancelVoiceImmediate();
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -163,7 +177,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       }
       setSpeakingMsgId(null);
     }
-  }, [isOpen]);
+  }, [isOpen, cancelVoiceImmediate]);
 
   useEffect(() => {
     if (isOpen) {
@@ -173,13 +187,13 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 
   useEffect(() => {
     return () => {
-      stopMicRef.current?.();
+      cancelVoiceImmediate();
       streamAbortRef.current?.abort();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
     };
-  }, []);
+  }, [cancelVoiceImmediate]);
 
   if (!isOpen) return null;
 
@@ -584,37 +598,12 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     ]);
   };
 
-  const handleToggleMic = async () => {
-    if (isListening) {
-      stopMicRef.current?.();
-      stopMicRef.current = null;
-      setIsListening(false);
-      return;
-    }
+  handleAskRef.current = (text: string, isVoiceFlag?: boolean) => {
+    void handleAsk(text, isVoiceFlag);
+  };
 
-    setIsListening(true);
-    const stop = await startVoiceRecognition({
-      language: 'hi-IN',
-      onPartialResult: (partial) => {
-        setQuestion(partial);
-      },
-      onResult: (finalText) => {
-        setIsListening(false);
-        stopMicRef.current = null;
-        if (finalText.trim()) {
-          handleAsk(finalText.trim(), true);
-        }
-      },
-      onFallbackToKeyboard: () => {
-        setIsListening(false);
-        stopMicRef.current = null;
-        inputRef.current?.focus();
-      },
-      onEnd: () => {
-        setIsListening(false);
-      },
-    });
-    stopMicRef.current = stop;
+  const handleToggleMic = async () => {
+    await toggleVoice('hi-IN');
   };
 
   const handleSpeakMessage = (msgId: string, text: string) => {
@@ -994,16 +983,24 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           <button
             type="button"
             onClick={handleToggleMic}
-            aria-label={isListening ? 'Stop voice input' : 'Voice input'}
-            title={isListening ? 'Listening (hi-IN)... Tap to stop' : 'Speak in Hindi / Hinglish (hi-IN)'}
+            aria-label={isListening || isStarting ? 'Stop voice input' : 'Voice input'}
+            title={
+              isListening
+                ? 'Listening (hi-IN)... Tap to stop'
+                : isStarting
+                ? 'Starting...'
+                : 'Speak in Hindi / Hinglish (hi-IN)'
+            }
             data-testid="fast-bot-mic-btn"
             className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center border transition-colors shrink-0 cursor-pointer ${
               isListening
                 ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                : isStarting
+                ? 'bg-amber-500 text-white border-amber-500 animate-pulse'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
             }`}
           >
-            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            <Mic className={`w-4 h-4 ${isListening ? 'animate-pulse' : ''}`} />
           </button>
 
           <input

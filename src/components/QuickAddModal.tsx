@@ -33,6 +33,7 @@ import {
 } from '../utils/localHisabAI';
 import { recalcItemLine } from '../utils/coreFixes';
 import { DigitalCalculatorIcon } from './DigitalCalculatorIcon';
+import { ItemSuggestionsInput } from './ItemSuggestionsInput';
 
 const CUSTOM_OPTION_VALUE = '__CUSTOM__';
 
@@ -726,20 +727,18 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700">
                 {isHi ? 'सामान का नाम (Item Name)' : 'Item Name (सामान का नाम)'}
               </label>
-              <input
-                type="text"
-                list="qa-item-suggestions"
+              <ItemSuggestionsInput
                 value={itemName}
-                onChange={(e) => setItemName(e.target.value)}
-                autoFocus
+                onChange={(val) => setItemName(val)}
+                suggestions={itemSuggestions}
                 placeholder={isHi ? 'जैसे: शक्कर, दूध, आटा' : 'e.g. Milk, Sugar, Atta'}
-                className="w-full px-3.5 py-2.5 text-sm font-semibold rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
+                ariaLabel={isHi ? 'सामान का नाम' : 'Item Name'}
+                inputTestId="qa-item-name-input"
+                toggleTestId="qa-item-suggestions-toggle"
+                dropdownTestId="qa-item-suggestions-list"
+                resetKey={`${isOpen}-${editingTransaction?.id || 'new'}`}
+                inputClassName="px-3.5 py-2.5 text-sm font-semibold rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-900"
               />
-              <datalist id="qa-item-suggestions">
-                {itemSuggestions.map((item) => (
-                  <option key={item} value={item} />
-                ))}
-              </datalist>
 
               {prevItemRateHint && (
                 <div>

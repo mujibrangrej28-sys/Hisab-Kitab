@@ -1116,7 +1116,7 @@ test('ttsEngine routes native Android TTS and Web Speech with language & male/fe
   }
 });
 
-test('voiceInput uses strict silent headless mode on native Android (popup: false, partialResults: true) and reports mic errors inline', async () => {
+test('voiceInput uses strict silent headless mode on native Android (popup: false, partialResults: true, maxResults: 3), retries once, and reports bilingual mic errors inline', async () => {
   const {
     startVoiceRecognition,
     setVoiceInputOverridesForTest,
@@ -1131,13 +1131,17 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
   }> = [];
   const listeners = new Map<string, (data: unknown) => void>();
   let permissionResult: 'granted' | 'denied' = 'granted';
+  let checkPermResult: 'granted' | 'denied' | 'prompt' = 'prompt';
   let isAvailable = true;
   let stopCalled = 0;
+  let failFirstStart = false;
+  let startAttempts = 0;
 
   setVoiceInputOverridesForTest({
     isNative: true,
     nativePlugin: {
       available: async () => ({ available: isAvailable }),
+      checkPermissions: async () => ({ speechRecognition: checkPermResult }),
       requestPermissions: async () => ({ speechRecognition: permissionResult }),
       removeAllListeners: async () => {
         listeners.clear();
@@ -1151,7 +1155,11 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
         };
       },
       start: async (opts) => {
+        startAttempts += 1;
         startCalls.push(opts);
+        if (failFirstStart && startAttempts === 1) {
+          throw new Error('Recognizer busy');
+        }
         return { matches: [] };
       },
       stop: async () => {
@@ -1167,9 +1175,19 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
     const results: string[] = [];
     const errors: string[] = [];
     let endedCount = 0;
+    let startedCount = 0;
+    let listeningCount = 0;
 
     const stopFn = await startVoiceRecognition({
       language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
+      onStarting: () => {
+        startedCount += 1;
+      },
+      onStart: () => {
+        listeningCount += 1;
+      },
       onPartialResult: (p) => partials.push(p),
       onResult: (r) => results.push(r),
       onError: (e) => errors.push(e),
@@ -1178,47 +1196,201 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
       },
     });
 
+    assert.equal(startedCount, 1);
+    assert.equal(listeningCount, 1);
     assert.equal(startCalls.length, 1);
     assert.equal(startCalls[0].popup, false);
     assert.equal(startCalls[0].partialResults, true);
-    assert.equal(startCalls[0].maxResults, 1);
+    assert.equal(startCalls[0].maxResults, 3);
     assert.equal(startCalls[0].language, 'hi-IN');
+
+    // 1 pre-start stop() clears any stale native recognizer before starting cleanly
+    assert.equal(stopCalled, 1);
 
     listeners.get('partialResults')?.({ matches: ['100 ग्राम'] });
     listeners.get('partialResults')?.({ matches: ['100 ग्राम टमाटर 80 रुपये किलो'] });
     assert.deepEqual(partials, ['100 ग्राम', '100 ग्राम टमाटर 80 रुपये किलो']);
 
+    // Simulate duplicate stopped events — must submit and stop only once
     stopFn();
-    assert.equal(stopCalled, 1);
+    listeners.get('listeningState')?.({ status: 'stopped' });
+    assert.equal(stopCalled, 2);
     assert.deepEqual(results, ['100 ग्राम टमाटर 80 रुपये किलो']);
     assert.equal(endedCount, 1);
     assert.equal(errors.length, 0);
 
-    // 2. Permission denied shows inline error and NEVER starts popup dialog
+    // 2. Automatic 1-shot retry when first start() throws
+    failFirstStart = true;
+    startAttempts = 0;
+    checkPermResult = 'granted';
+    const retryResults: string[] = [];
+    const retryErrors: string[] = [];
+    const stopRetry = await startVoiceRecognition({
+      language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
+      onResult: (r) => retryResults.push(r),
+      onError: (e) => retryErrors.push(e),
+    });
+    assert.equal(startAttempts, 2);
+    assert.equal(retryErrors.length, 0);
+    listeners.get('partialResults')?.({ matches: ['2 किलो आलू 60 रुपये'] });
+    stopRetry();
+    assert.deepEqual(retryResults, ['2 किलो आलू 60 रुपये']);
+    failFirstStart = false;
+
+    // 3. Permission denied shows bilingual inline error and NEVER starts popup dialog
+    checkPermResult = 'prompt';
     permissionResult = 'denied';
+    const prevStartCount = startCalls.length;
     const deniedErrors: string[] = [];
     await startVoiceRecognition({
       language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
       onResult: () => {},
       onError: (e) => deniedErrors.push(e),
     });
-    assert.equal(startCalls.length, 1); // never called start again
+    assert.equal(startCalls.length, prevStartCount); // never called start again
     assert.equal(deniedErrors.length, 1);
-    assert.match(deniedErrors[0], /permission denied/i);
+    assert.match(deniedErrors[0], /Allow Mic Permission|माइक की अनुमति/i);
 
-    // 3. Unavailable speech recognition service reports inline error cleanly
+    // 4. Unavailable speech recognition service reports bilingual inline error cleanly
     permissionResult = 'granted';
     isAvailable = false;
     const availErrors: string[] = [];
     await startVoiceRecognition({
       language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
       onResult: () => {},
       onError: (e) => availErrors.push(e),
     });
     assert.equal(availErrors.length, 1);
-    assert.match(availErrors[0], /unavailable/i);
+    assert.match(availErrors[0], /Google Voice unavailable|Google Voice उपलब्ध नहीं/i);
   } finally {
     resetVoiceInputForTest();
+  }
+});
+
+test('parseLocalShopEntry handles all 12 mandatory Marwari, Hindi, Hinglish, English & STT-glitch cases', () => {
+  // 1. "5o kilo sakar 100 rupees" -> 50 kg sakar, ₹100
+  const c1 = parseLocalShopEntry('5o kilo sakar 100 rupees');
+  assert.equal(c1.status, 'valid');
+  if (c1.status === 'valid') {
+    assert.equal(c1.quantity, 50);
+    assert.equal(c1.unit, 'kg');
+    assert.equal(c1.amount, 100);
+    assert.equal(c1.itemName?.toLowerCase(), 'sakar');
+  }
+
+  // 2. "डेट पाव शक्कर ₹300" -> 375 gm शक्कर, ₹300
+  const c2 = parseLocalShopEntry('डेट पाव शक्कर ₹300');
+  assert.equal(c2.status, 'valid');
+  if (c2.status === 'valid') {
+    assert.equal(c2.quantity, 375);
+    assert.equal(c2.unit, 'gm');
+    assert.equal(c2.amount, 300);
+    assert.equal(c2.itemName, 'शक्कर');
+  }
+
+  // 3. "आज की डेट का खर्च बताओ" -> must NOT corrupt "डेट" into "डेढ़" or emit ADD_ENTRY
+  const c3 = parseLocalShopEntry('आज की डेट का खर्च बताओ');
+  assert.equal(c3.status, 'not_entry');
+  const r3 = routeLayer1Local({
+    query: 'आज की डेट का खर्च बताओ',
+    lang: 'hi',
+    wallets: [],
+    transactions: [],
+    monthlyExpense: 0,
+    monthlyIncome: 0,
+    totalBalance: 0,
+    activeWorkspaceName: 'Personal',
+  });
+  assert.notEqual(r3.handled ? r3.action?.type : undefined, 'ADD_ENTRY');
+
+  // 4. "3:45 किलो शक्कर" -> incomplete (asks for price, never logs ₹3)
+  const c4 = parseLocalShopEntry('3:45 किलो शक्कर');
+  assert.equal(c4.status, 'incomplete');
+  if (c4.status === 'incomplete') {
+    assert.ok(!/₹\s*3\b/.test(c4.missingReason ?? ''));
+  }
+
+  // 5. "3:45 किलो शक्कर 450 रुपये" -> 3.75 kg शक्कर, ₹450
+  const c5 = parseLocalShopEntry('3:45 किलो शक्कर 450 रुपये');
+  assert.equal(c5.status, 'valid');
+  if (c5.status === 'valid') {
+    assert.equal(c5.quantity, 3.75);
+    assert.equal(c5.unit, 'kg');
+    assert.equal(c5.amount, 450);
+    assert.equal(c5.itemName, 'शक्कर');
+  }
+
+  // 6. "3:45 किलो शक्कर 4:30" -> incomplete mentioning 4:30, never logs ₹3
+  const c6 = parseLocalShopEntry('3:45 किलो शक्कर 4:30');
+  assert.equal(c6.status, 'incomplete');
+  if (c6.status === 'incomplete') {
+    assert.ok((c6.missingReason ?? '').includes('4:30'));
+    assert.ok(!/₹\s*3\b/.test(c6.missingReason ?? ''));
+  }
+
+  // 7. "सवा पाव काजू 800 रुपये किलो" -> 313 gm काजू, ₹250
+  const c7 = parseLocalShopEntry('सवा पाव काजू 800 रुपये किलो');
+  assert.equal(c7.status, 'valid');
+  if (c7.status === 'valid') {
+    assert.equal(c7.quantity, 313);
+    assert.equal(c7.unit, 'gm');
+    assert.equal(c7.amount, 250);
+    assert.equal(c7.itemName, 'काजू');
+  }
+
+  // 8. "पौने चार पाव टमाटर 80 किलो" -> 938 gm टमाटर, ₹75
+  const c8 = parseLocalShopEntry('पौने चार पाव टमाटर 80 किलो');
+  assert.equal(c8.status, 'valid');
+  if (c8.status === 'valid') {
+    assert.equal(c8.quantity, 938);
+    assert.equal(c8.unit, 'gm');
+    assert.equal(c8.amount, 75);
+    assert.equal(c8.itemName, 'टमाटर');
+  }
+
+  // 9. "2 किलो आलू 30 रुपये" -> 2 kg आलू, ₹30 total
+  const c9 = parseLocalShopEntry('2 किलो आलू 30 रुपये');
+  assert.equal(c9.status, 'valid');
+  if (c9.status === 'valid') {
+    assert.equal(c9.quantity, 2);
+    assert.equal(c9.unit, 'kg');
+    assert.equal(c9.amount, 30);
+  }
+
+  // 10. "2 किलो आलू 30 रुपये किलो" -> 2 kg आलू, ₹60 total
+  const c10 = parseLocalShopEntry('2 किलो आलू 30 रुपये किलो');
+  assert.equal(c10.status, 'valid');
+  if (c10.status === 'valid') {
+    assert.equal(c10.quantity, 2);
+    assert.equal(c10.unit, 'kg');
+    assert.equal(c10.amount, 60);
+  }
+
+  // 11. "आधो किलो आलू डेढ़ सौ रुपये रोकड़ा" -> 0.5 kg आलू, ₹150, cash
+  const c11 = parseLocalShopEntry('आधो किलो आलू डेढ़ सौ रुपये रोकड़ा');
+  assert.equal(c11.status, 'valid');
+  if (c11.status === 'valid') {
+    assert.equal(c11.quantity, 0.5);
+    assert.equal(c11.unit, 'kg');
+    assert.equal(c11.amount, 150);
+    assert.equal(c11.paymentMode, 'cash');
+    assert.equal(c11.itemName, 'आलू');
+  }
+
+  // 12. "1 धड़ी गेहूं 150 रुपये" -> 5 kg गेहूं, ₹150
+  const c12 = parseLocalShopEntry('1 धड़ी गेहूं 150 रुपये');
+  assert.equal(c12.status, 'valid');
+  if (c12.status === 'valid') {
+    assert.equal(c12.quantity, 5);
+    assert.equal(c12.unit, 'kg');
+    assert.equal(c12.amount, 150);
+    assert.equal(c12.itemName, 'गेहूं');
   }
 });
 

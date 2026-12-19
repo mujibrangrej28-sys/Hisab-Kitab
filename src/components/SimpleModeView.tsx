@@ -10,6 +10,7 @@ import {
 import { formatIndianCurrency } from '../utils/formatters';
 import { getItemAndShopSuggestions } from '../utils/localHisabAI';
 import { DigitalCalculatorIcon } from './DigitalCalculatorIcon';
+import { ItemSuggestionsInput } from './ItemSuggestionsInput';
 import {
   Plus,
   Camera,
@@ -119,7 +120,6 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
       setShowDeleteConfirm(false);
       setIsModalOpen(true);
       onModalOpenChange?.(true);
-      setTimeout(() => itemInputRef.current?.focus(), 60);
     } else {
       setFormError(null);
       setPriceStr(nextPrice);
@@ -180,7 +180,6 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
     setFormError(null);
     setShowDeleteConfirm(false);
     setModalVisible(true);
-    setTimeout(() => itemInputRef.current?.focus(), 60);
   };
 
   const openEditModal = (tx: Transaction) => {
@@ -467,21 +466,19 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   {isHi ? 'सामान (Item Name)' : 'Item Name (सामान)'}
                 </label>
-                <input
-                  ref={itemInputRef}
-                  type="text"
-                  list="simple-item-suggestions"
+                <ItemSuggestionsInput
+                  inputRef={itemInputRef}
                   value={itemName}
-                  onChange={(e) => setItemName(e.target.value)}
+                  onChange={(val) => setItemName(val)}
+                  suggestions={itemSuggestions}
                   placeholder={isHi ? 'जैसे: आलू, दूध, शक्कर' : 'e.g. Potato, Milk, Sugar'}
-                  data-testid="simple-input-item"
-                  className="w-full px-3.5 py-3 rounded-2xl border-2 border-slate-200 focus:border-emerald-600 focus:outline-none text-sm font-bold text-slate-900"
+                  ariaLabel={isHi ? 'सामान' : 'Item Name'}
+                  inputTestId="simple-input-item"
+                  toggleTestId="simple-item-suggestions-toggle"
+                  dropdownTestId="simple-item-suggestions-list"
+                  resetKey={`${isModalOpen}-${editingTx?.id || 'new'}`}
+                  inputClassName="px-3.5 py-3 rounded-2xl border-2 border-slate-200 focus:border-emerald-600 focus:outline-none text-sm font-bold text-slate-900"
                 />
-                <datalist id="simple-item-suggestions">
-                  {itemSuggestions.map((sug) => (
-                    <option key={sug} value={sug} />
-                  ))}
-                </datalist>
               </div>
 
               {/* Field 2: Qty + Unit (kg / gm / Pcs / Ltr) */}

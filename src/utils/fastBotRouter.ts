@@ -52,20 +52,11 @@ export type Layer1RouteResult =
 /**
  * Compact system prompt kept strictly under 120 words for minimal token latency.
  */
-export const FAST_BOT_SYSTEM_PROMPT = `You are Fast Hisab AI for the Indian ledger app "Hisab Kitab".
-Keep replies short and conversational (1-2 brief sentences with ₹ amounts) for natural speech.
-When replying in Hindi, write the ENTIRE sentence in clean Devanagari Hindi (write loanwords in Devanagari like रिकॉर्ड, बैलेंस, कैश, स्कैन, एंट्री; NEVER mix Roman Hinglish words inside Hindi replies). Never output JSON in visible text.
-ONLY if executing an app action, append ONE line at the end:
-[[CMD:{"type":"ADD_ENTRY|ADD_UDHAAR|SETTLE_UDHAAR|DELETE_ENTRY|NAVIGATE|SWITCH_SPACE|CHANGE_SETTING|OPEN_SCANNER","payload":{}}]]
-Payloads:
-- ADD_ENTRY: {txType:"EXPENSE"|"INCOME", amount, itemName, paymentMode:"CASH"|"UPI"}
-- ADD_UDHAAR: {txType:"UDHAAR_GIVEN"|"UDHAAR_TAKEN", amount, personName, paymentMode:"CASH"|"UPI"}
-- SETTLE_UDHAAR: {personName, amount?}
-- DELETE_ENTRY: {transactionId?, query?}
-- NAVIGATE: {tab:"dashboard"|"transactions"|"family"|"udhaar"|"recurring"|"calendar"|"settings"|"summary"}
-- SWITCH_SPACE: {spaceName}
-- CHANGE_SETTING: {setting:"lang"|"appMode", value:"hi"|"en"|"simple"|"pro"}
-- OPEN_SCANNER: {}`;
+export const FAST_BOT_SYSTEM_PROMPT = `Fast Hisab AI for "Hisab Kitab". Reply briefly (1-2 sentences, ₹). Hindi: pure Devanagari only, no Roman Hinglish, no JSON.
+Weights: पाव=250g(आधा=125,सवा=313,डेढ़/डेट=375,पौने2=438,ढाई=625,तीन=750,साढ़े3=875,पौने4=938), धड़ी=5kg, मन=40kg, कट्टा=Bag, बे=2(unit), रोकड़ा=cash.
+STT/Math: 5o=50, 3:45किलो=3.75kg, "आज की डेट"=date. Total("2 किलो 30 रुपये"=₹30) vs rate("30 रुपये किलो"=₹60); skip missing/clock("4:30") price.
+Optional 1 end line: [[CMD:{"type":"ADD_ENTRY|ADD_UDHAAR|SETTLE_UDHAAR|DELETE_ENTRY|NAVIGATE|SWITCH_SPACE|CHANGE_SETTING|OPEN_SCANNER","payload":{}}]]
+ADD_ENTRY:{txType:"EXPENSE|INCOME",amount,itemName,paymentMode:"CASH|UPI"} ADD_UDHAAR:{txType:"UDHAAR_GIVEN|UDHAAR_TAKEN",amount,personName,paymentMode} SETTLE_UDHAAR:{personName,amount?} DELETE_ENTRY:{transactionId?,query?} NAVIGATE:{tab:"dashboard|transactions|family|udhaar|recurring|calendar|settings|summary"} SWITCH_SPACE:{spaceName} CHANGE_SETTING:{setting:"lang|appMode",value:"hi|en|simple|pro"} OPEN_SCANNER:{}`;
 
 export interface ParsedVoiceEntry {
   status: 'valid' | 'incomplete' | 'not_entry';
@@ -80,39 +71,65 @@ export interface ParsedVoiceEntry {
   missingReason?: string;
 }
 
+// Unicode-safe boundaries (NEVER use JS \b around Devanagari words)
+const LB = '(?:^|[\\s,₹(/+-])';
+const RB = '(?=$|[\\s,./!?)₹+-])';
+const LB_CAP = '(^|[\\s,₹(/+-])';
+
 const HINDI_NUM_WORDS: Record<string, number> = {
-  'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'पाँच': 5,
-  'छह': 6, 'छः': 6, 'छे': 6, 'सात': 7, 'आठ': 8, 'नौ': 9, 'दस': 10,
-  'ग्यारह': 11, 'बारह': 12, 'पंद्रह': 15, 'पन्द्रह': 15, 'बीस': 20,
-  'पच्चीस': 25, 'तीस': 30, 'चालीस': 40, 'पचास': 50, 'साठ': 60,
-  'सत्तर': 70, 'अस्सी': 80, 'नब्बे': 90, 'सौ': 100,
+  'एक': 1, 'इक': 1, 'one': 1,
+  'दो': 2, 'two': 2,
+  'तीन': 3, 'three': 3,
+  'चार': 4, 'four': 4,
+  'पांच': 5, 'पाँच': 5, 'five': 5,
+  'छह': 6, 'छः': 6, 'छे': 6, 'six': 6,
+  'सात': 7, 'seven': 7,
+  'आठ': 8, 'eight': 8,
+  'नौ': 9, 'nine': 9,
+  'दस': 10, 'ten': 10,
+  'ग्यारह': 11, 'बारह': 12, 'तेरह': 13, 'चौदह': 14, 'पंद्रह': 15, 'पन्द्रह': 15,
+  'बीस': 20, 'पच्चीस': 25, 'तीस': 30, 'पैंतीस': 35, 'चालीस': 40, 'पैंतालीस': 45,
+  'पचास': 50, 'साठ': 60, 'सत्तर': 70, 'पचहत्तर': 75, 'अस्सी': 80, 'नब्बे': 90, 'सौ': 100,
 };
 
 const UNIT_MAP: Record<string, string> = {
-  'किलोग्राम': 'kg', 'किलो': 'kg', 'किग्रा': 'kg', 'kgs': 'kg', 'kg': 'kg', 'kilo': 'kg',
+  'किलोग्राम': 'kg', 'किलो': 'kg', 'किग्रा': 'kg', 'kgs': 'kg', 'kg': 'kg', 'kilo': 'kg', 'kilos': 'kg',
   'ग्राम': 'gm', 'ग्रा': 'gm', 'grams': 'gm', 'gram': 'gm', 'gms': 'gm', 'gm': 'gm', 'g': 'gm',
-  'लीटर': 'Ltr', 'लिटर': 'Ltr', 'litre': 'Ltr', 'liter': 'Ltr', 'ltr': 'Ltr', 'l': 'Ltr',
+  'लीटर': 'Ltr', 'लिटर': 'Ltr', 'litres': 'Ltr', 'liters': 'Ltr', 'litre': 'Ltr', 'liter': 'Ltr', 'ltrs': 'Ltr', 'ltr': 'Ltr', 'l': 'Ltr',
   'मिलीलीटर': 'ml', 'मिली': 'ml', 'ml': 'ml',
-  'पीस': 'Pcs', 'नग': 'Pcs', 'piece': 'Pcs', 'pcs': 'Pcs', 'pc': 'Pcs',
-  'पैकेट': 'Pkt', 'packet': 'Pkt', 'pkt': 'Pkt',
-  'बोरी': 'Bag', 'बैग': 'Bag', 'bag': 'Bag',
-  'दर्जन': 'Dozen', 'dozen': 'Dozen',
+  'पीस': 'Pcs', 'नग': 'Pcs', 'pieces': 'Pcs', 'piece': 'Pcs', 'pcs': 'Pcs', 'pc': 'Pcs',
+  'पैकेट': 'Pkt', 'packets': 'Pkt', 'packet': 'Pkt', 'pkt': 'Pkt',
+  'कट्टा': 'Bag', 'बोरी': 'Bag', 'बैग': 'Bag', 'bags': 'Bag', 'bag': 'Bag',
+  'दर्जन': 'Dozen', 'dozen': 'Dozen', 'doz': 'Dozen',
 };
 
 const UNIT_PATTERN = Object.keys(UNIT_MAP).sort((a, b) => b.length - a.length).join('|');
+const ASCII_UNIT_PATTERN = 'kgs|kg|kilos|kilo|grams|gram|gms|gm|g|litres|liters|litre|liter|ltrs|ltr|l|ml|pieces|piece|pcs|pc|packets|packet|pkt|bags|bag|dozen|doz';
 const NUM_WORD_PATTERN = Object.keys(HINDI_NUM_WORDS).sort((a, b) => b.length - a.length).join('|');
+const WEIGHT_CONTEXT_UNITS = '(?:पाव|पाइया|पावा|पव्वा|किलो|किग्रा|किलोग्राम|ग्राम|लीटर|लिटर|सौ|हजार|दर्जन|धड़ी|मन|कट्टा|बोरी|बैग|kg|kgs|kilo|gm|g|ltr|litre|liter|dozen)';
+const CLOCK_WEIGHT_UNITS = '(?:पाव|किलो|किग्रा|किलोग्राम|kg|kgs|kilo|लीटर|लिटर|ltr|litre|liter|दर्जन|dozen)';
 
 function parseNumToken(token: string): number {
-  const t = token.trim();
+  const t = token.trim().toLowerCase();
   return HINDI_NUM_WORDS[t] !== undefined ? HINDI_NUM_WORDS[t] : parseFloat(t);
 }
 
+/**
+ * Context-Safe Pre-Normalization Pipeline (Exact Order):
+ * 1. Devanagari digits & Unicode fractions
+ * 2. STT letter-zero typo fix (e.g., "5o kilo" -> "50 kilo")
+ * 3. Context-aware STT mishearing fixes ("डेट पाव" -> "डेढ़ पाव", never touching "आज की डेट")
+ * 4. Google STT clock-time weight conversion ("3:45 किलो" -> "3.75 किलो")
+ * 5. Spoken Hindi/Marwari/Hinglish hundreds & thousands
+ */
 function normalizeDigits(input: string): string {
   const devMap: Record<string, string> = {
     '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
     '५': '5', '६': '6', '७': '7', '८': '8', '९': '9',
   };
-  return String(input || '')
+
+  // Step 1: Digits & Unicode Fractions
+  let s = String(input || '')
     .replace(/[०-९]/g, (d) => devMap[d] || d)
     .replace(/(\d+)\s*½/g, '$1.5')
     .replace(/½/g, '0.5')
@@ -121,16 +138,105 @@ function normalizeDigits(input: string): string {
     .replace(/(\d+)\s*¾/g, '$1.75')
     .replace(/¾/g, '0.75')
     .trim();
+
+  if (!s) return '';
+
+  // Step 2: STT Letter-Zero Typo Fix ("5o kilo" -> "50 kilo")
+  s = s.replace(
+    new RegExp(`${LB_CAP}(\\d+)[oO](?=\\s|$|kg|kilo|gm|g|ltr|litre|liter|rs|₹)`, 'gi'),
+    '$1$20'
+  );
+
+  // Step 3: Context-Aware STT Mishearing Fixes
+  // "डेट/डेड/डेढ/देढ़/dedh" -> "डेढ़" ONLY when followed by whitespace + unit/weight/scale word
+  s = s.replace(
+    new RegExp(`${LB_CAP}(?:डेट|डेड|डेढ|देढ़|देढ|dedh|derh|ded)(?=\\s+${WEIGHT_CONTEXT_UNITS}${RB})`, 'gi'),
+    '$1डेढ़'
+  );
+  // Marwari "बे/दुई" -> "2" ONLY when followed by whitespace + unit/weight/scale word (never "बेसन"/"बेचा")
+  s = s.replace(
+    new RegExp(`${LB_CAP}(?:बे|दुई)(?=\\s+${WEIGHT_CONTEXT_UNITS}${RB})`, 'gi'),
+    '$12'
+  );
+  // Hindi/Marwari/Hinglish weight & fraction variants with Unicode-safe boundaries
+  s = s
+    .replace(new RegExp(`${LB_CAP}(?:दाई|धाई|अढ़ाई|अढाई|dhai|adhai)${RB}`, 'gi'), '$1ढाई')
+    .replace(new RegExp(`${LB_CAP}(?:सबा|सवाँ|sava|sawa)${RB}`, 'gi'), '$1सवा')
+    .replace(new RegExp(`${LB_CAP}(?:पोने|पोना|पौना|पौनो|पाउने|paune|pauna|pone|pona)${RB}`, 'gi'), '$1पौने')
+    .replace(new RegExp(`${LB_CAP}(?:साढे|साडे|साड़े|sadhe|saadhe|sade)${RB}`, 'gi'), '$1साढ़े')
+    .replace(new RegExp(`${LB_CAP}(?:आधो|आधी|आधे|aadha|adha|aadhi)${RB}`, 'gi'), '$1आधा')
+    .replace(new RegExp(`${LB_CAP}(?:पाइया|पईया|पावा|पव्वा|पावभर|paav|pav|pao|pau|pauwa)${RB}`, 'gi'), '$1पाव');
+
+  // Step 4: Google STT Clock-Time Weight Conversion ("3:45 किलो" -> "3.75 किलो", "1:30 किलो" -> "1.5 किलो")
+  s = s.replace(
+    new RegExp(`${LB_CAP}(\\d+):(15|30|45)(?=\\s*${CLOCK_WEIGHT_UNITS}${RB})`, 'gi'),
+    (_full, prefix: string, hStr: string, mStr: string) => {
+      const h = parseInt(hStr, 10);
+      const frac = mStr === '15' ? 0.25 : mStr === '30' ? 0.5 : 0.75;
+      return `${prefix}${h + frac}`;
+    }
+  );
+
+  // Step 5: Spoken Hindi/Marwari/Hinglish Hundreds & Thousands (Longest phrases FIRST)
+  const numTok = `(?:\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})`;
+  const safeParse = (tok: string) => {
+    const n = parseNumToken(tok);
+    return Number.isFinite(n) ? n : NaN;
+  };
+
+  // Thousands first
+  s = s
+    .replace(new RegExp(`${LB_CAP}सवा\\s+हजार${RB}`, 'gi'), '$11250')
+    .replace(new RegExp(`${LB_CAP}डेढ़\\s+हजार${RB}`, 'gi'), '$11500')
+    .replace(new RegExp(`${LB_CAP}ढाई\\s+हजार${RB}`, 'gi'), '$12500')
+    .replace(new RegExp(`${LB_CAP}साढ़े\\s+(${numTok})\\s+हजार${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 1000 + 500}` : _m;
+    })
+    .replace(new RegExp(`${LB_CAP}पौने\\s+(${numTok})\\s+हजार${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 1000 - 250}` : _m;
+    })
+    .replace(new RegExp(`${LB_CAP}(${numTok})\\s+हजार${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 1000}` : _m;
+    });
+
+  // Hundreds next
+  s = s
+    .replace(new RegExp(`${LB_CAP}पौने\\s+(?:दो|2)\\s+सौ${RB}`, 'gi'), '$1175')
+    .replace(new RegExp(`${LB_CAP}सवा\\s+सौ${RB}`, 'gi'), '$1125')
+    .replace(new RegExp(`${LB_CAP}डेढ़\\s+सौ${RB}`, 'gi'), '$1150')
+    .replace(new RegExp(`${LB_CAP}ढाई\\s+सौ${RB}`, 'gi'), '$1250')
+    .replace(new RegExp(`${LB_CAP}सवा\\s+(${numTok})\\s+सौ${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 100 + 25}` : _m;
+    })
+    .replace(new RegExp(`${LB_CAP}साढ़े\\s+(${numTok})\\s+सौ${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 100 + 50}` : _m;
+    })
+    .replace(new RegExp(`${LB_CAP}पौने\\s+(${numTok})\\s+सौ${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 100 - 25}` : _m;
+    })
+    .replace(new RegExp(`${LB_CAP}(${numTok})\\s+सौ${RB}`, 'gi'), (_m, pre, nStr) => {
+      const n = safeParse(nStr);
+      return Number.isFinite(n) ? `${pre}${n * 100}` : _m;
+    });
+
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 export const normalizeHindiNumbers = normalizeDigits;
 
 function resolveUnit(phrase: string): string {
-  return /(?:लीटर|लिटर|ltr|litre|liter)/i.test(phrase) ? 'Ltr' : 'kg';
+  if (/(?:लीटर|लिटर|ltr|litre|liter)/i.test(phrase)) return 'Ltr';
+  if (/(?:दर्जन|dozen|doz)/i.test(phrase)) return 'Dozen';
+  return 'kg';
 }
 
-// Strict longest-first Marwari / Hindi Paav & Fraction extractor
-// Uses exactGrams for accurate price calculation and rounds decimal grams for clean display (~313 gm, ~438 gm, etc.)
+// Strict longest-first Marwari / Hindi / Hinglish / English Paav, Bulk & Fraction extractor
 export function extractMarwariWeight(workingInput: string): {
   remaining: string;
   found: boolean;
@@ -140,25 +246,25 @@ export function extractMarwariWeight(workingInput: string): {
   label?: string;
 } {
   let working = workingInput;
-  const kgLtrPat = '(?:किलोग्राम|किलो|किग्रा|kg|kilo|लीटर|लिटर|ltr|litre|liter)';
+  const kgLtrDozenPat = '(?:किलोग्राम|किलो|किग्रा|kgs|kg|kilos|kilo|लीटर|लिटर|litres|liters|litre|liter|ltrs|ltr|दर्जन|dozen|doz)';
 
   const exactPaavRules: Array<{ regex: RegExp; grams: number; unit?: string; displayQty?: number; label: string }> = [
     // 1. Compound & longest Paav phrases FIRST (critical!)
-    { regex: /(?:^|\s)पौने\s*(?:चार|4)\s*पाव(?=\s|$|[.,!?])/i, grams: 937.5, label: 'पौने चार पाव' },
-    { regex: /(?:^|\s)(?:साढ़े|साढे)\s*(?:तीन|3)\s*पाव(?=\s|$|[.,!?])/i, grams: 875, label: 'साढ़े तीन पाव' },
-    { regex: /(?:^|\s)सवा\s*(?:तीन|3)\s*पाव(?=\s|$|[.,!?])/i, grams: 812.5, label: 'सवा तीन पाव' },
-    { regex: /(?:^|\s)पौने\s*(?:तीन|3)\s*पाव(?=\s|$|[.,!?])/i, grams: 687.5, label: 'पौने तीन पाव' },
-    { regex: /(?:^|\s)(?:सवा\s*आधा\s*(?:किलो|kg)|ढाई\s*पाव|अढ़ाई\s*पाव)(?=\s|$|[.,!?])/i, grams: 625, label: 'ढाई पाव' },
-    { regex: /(?:^|\s)सवा\s*(?:दो|2)\s*पाव(?=\s|$|[.,!?])/i, grams: 562.5, label: 'सवा दो पाव' },
-    { regex: /(?:^|\s)पौने\s*(?:दो|2)\s*पाव(?=\s|$|[.,!?])/i, grams: 437.5, label: 'पौने दो पाव' },
-    { regex: /(?:^|\s)(?:डेढ़|डेढ)\s*पाव(?=\s|$|[.,!?])/i, grams: 375, label: 'डेढ़ पाव' },
-    { regex: /(?:^|\s)सवा\s*पाव(?=\s|$|[.,!?])/i, grams: 312.5, label: 'सवा पाव' },
-    { regex: /(?:^|\s)आधा\s*पाव(?=\s|$|[.,!?])/i, grams: 125, label: 'आधा पाव' },
-    { regex: /(?:^|\s)(?:चार|4)\s*पाव(?=\s|$|[.,!?])/i, grams: 1000, unit: 'kg', displayQty: 1, label: 'एक किलो' },
-    { regex: /(?:^|\s)(?:तीन|3)\s*पाव(?=\s|$|[.,!?])/i, grams: 750, label: 'तीन पाव' },
-    { regex: /(?:^|\s)(?:दो|2)\s*पाव(?=\s|$|[.,!?])/i, grams: 500, label: 'आधा किलो' },
-    { regex: /(?:^|\s)(?:एक|1)\s*पाव(?=\s|$|[.,!?])/i, grams: 250, label: '1 पाव' },
-    { regex: /(?:^|\s)पाव(?:\s*भर|\s*किलो)?(?!\s*भाजी|\s*bhaji)(?=\s|$|[.,!?])/i, grams: 250, label: '1 पाव' },
+    { regex: new RegExp(`${LB}पौने\\s*(?:चार|4)\\s*पाव${RB}`, 'i'), grams: 937.5, label: 'पौने चार पाव' },
+    { regex: new RegExp(`${LB}साढ़े\\s*(?:तीन|3)\\s*पाव${RB}`, 'i'), grams: 875, label: 'साढ़े तीन पाव' },
+    { regex: new RegExp(`${LB}सवा\\s*(?:तीन|3)\\s*पाव${RB}`, 'i'), grams: 812.5, label: 'सवा तीन पाव' },
+    { regex: new RegExp(`${LB}पौने\\s*(?:तीन|3)\\s*पाव${RB}`, 'i'), grams: 687.5, label: 'पौने तीन पाव' },
+    { regex: new RegExp(`${LB}(?:सवा\\s*आधा\\s*(?:किलो|kg)|ढाई\\s*पाव)${RB}`, 'i'), grams: 625, label: 'ढाई पाव' },
+    { regex: new RegExp(`${LB}सवा\\s*(?:दो|2)\\s*पाव${RB}`, 'i'), grams: 562.5, label: 'सवा दो पाव' },
+    { regex: new RegExp(`${LB}पौने\\s*(?:दो|2)\\s*पाव${RB}`, 'i'), grams: 437.5, label: 'पौने दो पाव' },
+    { regex: new RegExp(`${LB}डेढ़\\s*पाव${RB}`, 'i'), grams: 375, label: 'डेढ़ पाव' },
+    { regex: new RegExp(`${LB}सवा\\s*पाव${RB}`, 'i'), grams: 312.5, label: 'सवा पाव' },
+    { regex: new RegExp(`${LB}आधा\\s*पाव${RB}`, 'i'), grams: 125, label: 'आधा पाव' },
+    { regex: new RegExp(`${LB}(?:चार|4)\\s*पाव${RB}`, 'i'), grams: 1000, unit: 'kg', displayQty: 1, label: 'एक किलो' },
+    { regex: new RegExp(`${LB}(?:तीन|3)\\s*पाव${RB}`, 'i'), grams: 750, label: 'तीन पाव' },
+    { regex: new RegExp(`${LB}(?:दो|2)\\s*पाव${RB}`, 'i'), grams: 500, label: 'आधा किलो' },
+    { regex: new RegExp(`${LB}(?:एक|1)\\s*पाव${RB}`, 'i'), grams: 250, label: '1 पाव' },
+    { regex: new RegExp(`${LB}पाव(?:\\s*भर|\\s*किलो)?(?!\\s*भाजी|\\s*bhaji)${RB}`, 'i'), grams: 250, label: '1 पाव' },
   ];
 
   for (const rule of exactPaavRules) {
@@ -166,41 +272,113 @@ export function extractMarwariWeight(workingInput: string): {
     if (m) {
       working = working.replace(m[0], ' ');
       const unit = rule.unit ?? 'gm';
-      const displayQty = rule.displayQty ?? Math.round(rule.grams); // Approximates 312.5->313, 437.5->438, 812.5->813, 937.5->938
+      const displayQty = rule.displayQty ?? Math.round(rule.grams);
       return { remaining: working, found: true, displayQty, exactKg: rule.grams / 1000, unit, label: rule.label };
     }
   }
 
-  // 2. Standard Kilo/Litre Hindi Fractions
+  // 2. Decimal/Numeric Paav (e.g. "3.75 पाव" from "3:45 पाव")
+  const numPaavMatch = working.match(new RegExp(`${LB}(\\d+(?:\\.\\d+)?)\\s*पाव${RB}`, 'i'));
+  if (numPaavMatch) {
+    const count = parseFloat(numPaavMatch[1]);
+    const grams = count * 250;
+    working = working.replace(numPaavMatch[0], ' ');
+    return {
+      remaining: working,
+      found: true,
+      displayQty: Math.round(grams),
+      exactKg: grams / 1000,
+      unit: 'gm',
+      label: `${count} पाव`,
+    };
+  }
+
+  // 3. Traditional Marwari/Rajasthani Bulk Units & Standard Fractions
   const kiloRules: Array<{ regex: RegExp; calc: (m: RegExpMatchArray) => { qty: number; u: string; label?: string } }> = [
+    // Marwari bulk units: धड़ी = 5 kg, मन = 40 kg
     {
-      regex: new RegExp(`(?:^|\\s)(?:साढ़े|साढे)\\s*(\\d+|${NUM_WORD_PATTERN})\\s*(${kgLtrPat})(?=\\s|$|[.,!?])`, 'i'),
+      regex: new RegExp(`${LB}(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*धड़ी${RB}`, 'i'),
+      calc: (m) => {
+        const n = parseNumToken(m[1]);
+        return { qty: n * 5, u: 'kg', label: `${n} धड़ी` };
+      },
+    },
+    {
+      regex: new RegExp(`${LB}धड़ी${RB}`, 'i'),
+      calc: () => ({ qty: 5, u: 'kg', label: '1 धड़ी' }),
+    },
+    {
+      regex: new RegExp(`${LB}(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*मन${RB}`, 'i'),
+      calc: (m) => {
+        const n = parseNumToken(m[1]);
+        return { qty: n * 40, u: 'kg', label: `${n} मन` };
+      },
+    },
+    {
+      regex: new RegExp(`${LB}मन${RB}`, 'i'),
+      calc: () => ({ qty: 40, u: 'kg', label: '1 मन' }),
+    },
+    // English multi-word fractions
+    {
+      regex: new RegExp(`${LB}(two\\s+and\\s+a\\s+half)\\s*${kgLtrDozenPat}${RB}`, 'i'),
+      calc: (m) => ({ qty: 2.5, u: resolveUnit(m[0]), label: m[1] }),
+    },
+    {
+      regex: new RegExp(`${LB}(one\\s+and\\s+a\\s+half)\\s*${kgLtrDozenPat}${RB}`, 'i'),
+      calc: (m) => ({ qty: 1.5, u: resolveUnit(m[0]), label: m[1] }),
+    },
+    {
+      regex: new RegExp(`${LB}(three\\s+quarters?|3\\s*\\/\\s*4)\\s*${kgLtrDozenPat}${RB}`, 'i'),
+      calc: (m) => ({ qty: 0.75, u: resolveUnit(m[0]), label: m[1] }),
+    },
+    {
+      regex: new RegExp(`${LB}(quarter|1\\s*\\/\\s*4)\\s*${kgLtrDozenPat}${RB}`, 'i'),
+      calc: (m) => ({ qty: 0.25, u: resolveUnit(m[0]), label: m[1] }),
+    },
+    {
+      regex: new RegExp(`${LB}(half)\\s*${kgLtrDozenPat}${RB}`, 'i'),
+      calc: (m) => ({ qty: 0.5, u: resolveUnit(m[0]), label: m[1] }),
+    },
+    // Hindi compound fractions
+    {
+      regex: new RegExp(`${LB}साढ़े\\s*(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*(${kgLtrDozenPat})${RB}`, 'i'),
       calc: (m) => ({ qty: parseNumToken(m[1]) + 0.5, u: resolveUnit(m[2]) }),
     },
     {
-      regex: new RegExp(`(?:^|\\s)सवा\\s*(\\d+|${NUM_WORD_PATTERN})\\s*(${kgLtrPat})(?=\\s|$|[.,!?])`, 'i'),
+      regex: new RegExp(`${LB}सवा\\s*(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*(${kgLtrDozenPat})${RB}`, 'i'),
       calc: (m) => ({ qty: parseNumToken(m[1]) + 0.25, u: resolveUnit(m[2]) }),
     },
     {
-      regex: new RegExp(`(?:^|\\s)(?:पौने|पौना)\\s*(\\d+|${NUM_WORD_PATTERN})\\s*(${kgLtrPat})(?=\\s|$|[.,!?])`, 'i'),
+      regex: new RegExp(`${LB}पौने\\s*(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*(${kgLtrDozenPat})${RB}`, 'i'),
       calc: (m) => ({ qty: Math.max(0.25, parseNumToken(m[1]) - 0.25), u: resolveUnit(m[2]) }),
     },
     {
-      regex: new RegExp(`(?:^|\\s)(आधा|आधी|आधे|डेढ़|डेढ|ढाई|सवा|पौना|पौने)\\s*(${kgLtrPat})(?=\\s|$|[.,!?])`, 'i'),
+      regex: new RegExp(`${LB}(आधा|डेढ़|ढाई|सवा|पौने)\\s*(${kgLtrDozenPat})${RB}`, 'i'),
       calc: (m) => {
         const map: Record<string, number> = {
-          'आधा': 0.5, 'आधी': 0.5, 'आधे': 0.5,
-          'डेढ़': 1.5, 'डेढ': 1.5,
+          'आधा': 0.5,
+          'डेढ़': 1.5,
           'ढाई': 2.5,
           'सवा': 1.25,
-          'पौना': 0.75, 'पौने': 0.75,
+          'पौने': 0.75,
         };
         return { qty: map[m[1]] ?? 0.5, u: resolveUnit(m[2]), label: `${m[1]} ${m[2]}` };
       },
     },
+    // Zero-space ASCII units like "500g", "2kg", "1.5ltr", "250ml"
     {
-      regex: new RegExp(`(?:^|\\s)(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*(${UNIT_PATTERN})(?=\\s|$|[.,!?])`, 'i'),
+      regex: new RegExp(`${LB}(\\d+(?:\\.\\d+)?)(${ASCII_UNIT_PATTERN})${RB}`, 'i'),
+      calc: (m) => ({ qty: parseFloat(m[1]), u: UNIT_MAP[m[2].toLowerCase()] || m[2] }),
+    },
+    // Standard "<num> <unit>"
+    {
+      regex: new RegExp(`${LB}(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s+(${UNIT_PATTERN})${RB}`, 'i'),
       calc: (m) => ({ qty: parseNumToken(m[1]), u: UNIT_MAP[m[2].toLowerCase()] || m[2] }),
+    },
+    // Compact Devanagari/ASCII unit directly after number
+    {
+      regex: new RegExp(`${LB}(\\d+(?:\\.\\d+)?)\\s*(${UNIT_PATTERN})${RB}`, 'i'),
+      calc: (m) => ({ qty: parseFloat(m[1]), u: UNIT_MAP[m[2].toLowerCase()] || m[2] }),
     },
   ];
 
@@ -226,10 +404,10 @@ export function evaluateLocalShopMath(rawInput: string): string | null {
   // A. Direct arithmetic calculation: "250 + 375 - 120", "45 गुना 8", "500 भाग 4"
   const mathExpr = ` ${text} `
     .replace(/(?:कितना|कितने|होगा|होते|हैं|बताओ|calculate|calc|=|\?)/gi, ' ')
-    .replace(/(?:^|\s)(?:जोड़|प्लस|plus)(?=\s|$)/gi, ' + ')
-    .replace(/(?:^|\s)(?:घटा|माइनस|बाकी|minus)(?=\s|$)/gi, ' - ')
-    .replace(/(?:^|\s)(?:गुणा|गुना|into|x|×)(?=\s|$)/gi, ' * ')
-    .replace(/(?:^|\s)(?:भाग|बटा|divide|÷)(?=\s|$)/gi, ' / ')
+    .replace(new RegExp(`${LB_CAP}(?:जोड़|प्लस|plus)${RB}`, 'gi'), '$1 + ')
+    .replace(new RegExp(`${LB_CAP}(?:घटा|माइनस|बाकी|minus)${RB}`, 'gi'), '$1 - ')
+    .replace(new RegExp(`${LB_CAP}(?:गुणा|गुना|into|x|×)${RB}`, 'gi'), '$1 * ')
+    .replace(new RegExp(`${LB_CAP}(?:भाग|बटा|divide|÷)${RB}`, 'gi'), '$1 / ')
     .replace(/(\d)\s*[×xX]\s*(\d)/g, '$1 * $2')
     .replace(/(\d)\s*÷\s*(\d)/g, '$1 / $2')
     .replace(/\s+/g, ' ')
@@ -248,11 +426,10 @@ export function evaluateLocalShopMath(rawInput: string): string | null {
   }
 
   // B. Weight × Rate price question (without saving entry): e.g. "सवा पाव 80 रुपये किलो कितना होगा?"
-  // Require explicit question/query words so shop entries like "सवा पाव टमाटर 80 रुपये किलो" still save as transactions
   if (/(कितना|कितने|भाव|कीमत|price|cost|total|बताओ|होगा|होता|\?)/i.test(text) && !/(लिखो|जोड़ो|डालो|ऐड|add|save)/i.test(text)) {
     const wt = extractMarwariWeight(` ${text} `);
     const rateMatch = wt.remaining.match(
-      /(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(?:रुपये|रुपए|₹|rs\.?)?\s*(?:प्रति|पर|\/|के भाव)?\s*(?:किलो|kg|लीटर|ltr|भाव)/i
+      /(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(?:रुपये|रुपए|रूपये|रु\.?|rupees?|₹|rs\.?)?\s*(?:प्रति|पर|\/|के भाव|वाला)?\s*(?:किलो|किग्रा|kg|kilo|लीटर|लिटर|ltr|भाव)/i
     );
     if (wt.found && rateMatch) {
       const rate = parseFloat(rateMatch[1]);
@@ -271,7 +448,7 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
   if (!text) return { status: 'not_entry' };
 
   // 1. Do not intercept questions, navigation, Udhaar, or income commands
-  const nonEntryPattern = /(बताओ|कितना|कितने|क्या|कहाँ|कब|दिखाओ|खोलो|बैलेंस|balance|total|today|आज का|महीने|हफ्ते|उधार|udhaar|udhar|सेटेल|settle|माफ|हटाओ|डिलीट|delete|स्कैन|scan|आए|मिले|सैलरी|salary|income|received|वापस|wapas|क्यों|why|compare)/i;
+  const nonEntryPattern = /(बताओ|कितना|कितने|क्या|कहाँ|कब|दिखाओ|खोलो|बैलेंस|balance|total|today|आज का|महीने|हफ्ते|उधार|udhaar|udhar|बाकी|खाते में|नाम लिख|सेटेल|settle|माफ|हटाओ|डिलीट|delete|स्कैन|scan|आए|मिले|सैलरी|salary|income|received|वापस|wapas|क्यों|why|compare)/i;
   if (nonEntryPattern.test(text)) {
     return { status: 'not_entry' };
   }
@@ -280,30 +457,16 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
 
   // 2. Extract Payment Mode
   let paymentMode: 'cash' | 'upi' = 'cash';
-  if (/(?:^|\s)(upi|यूपीआई|ऑनलाइन|online|bank|बैंक|फोनपे|phonepe|gpay|paytm)(?=\s|$|[.,!?])/i.test(working)) {
+  const upiRegex = new RegExp(`${LB}(?:upi|यूपीआई|ऑनलाइन|online|bank|बैंक|फोनपे|phonepe|gpay|गूगल\\s*पे|paytm|पेटीएम)${RB}`, 'gi');
+  const cashRegex = new RegExp(`${LB}(?:cash|कैश|नकद|नकदी|नगद|रोकड़ा|रोकड़ा|rokda|nakad)${RB}`, 'gi');
+  if (upiRegex.test(working)) {
     paymentMode = 'upi';
-    working = working.replace(/(?:^|\s)(upi|यूपीआई|ऑनलाइन|online|bank|बैंक|फोनपे|phonepe|gpay|paytm)(?=\s|$|[.,!?])/gi, ' ');
+    working = working.replace(upiRegex, ' ');
   } else {
-    working = working.replace(/(?:^|\s)(cash|कैश|नकद|नगद|रोकड़ा|rokda|nakad)(?=\s|$|[.,!?])/gi, ' ');
+    working = working.replace(cashRegex, ' ');
   }
 
-  // 3. Extract EXPLICIT per-unit rate first (e.g., "₹80 किलो", "80 रुपये किलो", "80/kg", "80 के भाव")
-  let explicitRate: number | undefined;
-  const rateUnitPattern = '(किलोग्राम|किलो|किग्रा|kg|kilo|लीटर|लिटर|ltr|litre|liter|दर्जन|dozen|पीस|pcs)';
-  const explicitRateRegex = new RegExp(
-    `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per)?\\s*${rateUnitPattern})|(?:(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/)?\\s*${rateUnitPattern})|(?:(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr))`,
-    'i'
-  );
-  const rateMatch = working.match(explicitRateRegex);
-  if (rateMatch) {
-    const rNum = rateMatch[1] || rateMatch[3] || rateMatch[5];
-    if (rNum) {
-      explicitRate = parseFloat(rNum);
-      working = working.replace(rateMatch[0], ' ');
-    }
-  }
-
-  // 4. CRITICAL: Extract Marwari Paav & Quantity + Unit BEFORE extracting total rupee amount
+  // 3. Extract primary Marwari/Hindi/English weight FIRST so a second "<num> किलो" is cleanly recognized as rate-per-unit
   const wt = extractMarwariWeight(working);
   const quantity = wt.displayQty;
   const unit = wt.unit;
@@ -315,10 +478,28 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
       : undefined;
   working = wt.remaining;
 
-  // 4b. Implicit per-unit rate after qty+unit was already extracted (e.g. "100 ग्राम टमाटर 80 किलो", "सवा पाव टमाटर 80 किलो")
+  // 4. Disambiguate Per-Unit Rate vs Total Price on the remaining text
+  let explicitRate: number | undefined;
+  const rateUnitPattern = '(?:किलोग्राम|किलो|किग्रा|kgs|kg|kilos|kilo|लीटर|लिटर|litres|liters|litre|liter|ltrs|ltr|दर्जन|dozen|doz|पीस|pcs)';
+  const explicitRateRegex = new RegExp(
+    `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रु\\.?|rupees?|rupee|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr)${RB})`,
+    'i'
+  );
+  const rateMatch = working.match(explicitRateRegex);
+  if (rateMatch) {
+    const rNum = rateMatch[1] || rateMatch[2] || rateMatch[3];
+    if (rNum) {
+      explicitRate = parseFloat(rNum);
+      working = working.replace(rateMatch[0], ' ');
+    }
+  }
+
+  // Implicit per-unit rate when primary weight was already extracted (e.g. "पौने चार पाव टमाटर 80 किलो")
   if (!explicitRate && hasQtyUnit) {
     const implicitRateRegex = new RegExp(
-      `(?:^|\\s)(\\d+(?:\\.\\d+)?)\\s*${rateUnitPattern}(?=\\s|$|[.,!?])`,
+      `${LB}(\\d+(?:\\.\\d+)?)\\s*(?:वाला\\s*)?${rateUnitPattern}${RB}`,
       'i'
     );
     const implicitMatch = working.match(implicitRateRegex);
@@ -328,37 +509,70 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
     }
   }
 
-  // Convert remaining standalone Hindi number words (e.g. "बीस रुपये") before extracting total rupee amount
-  const remainingWordRegex = new RegExp(`(?<=^|\\s)(${NUM_WORD_PATTERN})(?=\\s|$|[.,!?])`, 'g');
-  working = working.replace(remainingWordRegex, (_m, w: string) => ` ${HINDI_NUM_WORDS[w]} `);
+  // Convert remaining standalone spoken number words (e.g. "बीस रुपये") before extracting total rupee amount
+  const remainingWordRegex = new RegExp(`${LB_CAP}(${NUM_WORD_PATTERN})${RB}`, 'gi');
+  working = working.replace(remainingWordRegex, (_m, pre: string, w: string) => {
+    const val = HINDI_NUM_WORDS[w.toLowerCase()];
+    return val !== undefined ? `${pre}${val}` : _m;
+  });
 
-  // 5. Compute Amount from explicit/implicit rate using exactKg OR extract remaining Rupee Amount
+  // 5. Compute Amount from Rate OR extract Total Price (with ambiguous clock-time guard)
   let amount: number | undefined;
   if (explicitRate && explicitRate > 0) {
     amount = hasQtyUnit
       ? Number((explicitRate * exactKg).toFixed(2))
       : explicitRate;
   } else {
-    const amountRegex = /(?:₹|rs\.?|inr)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:रुपये|रुपए|रूपये|रुपया|rs\.?|₹)?/i;
-    const amtMatch = working.match(amountRegex);
-    if (amtMatch) {
-      const rawNum = amtMatch[1] || amtMatch[2];
-      if (rawNum) {
-        amount = parseFloat(rawNum);
-        working = working.replace(amtMatch[0], ' ');
+    // Priority 1: Explicit Currency ("₹300", "300 रुपये", "100 rupees", "rs 50")
+    const currencyPrefixMatch = working.match(
+      new RegExp(`${LB}(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)(?!:)`, 'i')
+    );
+    const currencySuffixMatch = !currencyPrefixMatch
+      ? working.match(
+          new RegExp(`(?<!:)${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|rupees?|rupee|rs\\.?|₹)${RB}`, 'i')
+        )
+      : null;
+
+    if (currencyPrefixMatch?.[1]) {
+      amount = parseFloat(currencyPrefixMatch[1]);
+      working = working.replace(currencyPrefixMatch[0], ' ');
+    } else if (currencySuffixMatch?.[1]) {
+      amount = parseFloat(currencySuffixMatch[1]);
+      working = working.replace(currencySuffixMatch[0], ' ');
+    } else {
+      // Priority 2: Ambiguous Clock-Time Guard (e.g. "3:45 किलो शक्कर 4:30" -> NEVER split 4:30 into ₹4/₹3)
+      const clockMatch = working.match(/\d+:\d+/);
+      if (clockMatch) {
+        return {
+          status: 'incomplete',
+          weightLabel: wt.label,
+          missingReason: `⚠️ कीमत साफ नहीं मिली ("${clockMatch[0]}") — कृपया रुपये साफ़ बोलें या लिखें`,
+        };
+      }
+
+      // Priority 3: Standalone Bare Number (strictly bounded, never glued to letters or colons)
+      const bareMatch = working.match(
+        new RegExp(`(?:^|[\\s,(₹])(\\d+(?:\\.\\d+)?)(?=$|[\\s,.)!?₹])`)
+      );
+      if (bareMatch?.[1]) {
+        amount = parseFloat(bareMatch[1]);
+        working = working.replace(bareMatch[0], ' ');
       }
     }
   }
 
   // 6. Clean remaining text for Item Name
-  const fillerWords = /(?:^|\s)(का|की|के|को|में|से|पर|के लिए|रुपये|रुपए|रूपये|रुपया|भाव|रेट|rs\.?|₹|लिखो|लिख दो|जोड़ो|जोड़ दो|डालो|ऐड करो|खर्च|add|paid|spent|for|of)(?=\s|$|[.,!?])/gi;
+  const fillerWords = new RegExp(
+    `${LB}(?:rupees?|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|के लिए|लिया|ली|लिए|लियो|लायो|खरीदा|खरीद्यो|दियो|दिया|लाया|लिखो|लिख दो|जोड़ो|जोड़ दो|डालो|ऐड करो|खर्च|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    'gi'
+  );
   const itemName = working
     .replace(fillerWords, ' ')
     .replace(/[₹,.:;!?-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // 7. Strict Guards (NEVER save "₹8 ग्राम", "सवा पाव", "आधा पाव", or unit words as items)
+  // 7. Zero-Garbage Save Guards
   const isOnlyUnitWord = itemName !== '' && Boolean(UNIT_MAP[itemName.toLowerCase()]);
 
   if (hasQtyUnit && (!amount || amount <= 0)) {
@@ -383,6 +597,10 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
       status: 'incomplete',
       missingReason: `⚠️ ₹${amount} के लिए सामान का नाम नहीं मिला। कृपया नाम भी बताएं — जैसे: "₹${amount} चाय"`,
     };
+  }
+
+  if (/\d/.test(itemName)) {
+    return { status: 'not_entry' };
   }
 
   const finalRate = explicitRate
@@ -415,7 +633,7 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
   const nowMs = input.now ?? Date.now();
   const hasDigits = /\d+/.test(lower);
   const hasWeightOrHindiNum = new RegExp(
-    `(?:^|\\s)(?:पाव|आधा|आधी|आधे|डेढ़|डेढ|ढाई|सवा|पौने|पौना|साढ़े|साढे|किलो|किलोग्राम|किग्रा|ग्राम|लीटर|लिटर|${NUM_WORD_PATTERN})(?=\\s|$|[.,!?])`,
+    `${LB}(?:पाव|आधा|डेढ़|ढाई|सवा|पौने|साढ़े|धड़ी|मन|किलो|किलोग्राम|किग्रा|ग्राम|लीटर|लिटर|${NUM_WORD_PATTERN})${RB}`,
     'i'
   ).test(raw);
 
