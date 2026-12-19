@@ -1381,41 +1381,6 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 onSyncNow={onSyncNow}
               />
 
-              {/* Account Statement Card inside Backup Tab */}
-              {onOpenStatement && (
-                <div
-                  data-testid="settings-backup-statement-card"
-                  className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900">
-                        {isHi
-                          ? 'खाता स्टेटमेंट (स्टेटमेंट देखें / PDF)'
-                          : 'Account Statement (स्टेटमेंट देखें / PDF)'}
-                      </div>
-                      <div className="text-[11px] text-slate-600 leading-snug">
-                        {isHi
-                          ? 'महीने, साल या तारीख के हिसाब से स्टेटमेंट देखें और PDF डाउनलोड करें'
-                          : 'View & download Monthly, Yearly or Custom PDF statements'}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="settings-backup-open-statement-btn"
-                    onClick={() => {
-                      onClose();
-                      onOpenStatement();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {isHi ? 'खोलें' : 'Open'}
-                  </button>
-                </div>
-              )}
-
               {importStatus && (
                 <div
                   data-testid="backup-import-status"
