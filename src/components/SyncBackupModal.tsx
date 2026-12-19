@@ -96,6 +96,11 @@ interface SyncBackupModalProps {
   onToggleLang?: () => void;
   cloudRestoreAvailable?: CloudRestoreAvailable | null;
   onSetCloudRestoreAvailable?: (info: CloudRestoreAvailable | null) => void;
+  syncBlockedEmpty?: boolean;
+  onSetSyncBlockedEmpty?: (blocked: boolean) => void;
+  onCancelQueuedAutoSync?: () => void;
+  onAcquireSyncLock?: () => boolean;
+  onReleaseSyncLock?: () => void;
   onSyncStateChanged?: () => void;
   milkTrackerEnabled?: boolean;
   onToggleMilkTracker?: (enabled: boolean) => void;
@@ -124,6 +129,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onToggleLang,
   cloudRestoreAvailable = null,
   onSetCloudRestoreAvailable,
+  syncBlockedEmpty = false,
+  onSetSyncBlockedEmpty,
+  onCancelQueuedAutoSync,
+  onAcquireSyncLock,
+  onReleaseSyncLock,
   onSyncStateChanged,
   milkTrackerEnabled = true,
   onToggleMilkTracker,
@@ -233,6 +243,17 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
       });
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!overrideExpiresAt) {
@@ -617,8 +638,14 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   const isHi = lang === 'hi';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
-      <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Sticky Header */}
         <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/90">
           <div className="flex items-center gap-2">
@@ -1142,6 +1169,11 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 isSyncingExternal={syncStatus.isSyncing}
                 cloudRestoreAvailable={cloudRestoreAvailable}
                 onSetCloudRestoreAvailable={(info) => onSetCloudRestoreAvailable?.(info)}
+                syncBlockedEmpty={syncBlockedEmpty}
+                onSetSyncBlockedEmpty={onSetSyncBlockedEmpty}
+                onCancelQueuedAutoSync={onCancelQueuedAutoSync}
+                onAcquireSyncLock={onAcquireSyncLock}
+                onReleaseSyncLock={onReleaseSyncLock}
                 onDataRestored={onDataRestored}
                 onSyncStateChanged={() => onSyncStateChanged?.()}
               />
@@ -1759,16 +1791,6 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
               </div>
             </div>
           )}
-        </div>
-
-        {/* Sticky Footer */}
-        <div className="shrink-0 flex justify-end px-5 py-3 border-t border-slate-100 bg-white">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100"
-          >
-            Close
-          </button>
         </div>
       </div>
     </div>

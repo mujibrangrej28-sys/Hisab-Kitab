@@ -1,8 +1,17 @@
 import { Language, Transaction, Wallet, Workspace } from '../types';
 import { formatIndianCurrency } from './formatters';
+import {
+  formatLocalYYYYMMDD,
+  formatLocalYYYYMM,
+  formatMilkQty,
+  getMonthMilkSummary,
+  loadMilkTrackerData,
+  type MilkTrackerData,
+} from './milkTracker';
 
 export type FastBotActionType =
   | 'ADD_ENTRY'
+  | 'ADD_BATCH_ENTRIES'
   | 'ADD_UDHAAR'
   | 'SETTLE_UDHAAR'
   | 'DELETE_ENTRY'
@@ -35,7 +44,23 @@ export interface FastBotLocalInput {
   monthlyIncome: number;
   totalBalance: number;
   activeWorkspaceName: string;
+  milkData?: MilkTrackerData;
   now?: number;
+}
+
+export interface OfflineBillCardItem {
+  name: string;
+  quantity: number;
+  unit: string;
+  rate: number;
+  amount: number;
+  paymentMode: 'CASH' | 'UPI';
+}
+
+export interface OfflineBillCard {
+  title: string;
+  items: OfflineBillCardItem[];
+  grandTotal: number;
 }
 
 export type Layer1RouteResult =
@@ -44,10 +69,18 @@ export type Layer1RouteResult =
       reply: string;
       action?: FastBotCommand;
       undoable?: boolean;
+      batchItems?: OfflineBillCardItem[];
+      billCard?: OfflineBillCard;
     }
   | {
       handled: false;
     };
+
+export function getOfflineGeneralChatReply(lang: Language): string {
+  return lang === 'hi'
+    ? 'अभी इंटरनेट बंद है — ऑफलाइन मोड में आप बोलकर/लिखकर एंट्री, मल्टी-आइटम बिल, बैलेंस, उधार, दूध का बिल और ML Kit बिल स्कैन चला सकते हैं। सामान्य AI चैट नेट आने पर चलेगी।'
+    : "You're offline — in Offline Mode you can use voice/text entries, multi-item bills, balance, udhaar, milk bill, and ML Kit bill scan. General AI chat resumes when online.";
+}
 
 /**
  * Compact system prompt kept strictly under 120 words for minimal token latency.
@@ -158,14 +191,19 @@ function normalizeDigits(input: string): string {
     new RegExp(`${LB_CAP}(?:बे|दुई)(?=\\s+${WEIGHT_CONTEXT_UNITS}${RB})`, 'gi'),
     '$12'
   );
+  // Offline Hindi STT: "दड़ी|धडी" -> "धड़ी" ONLY when preceded by a digit or Hindi count word
+  s = s.replace(
+    new RegExp(`${LB_CAP}(\\d+(?:\\.\\d+)?|${NUM_WORD_PATTERN})\\s*(?:दड़ी|धडी)${RB}`, 'gi'),
+    '$1$2 धड़ी'
+  );
   // Hindi/Marwari/Hinglish weight & fraction variants with Unicode-safe boundaries
   s = s
     .replace(new RegExp(`${LB_CAP}(?:दाई|धाई|अढ़ाई|अढाई|dhai|adhai)${RB}`, 'gi'), '$1ढाई')
     .replace(new RegExp(`${LB_CAP}(?:सबा|सवाँ|sava|sawa)${RB}`, 'gi'), '$1सवा')
     .replace(new RegExp(`${LB_CAP}(?:पोने|पोना|पौना|पौनो|पाउने|paune|pauna|pone|pona)${RB}`, 'gi'), '$1पौने')
     .replace(new RegExp(`${LB_CAP}(?:साढे|साडे|साड़े|sadhe|saadhe|sade)${RB}`, 'gi'), '$1साढ़े')
-    .replace(new RegExp(`${LB_CAP}(?:आधो|आधी|आधे|aadha|adha|aadhi)${RB}`, 'gi'), '$1आधा')
-    .replace(new RegExp(`${LB_CAP}(?:पाइया|पईया|पावा|पव्वा|पावभर|paav|pav|pao|pau|pauwa)${RB}`, 'gi'), '$1पाव');
+    .replace(new RegExp(`${LB_CAP}(?:आधो|आदो|आधी|आधे|aadha|adha|aadhi)${RB}`, 'gi'), '$1आधा')
+    .replace(new RegExp(`${LB_CAP}(?:पाइया|पईया|पावा|पाओ|पाऊ|पव्वा|पावभर|paav|pav|pao|pau|pauwa)${RB}`, 'gi'), '$1पाव');
 
   // Step 4: Google STT Clock-Time Weight Conversion ("3:45 किलो" -> "3.75 किलो", "1:30 किलो" -> "1.5 किलो")
   s = s.replace(
@@ -448,7 +486,7 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
   if (!text) return { status: 'not_entry' };
 
   // 1. Do not intercept questions, navigation, Udhaar, or income commands
-  const nonEntryPattern = /(बताओ|कितना|कितने|क्या|कहाँ|कब|दिखाओ|खोलो|बैलेंस|balance|total|today|आज का|महीने|हफ्ते|उधार|udhaar|udhar|बाकी|खाते में|नाम लिख|सेटेल|settle|माफ|हटाओ|डिलीट|delete|स्कैन|scan|आए|मिले|सैलरी|salary|income|received|वापस|wapas|क्यों|why|compare)/i;
+  const nonEntryPattern = /(बताओ|कितना|कितने|क्या|कहाँ|कब|दिखाओ|खोलो|बैलेंस|बेलेंस|बैलंस|balans|balance|total|today|आज का|महीने|महिने|माह|हफ्ते|उधार|उदार|उधारी|udhaar|udhar|बाकी|खाते में|खाता|सेटेल|settle|माफ|हटाओ|डिलीट|delete|स्कैन|scan|आए|मिले|सैलरी|salary|income|received|वापस|wapas|क्यों|why|compare)/i;
   if (nonEntryPattern.test(text)) {
     return { status: 'not_entry' };
   }
@@ -561,12 +599,17 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
     }
   }
 
-  // 6. Clean remaining text for Item Name
+  // 6. Clean remaining text for Item Name (including Marwari/Hindi/offline verbs)
+  const multiWordPhrases = new RegExp(
+    `${LB}(?:ले\\s*आयो|लिख\\s*दे|लिख\\s*दो|जोड़\\s*दे|जोड़\\s*दो|बिल\\s*बनाओ|बिल\\s*बना\\s*दो|बिल\\s*बना|bill\\s*banao|bill\\s*bana|make\\s*(?:a\\s+)?bill|के\\s*लिए|ऐड\\s*करो)${RB}`,
+    'gi'
+  );
   const fillerWords = new RegExp(
-    `${LB}(?:rupees?|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|के लिए|लिया|ली|लिए|लियो|लायो|खरीदा|खरीद्यो|दियो|दिया|लाया|लिखो|लिख दो|जोड़ो|जोड़ दो|डालो|ऐड करो|खर्च|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    `${LB}(?:rupees?|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|लिया|ली|लिए|लियो|लायो|खरीदा|खरीदियो|खरीद्यो|दियो|दिया|लाया|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
     'gi'
   );
   const itemName = working
+    .replace(multiWordPhrases, ' ')
     .replace(fillerWords, ' ')
     .replace(/[₹,.:;!?-]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -620,9 +663,66 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
   };
 }
 
+const BILL_REQUEST_PREFIX_REGEX =
+  /^\s*(?:बिल\s*बनाओ|बिल\s*बना\s*दो|बिल\s*बना|make\s+(?:a\s+)?bill|bill\s+banao|bill\s+bana)(?:\s*(?:का|की|के|for|:|-|–))?\s+/i;
+
+const MULTI_ITEM_SEPARATOR_REGEX =
+  /\s*(?:,|\n|\s+और\s+|\s+तथा\s+|\s+and\s+|\s+\+\s+)\s*/i;
+
+/**
+ * Splits comma / और / तथा / and / + lists into individual items and parses each via `parseLocalShopEntry`.
+ */
+export function parseMultiItemEntries(rawInput: string): {
+  isBillRequest: boolean;
+  items: OfflineBillCardItem[];
+  grandTotal: number;
+} {
+  const original = String(rawInput || '').trim();
+  const isBillRequest = BILL_REQUEST_PREFIX_REGEX.test(original);
+  const body = isBillRequest
+    ? original.replace(BILL_REQUEST_PREFIX_REGEX, '').trim()
+    : original;
+
+  // Split only when a clear multi-item separator is present
+  if (!MULTI_ITEM_SEPARATOR_REGEX.test(body)) {
+    return { isBillRequest, items: [], grandTotal: 0 };
+  }
+
+  const segments = body
+    .split(MULTI_ITEM_SEPARATOR_REGEX)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  if (segments.length < 2) {
+    return { isBillRequest, items: [], grandTotal: 0 };
+  }
+
+  const parsedItems: OfflineBillCardItem[] = [];
+  for (const seg of segments) {
+    const parsed = parseLocalShopEntry(seg);
+    if (parsed.status === 'valid' && parsed.amount && parsed.amount > 0 && parsed.itemName) {
+      parsedItems.push({
+        name: parsed.itemName,
+        quantity: parsed.quantity ?? 1,
+        unit: parsed.unit ?? 'Pcs',
+        rate: parsed.rate ?? parsed.amount,
+        amount: Number(parsed.amount.toFixed(2)),
+        paymentMode: parsed.paymentMode === 'upi' ? 'UPI' : 'CASH',
+      });
+    }
+  }
+
+  const grandTotal = Number(
+    parsedItems.reduce((sum, it) => sum + it.amount, 0).toFixed(2)
+  );
+  return { isBillRequest, items: parsedItems, grandTotal };
+}
+
 /**
  * Layer 1: 0ms Instant Local Command Router (Zero Network Wait)
- * Executes local math & Paav rate calculations, navigation, balance/totals queries, and direct `<amount> <item> [cash|upi]` entries locally.
+ * Executes local math & Paav rate calculations, multi-item entries & bill builder,
+ * instant offline queries (balance, today, month, udhaar, milk bill, recent entries),
+ * navigation, and single entries locally.
  */
 export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
   const raw = normalizeDigits(input.query || '').trim();
@@ -631,24 +731,89 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
   const lower = raw.toLowerCase();
   const isHi = input.lang === 'hi';
   const nowMs = input.now ?? Date.now();
+  const nowDate = new Date(nowMs);
   const hasDigits = /\d+/.test(lower);
   const hasWeightOrHindiNum = new RegExp(
     `${LB}(?:पाव|आधा|डेढ़|ढाई|सवा|पौने|साढ़े|धड़ी|मन|किलो|किलोग्राम|किग्रा|ग्राम|लीटर|लिटर|${NUM_WORD_PATTERN})${RB}`,
     'i'
   ).test(raw);
 
-  // 0. 0ms Deterministic Math & Marwari Weight×Rate Calculator (Before LLM & Balance Queries)
+  // 0. 0ms Deterministic Math & Marwari Weight×Rate Calculator (Before LLM, Bill Split & Balance Queries)
   const localMathReply = evaluateLocalShopMath(raw);
   if (localMathReply) {
     return { handled: true, reply: localMathReply };
   }
 
-  // 1. Instant Balance & Totals Queries (must run BEFORE standalone Udhaar/Home navigation)
+  // 1. Instant Offline Queries (Balance, Today, Month, Udhaar, Milk Bill, Recent Entries)
+  // 1A. Milk Bill Query ("दूध का बिल", "दुध का बिल", "दूध का हिसाब", "milk bill")
   if (
-    /(pending\s*udhaar|udhaar\s*kitna|udhar\s*kitna|kitna\s*udhaar|kitna\s*udhar|उधार\s*कितना|कितना\s*उधार|उधार\s*बाकी|बाकी\s*उधार|लेना\s*देना\s*कितना)/i.test(
-      lower
-    )
+    /(दूध|दुध|milk)\s*(का|के|की)?\s*(बिल|हिसाब|bill|hisab|kitna|कितना|कुल|total|pending|बाकी)/i.test(lower) &&
+    !hasDigits
   ) {
+    const milk =
+      input.milkData ||
+      (typeof localStorage !== 'undefined' ? loadMilkTrackerData(nowDate) : null);
+    if (!milk) {
+      return {
+        handled: true,
+        reply: isHi
+          ? '🥛 दूध का डेटा उपलब्ध नहीं है। दूध का हिसाब टैब से शुरुआत करें।'
+          : '🥛 Milk Tracker data is unavailable right now.',
+      };
+    }
+    const todayStr = formatLocalYYYYMMDD(nowDate);
+    const ym = formatLocalYYYYMM(nowDate);
+    const summary = getMonthMilkSummary(ym, milk, todayStr);
+    const u = milk.config.unit;
+    const reply = isHi
+      ? `🥛 इस महीने का दूध बिल (${ym}): कुल ${formatMilkQty(summary.totalMilk)} ${u} · बिल ${formatIndianCurrency(summary.totalBill)} · बाकी ${formatIndianCurrency(summary.pendingAmount)}`
+      : `🥛 Milk Bill (${ym}): Total ${formatMilkQty(summary.totalMilk)} ${u} · Bill ${formatIndianCurrency(summary.totalBill)} · Pending ${formatIndianCurrency(summary.pendingAmount)}`;
+    return { handled: true, reply };
+  }
+
+  // 1B. Udhaar Queries ("उधार बताओ", "कुल उधार", "उदार बताओ", "<नाम> का उधार", "udhaar balance")
+  const personUdhaarMatch = raw.match(
+    /^([A-Za-z\u0900-\u097F\s]{2,28}?)\s+(?:का|की|के|ji\s+ka|ka|ki|ke)\s+(?:उधार|उदार|उधारी|बाकी|खाता|udhaar|udhar)(?:\s+(?:बताओ|कितना|दिखाओ|check|batao|kitna))?$/i
+  );
+  const isGeneralUdhaarQuery =
+    /(pending\s*udhaar|total\s*udhaar|udhaar\s*kitna|udhar\s*kitna|kitna\s*udhaar|kitna\s*udhar|udhaar\s*batao|udhar\s*batao|उधार\s*कितना|उदार\s*कितना|कितना\s*उधार|कितना\s*उदार|उधार\s*बताओ|उदार\s*बताओ|कुल\s*उधार|कुल\s*उदार|उधार\s*बाकी|उदार\s*बाकी|बाकी\s*उधार|बाकी\s*उदार|लेना\s*देना\s*कितना|उधारी\s*बताओ)/i.test(
+      lower
+    );
+  const isExcludedPersonName = (name: string) =>
+    /^(कुल|मेरा|आज|इस|कितना|कितने|बाकी|total|pending|my|all)$/i.test(name.trim());
+
+  if (personUdhaarMatch && !hasDigits && !isExcludedPersonName(personUdhaarMatch[1])) {
+    const personQuery = personUdhaarMatch[1].trim();
+    const personLower = personQuery.toLowerCase();
+    const matches = input.transactions.filter(
+      (t) =>
+        (t.type === 'UDHAAR_GIVEN' || t.type === 'UDHAAR_TAKEN') &&
+        !t.isSettled &&
+        `${t.vendor || ''} ${t.note || ''} ${t.shopName || ''}`.toLowerCase().includes(personLower)
+    );
+    const recv = matches
+      .filter((t) => t.type === 'UDHAAR_GIVEN')
+      .reduce((sum, t) => sum + t.amount, 0);
+    const pay = matches
+      .filter((t) => t.type === 'UDHAAR_TAKEN')
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    if (matches.length === 0) {
+      return {
+        handled: true,
+        reply: isHi
+          ? `🤝 "${personQuery}" का कोई बाकी उधार नहीं मिला।`
+          : `🤝 No pending Udhaar found for "${personQuery}".`,
+      };
+    }
+
+    const reply = isHi
+      ? `🤝 ${personQuery} का उधार — लेना है: ${formatIndianCurrency(recv)} · देना है: ${formatIndianCurrency(pay)}`
+      : `🤝 ${personQuery}'s Udhaar — To Receive: ${formatIndianCurrency(recv)} · To Pay: ${formatIndianCurrency(pay)}`;
+    return { handled: true, reply };
+  }
+
+  if (isGeneralUdhaarQuery && !hasDigits) {
     const toReceive = input.transactions
       .filter((t) => t.type === 'UDHAAR_GIVEN' && !t.isSettled)
       .reduce((sum, t) => sum + t.amount, 0);
@@ -663,15 +828,44 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
     return { handled: true, reply };
   }
 
+  // 1C. Recent Entries ("आखिरी एंट्री", "last entries", "recent transactions")
   if (
-    /(आज\s*का\s*खर्च|आज\s*कितना|आज\s*खर्च|aaj\s*ka\s*kharch|aaj\s*kitna|today'?s?\s*spend|today\s*expense|\btoday\b)/i.test(
+    /(आखिरी\s*एंट्री|आखिरी\s*हिसाब|लास्ट\s*एंट्री|last\s*entr|recent\s*entr|recent\s*transaction|aakhiri\s*entry)/i.test(
       lower
     ) &&
     !hasDigits
   ) {
-    const todayStr = new Date(nowMs).toDateString();
+    const recent = [...input.transactions]
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, 5);
+    if (recent.length === 0) {
+      return {
+        handled: true,
+        reply: isHi
+          ? '📋 अभी कोई एंट्री दर्ज नहीं है।'
+          : '📋 No entries recorded yet.',
+      };
+    }
+    const lines = recent.map((t) => {
+      const label = t.itemName || t.vendor || t.note || t.type;
+      return `• ${label}: ${formatIndianCurrency(t.amount)}`;
+    });
+    const reply = isHi
+      ? `📋 आखिरी ${recent.length} एंट्री:\n${lines.join('\n')}`
+      : `📋 Last ${recent.length} entries:\n${lines.join('\n')}`;
+    return { handled: true, reply };
+  }
+
+  // 1D. Today's Expense (timezone-safe local YYYY-MM-DD comparison)
+  if (
+    /(आज\s*का\s*(?:खर्च|खर्चा|खरच|हिसाब)|आज\s*कितना|आज\s*(?:खर्च|खर्चा|खरच)|aaj\s*ka\s*kharch|aaj\s*kitna|today'?s?\s*spend|today\s*expense|today\s*spent|\btoday\b)/i.test(
+      lower
+    ) &&
+    !hasDigits
+  ) {
+    const todayLocal = formatLocalYYYYMMDD(nowDate);
     const todayExpenses = input.transactions.filter(
-      (t) => t.type === 'EXPENSE' && new Date(t.timestamp).toDateString() === todayStr
+      (t) => t.type === 'EXPENSE' && formatLocalYYYYMMDD(new Date(t.timestamp)) === todayLocal
     );
     const todayTotal = todayExpenses.reduce((sum, t) => sum + t.amount, 0);
 
@@ -684,26 +878,47 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
     return { handled: true, reply };
   }
 
+  // 1E. This Month's Expense (with top 3 items)
   if (
-    /(इस\s*महीने|महीने\s*का\s*खर्च|मासिक\s*खर्च|is\s*mahine|this\s*month|monthly\s*spend|monthly\s*total)/i.test(
+    /(इस\s*(?:महीने|महिने|माह)|(?:महीने|महिने|माह)\s*का\s*(?:खर्च|खर्चा|खरच)|मासिक\s*(?:खर्च|खर्चा)|is\s*mahine|mahine\s*ka\s*kharch|this\s*month|monthly\s*spend|monthly\s*total|monthly\s*spent)/i.test(
       lower
     ) &&
     !hasDigits
   ) {
+    const ym = formatLocalYYYYMM(nowDate);
+    const monthExpenses = input.transactions.filter(
+      (t) => t.type === 'EXPENSE' && formatLocalYYYYMM(new Date(t.timestamp)) === ym
+    );
+    const totalsByItem = new Map<string, number>();
+    for (const tx of monthExpenses) {
+      const name = (tx.itemName || tx.vendor || tx.note || 'Item').trim();
+      totalsByItem.set(name, (totalsByItem.get(name) || 0) + tx.amount);
+    }
+    const top3 = [...totalsByItem.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([n, amt]) => `${n} ${formatIndianCurrency(amt)}`)
+      .join(', ');
+
     const net = input.monthlyIncome - input.monthlyExpense;
     const reply = isHi
       ? `📆 इस महीने (${input.activeWorkspaceName}) — खर्च: ${formatIndianCurrency(
           input.monthlyExpense
-        )} · आमदनी: ${formatIndianCurrency(input.monthlyIncome)} · बचत: ${formatIndianCurrency(net)}`
+        )} · आमदनी: ${formatIndianCurrency(input.monthlyIncome)} · बचत: ${formatIndianCurrency(net)}${
+          top3 ? `\n🔝 टॉप: ${top3}` : ''
+        }`
       : `📆 This Month (${input.activeWorkspaceName}) — Spent: ${formatIndianCurrency(
           input.monthlyExpense
-        )} · Income: ${formatIndianCurrency(input.monthlyIncome)} · Net: ${formatIndianCurrency(net)}`;
+        )} · Income: ${formatIndianCurrency(input.monthlyIncome)} · Net: ${formatIndianCurrency(net)}${
+          top3 ? `\n🔝 Top: ${top3}` : ''
+        }`;
 
     return { handled: true, reply };
   }
 
+  // 1F. Balance / Summary ("बैलेंस बताओ", "बेलेंस", "बैलंस", "balans", "कितना पैसा बचा", "हिसाब बताओ")
   if (
-    /(बैलेंस|कुल\s*बैलेंस|कैश\s*कितना|बैंक\s*कितना|balance|wallet\s*balance|total\s*balance|kitna\s*paisa)/i.test(
+    /(बैलेंस|बेलेंस|बैलंस|balans|कुल\s*बैलेंस|कैश\s*कितना|बैंक\s*कितना|कितना\s*पैसा\s*बचा|हिसाब\s*बताओ|balance|wallet\s*balance|total\s*balance|kitna\s*paisa)/i.test(
       lower
     ) &&
     !hasDigits
@@ -714,16 +929,65 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
     const onlineBal = input.wallets
       .filter((w) => w.type !== 'CASH')
       .reduce((s, w) => s + w.initialBalance, 0);
+    const net = input.monthlyIncome - input.monthlyExpense;
 
     const reply = isHi
       ? `💰 कुल बैलेंस (${input.activeWorkspaceName}): ${formatIndianCurrency(
           input.totalBalance
-        )} (Cash: ${formatIndianCurrency(cashBal)} · Bank/UPI: ${formatIndianCurrency(onlineBal)})`
+        )} · खर्च: ${formatIndianCurrency(input.monthlyExpense)} · आमदनी: ${formatIndianCurrency(
+          input.monthlyIncome
+        )} (Cash: ${formatIndianCurrency(cashBal)} · Bank/UPI: ${formatIndianCurrency(onlineBal)}, बचत: ${formatIndianCurrency(net)})`
       : `💰 Total Balance (${input.activeWorkspaceName}): ${formatIndianCurrency(
           input.totalBalance
+        )} · Spent: ${formatIndianCurrency(input.monthlyExpense)} · Received: ${formatIndianCurrency(
+          input.monthlyIncome
         )} (Cash: ${formatIndianCurrency(cashBal)} · Bank/UPI: ${formatIndianCurrency(onlineBal)})`;
 
     return { handled: true, reply };
+  }
+
+  // 1G. Offline Multi-Item Entry & Offline Bill Builder ("बिल बनाओ ...", "2 किलो आलू 60 रुपये, 1 किलो प्याज 40 रुपये")
+  const multi = parseMultiItemEntries(input.query || '');
+  if (multi.items.length >= 2) {
+    const breakdown = multi.items
+      .map((it) => {
+        const hasUnit = !(it.quantity === 1 && it.unit === 'Pcs');
+        const qtyStr = hasUnit ? ` (${it.quantity} ${it.unit})` : '';
+        return `• ${it.name}${qtyStr}: ${formatIndianCurrency(it.amount)}`;
+      })
+      .join('\n');
+
+    if (multi.isBillRequest) {
+      const reply = isHi
+        ? `🧾 बिल तैयार (${multi.items.length} सामान) — कुल: ${formatIndianCurrency(multi.grandTotal)}`
+        : `🧾 Bill Ready (${multi.items.length} items) — Grand Total: ${formatIndianCurrency(multi.grandTotal)}`;
+      return {
+        handled: true,
+        reply,
+        billCard: {
+          title: isHi ? 'ऑफलाइन बिल' : 'Offline Bill',
+          items: multi.items,
+          grandTotal: multi.grandTotal,
+        },
+      };
+    }
+
+    const reply = isHi
+      ? `✅ ${multi.items.length} आइटम जुड़ गए — कुल: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`
+      : `✅ Saved ${multi.items.length} items — Total: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`;
+    return {
+      handled: true,
+      reply,
+      undoable: true,
+      batchItems: multi.items,
+      action: {
+        type: 'ADD_BATCH_ENTRIES',
+        payload: {
+          items: multi.items,
+          grandTotal: multi.grandTotal,
+        },
+      },
+    };
   }
 
   // 2. Instant Simple & Qty/Rate Entry via Marwari/Hindi Paav & rate-first parser (`parseLocalShopEntry`)
@@ -870,6 +1134,7 @@ export function stripCmdTagForDisplay(rawText: string): string {
 
 const VALID_CMD_TYPES = new Set<FastBotActionType>([
   'ADD_ENTRY',
+  'ADD_BATCH_ENTRIES',
   'ADD_UDHAAR',
   'SETTLE_UDHAAR',
   'DELETE_ENTRY',

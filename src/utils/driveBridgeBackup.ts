@@ -12,10 +12,12 @@ export const BRIDGE_STORAGE_KEYS = {
   URL: 'hisab_drive_bridge_url',
   PIN: 'hisab_drive_bridge_pin',
   DIRTY: 'hisab_drive_dirty',
+  ALLOW_EMPTY_SYNC: 'hisab_drive_allow_empty_sync',
   AUTO_BACKUP: 'hisab_drive_autobackup',
   LAST_BACKUP_AT: 'hisab_drive_last_backup_at',
   LAST_ERROR: 'hisab_drive_last_error',
   LOCAL_UPDATED_AT: 'hisab_local_updated_at',
+  CUSTOM_ITEMS: 'hisab_custom_items',
 } as const;
 
 export const BRIDGE_TIMEOUT_MS = 15000;
@@ -23,6 +25,21 @@ const MAX_IMAGE_FIELD_LENGTH = 2000;
 
 export const APPS_SCRIPT_BAD_RESPONSE_ERROR =
   'Apps Script से गलत जवाब मिला — URL और Deploy Access (Anyone) जांचें';
+
+export type DriveUiState =
+  | 'unconfigured'
+  | 'syncing'
+  | 'blocked_empty'
+  | 'restore_available'
+  | 'error'
+  | 'pending'
+  | 'synced';
+
+export interface AutoBackupDecision {
+  shouldSync: boolean;
+  forceEmpty: boolean;
+  debounceMs: number;
+}
 
 export interface DriveBridgeConfig {
   url: string;
@@ -40,7 +57,10 @@ export interface DriveBridgePayload {
   schemaVersion: 1;
   updatedAt: string;
   appMode: AppMode;
+  language?: 'en' | 'hi';
+  showMilkTracker?: boolean;
   botProfile?: BotProfile;
+  customItems?: string[];
   transactions: unknown[];
   udhaar: unknown[];
   spaces: unknown[];
@@ -188,23 +208,79 @@ export function setAutoBackupEnabled(enabled: boolean): void {
   writeStorage(BRIDGE_STORAGE_KEYS.AUTO_BACKUP, enabled ? 'true' : 'false');
 }
 
+export function isAlreadySyncedDevice(cloudRestoreAvailable = false): boolean {
+  return Boolean(readStorage(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT)) && !cloudRestoreAvailable;
+}
+
+export function getAllowEmptySync(): boolean {
+  return readStorage(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC) === 'true';
+}
+
+export function setAllowEmptySync(allow: boolean): void {
+  writeStorage(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC, allow ? 'true' : 'false');
+}
+
 export function isDriveDirty(): boolean {
   return readStorage(BRIDGE_STORAGE_KEYS.DIRTY) === 'true';
 }
 
-export function markDriveDirty(isoTimestamp?: string): string {
+export function markDriveDirty(isoTimestamp?: string, cloudRestoreAvailable = false): string {
   const ts = isoTimestamp || new Date().toISOString();
   writeStorage(BRIDGE_STORAGE_KEYS.DIRTY, 'true');
   writeStorage(BRIDGE_STORAGE_KEYS.LOCAL_UPDATED_AT, ts);
+  if (isAlreadySyncedDevice(cloudRestoreAvailable)) {
+    writeStorage(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC, 'true');
+  }
   return ts;
+}
+
+export function recordRealMutation(cloudRestoreAvailable = false, isoTimestamp?: string): string {
+  return markDriveDirty(isoTimestamp, cloudRestoreAvailable);
 }
 
 export function clearDriveDirty(backupIsoTimestamp?: string): string {
   const ts = backupIsoTimestamp || new Date().toISOString();
-  removeStorage(BRIDGE_STORAGE_KEYS.DIRTY);
+  writeStorage(BRIDGE_STORAGE_KEYS.DIRTY, 'false');
+  writeStorage(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC, 'false');
   writeStorage(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT, ts);
   removeStorage(BRIDGE_STORAGE_KEYS.LAST_ERROR);
   return ts;
+}
+
+export function isEmptyBackupBlockedError(errMsg: string | null | undefined): boolean {
+  const msg = (errMsg || '').trim().toLowerCase();
+  if (!msg) return false;
+  return (
+    msg.includes('empty') ||
+    msg.includes('blank') ||
+    msg.includes('0 entry') ||
+    msg.includes('0 entries') ||
+    msg.includes('zero') ||
+    msg.includes('block') ||
+    msg.includes('restore') ||
+    msg.includes('खाली') ||
+    msg.includes('ब्लॉक') ||
+    msg.includes('रिस्टोर')
+  );
+}
+
+export function computeDriveUiState(params: {
+  isConfigured: boolean;
+  isSyncing: boolean;
+  syncBlockedEmpty: boolean;
+  cloudRestoreAvailable: boolean;
+  lastError: string | null;
+  dirty: boolean;
+}): DriveUiState {
+  if (!params.isConfigured) return 'unconfigured';
+  if (params.isSyncing) return 'syncing';
+  if (params.syncBlockedEmpty || (params.lastError && isEmptyBackupBlockedError(params.lastError))) {
+    return 'blocked_empty';
+  }
+  if (params.cloudRestoreAvailable) return 'restore_available';
+  if (params.lastError && params.lastError.trim()) return 'error';
+  if (params.dirty) return 'pending';
+  return 'synced';
 }
 
 export function getLastCloudBackupAt(): string | null {
@@ -227,6 +303,52 @@ export function getLocalEntryCount(): number {
   return LocalStorageDB.getTransactions().length;
 }
 
+export function getBridgeAutoBackupDecision(params: {
+  isOnline: boolean;
+  autoBackupEnabled: boolean;
+  dirty: boolean;
+  bridgeUrl: string;
+  bridgePin: string;
+  localEntryCount: number;
+  hasMilkActivity?: boolean;
+  alreadySyncedDevice?: boolean;
+  allowEmptySync?: boolean;
+  cloudRestoreAvailable: boolean;
+  isSyncing?: boolean;
+}): AutoBackupDecision {
+  const baseEligible =
+    Boolean(params.isOnline) &&
+    Boolean(params.autoBackupEnabled) &&
+    Boolean(params.dirty) &&
+    Boolean(params.bridgeUrl && params.bridgeUrl.trim()) &&
+    Boolean(params.bridgePin && params.bridgePin.trim()) &&
+    !params.cloudRestoreAvailable &&
+    !params.isSyncing;
+
+  if (!baseEligible) {
+    return { shouldSync: false, forceEmpty: false, debounceMs: 0 };
+  }
+
+  const hasTxOrUdhaar = params.localEntryCount > 0;
+  // Case A: normal non-empty transaction/udhaar backup (6s debounce)
+  if (hasTxOrUdhaar) {
+    return { shouldSync: true, forceEmpty: false, debounceMs: 6000 };
+  }
+
+  // Case B: already-synced device with intentional deletion to 0 or non-tx edit (7s debounce > 5s UNDO toast)
+  if (params.alreadySyncedDevice && params.allowEmptySync) {
+    return { shouldSync: true, forceEmpty: true, debounceMs: 7000 };
+  }
+
+  // Case C: fresh install with Milk-only data (forceEmpty: false so server still protects existing ledger)
+  if (!params.alreadySyncedDevice && Boolean(params.hasMilkActivity)) {
+    return { shouldSync: true, forceEmpty: false, debounceMs: 6000 };
+  }
+
+  // Case D: fresh install completely empty -> strictly blocked
+  return { shouldSync: false, forceEmpty: false, debounceMs: 0 };
+}
+
 export function shouldTriggerBridgeAutoBackup(params: {
   isOnline: boolean;
   autoBackupEnabled: boolean;
@@ -235,19 +357,12 @@ export function shouldTriggerBridgeAutoBackup(params: {
   bridgePin: string;
   localEntryCount: number;
   hasMilkActivity?: boolean;
+  alreadySyncedDevice?: boolean;
+  allowEmptySync?: boolean;
   cloudRestoreAvailable: boolean;
   isSyncing?: boolean;
 }): boolean {
-  return (
-    Boolean(params.isOnline) &&
-    Boolean(params.autoBackupEnabled) &&
-    Boolean(params.dirty) &&
-    Boolean(params.bridgeUrl && params.bridgeUrl.trim()) &&
-    Boolean(params.bridgePin && params.bridgePin.trim()) &&
-    (params.localEntryCount > 0 || Boolean(params.hasMilkActivity)) &&
-    !params.cloudRestoreAvailable &&
-    !params.isSyncing
-  );
+  return getBridgeAutoBackupDecision(params).shouldSync;
 }
 
 export function stripHeavyImages<T>(value: T): T {
@@ -285,17 +400,36 @@ function isUdhaarTransaction(tx: Transaction): boolean {
   return tx.type === 'UDHAAR_GIVEN' || tx.type === 'UDHAAR_TAKEN';
 }
 
+function readCustomItemsFromStorage(): string[] | undefined {
+  const raw = readStorage(BRIDGE_STORAGE_KEYS.CUSTOM_ITEMS);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string');
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return undefined;
+}
+
 export function buildCloudPayload(): DriveBridgePayload {
   const state = LocalStorageDB.exportDatabaseState();
   const allTxs = Array.isArray(state.transactions) ? state.transactions : [];
   const regularTxs = allTxs.filter((tx) => !isUdhaarTransaction(tx));
   const udhaarTxs = allTxs.filter((tx) => isUdhaarTransaction(tx));
+  const milkTracker = loadMilkTrackerData();
+  const customItems = readCustomItemsFromStorage();
 
   return {
     schemaVersion: 1,
     updatedAt: new Date().toISOString(),
     appMode: LocalStorageDB.getAppMode(),
+    language: LocalStorageDB.getLanguage(),
+    showMilkTracker: Boolean(milkTracker?.config?.enabled ?? true),
     botProfile: stripHeavyImages(getBotProfile()),
+    ...(customItems !== undefined ? { customItems } : {}),
     transactions: stripHeavyImages(regularTxs),
     udhaar: stripHeavyImages(udhaarTxs),
     spaces: stripHeavyImages(state.workspaces || []),
@@ -303,7 +437,7 @@ export function buildCloudPayload(): DriveBridgePayload {
     recurring: stripHeavyImages(state.subscriptions || []),
     members: stripHeavyImages(state.members || []),
     categories: stripHeavyImages(state.categories || []),
-    milkTracker: loadMilkTrackerData(),
+    milkTracker,
   };
 }
 
@@ -381,15 +515,34 @@ export function applyBridgeBackupData(
     return { ok: false, entryCount: 0, updatedAt: '' };
   }
 
-  if (obj.appMode === 'simple' || obj.appMode === 'pro') {
-    LocalStorageDB.setAppMode(obj.appMode);
-  }
-  if (obj.botProfile && typeof obj.botProfile === 'object') {
-    saveBotProfile(obj.botProfile as Partial<BotProfile>);
-  }
-  if (obj.milkTracker !== undefined && validateMilkTrackerData(obj.milkTracker)) {
-    saveMilkTrackerData(obj.milkTracker, { markDirty: false });
-  }
+  LocalStorageDB.runWithoutDirty(() => {
+    if (obj.appMode === 'simple' || obj.appMode === 'pro') {
+      LocalStorageDB.setAppMode(obj.appMode);
+    }
+    if (obj.language === 'en' || obj.language === 'hi') {
+      LocalStorageDB.setLanguage(obj.language);
+    }
+    if (obj.botProfile && typeof obj.botProfile === 'object') {
+      saveBotProfile(obj.botProfile as Partial<BotProfile>);
+    }
+    if (Array.isArray(obj.customItems)) {
+      const cleanItems = obj.customItems.filter((item): item is string => typeof item === 'string');
+      writeStorage(BRIDGE_STORAGE_KEYS.CUSTOM_ITEMS, JSON.stringify(cleanItems));
+    }
+    if (obj.milkTracker !== undefined && validateMilkTrackerData(obj.milkTracker)) {
+      const mergedMilk =
+        typeof obj.showMilkTracker === 'boolean'
+          ? { ...obj.milkTracker, config: { ...obj.milkTracker.config, enabled: obj.showMilkTracker } }
+          : obj.milkTracker;
+      saveMilkTrackerData(mergedMilk, { markDirty: false });
+    } else if (typeof obj.showMilkTracker === 'boolean') {
+      const currentMilk = loadMilkTrackerData();
+      saveMilkTrackerData(
+        { ...currentMilk, config: { ...currentMilk.config, enabled: obj.showMilkTracker } },
+        { markDirty: false }
+      );
+    }
+  });
 
   const finalUpdatedAt =
     updatedAt ||

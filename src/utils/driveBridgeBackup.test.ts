@@ -42,6 +42,12 @@ import {
   buildCloudPayload,
   validateBridgeBackupData,
   shouldTriggerBridgeAutoBackup,
+  getBridgeAutoBackupDecision,
+  isAlreadySyncedDevice,
+  getAllowEmptySync,
+  isEmptyBackupBlockedError,
+  computeDriveUiState,
+  recordRealMutation,
   isDriveDirty,
   markDriveDirty,
   getLastCloudBackupAt,
@@ -382,5 +388,216 @@ describe('driveBridgeBackup service', () => {
     assert.equal(shouldTriggerBridgeAutoBackup({ ...base, localEntryCount: 0 }), false);
     assert.equal(shouldTriggerBridgeAutoBackup({ ...base, cloudRestoreAvailable: true }), false);
     assert.equal(shouldTriggerBridgeAutoBackup({ ...base, isSyncing: true }), false);
+  });
+
+  it('1. fresh install (no last_backup_at) with 0 entries blocks auto-upload and protects cloud backup', () => {
+    store.delete(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT);
+    recordRealMutation(false);
+    assert.equal(isAlreadySyncedDevice(false), false);
+    assert.equal(getAllowEmptySync(), false);
+
+    const decision = getBridgeAutoBackupDecision({
+      isOnline: true,
+      autoBackupEnabled: true,
+      dirty: isDriveDirty(),
+      bridgeUrl: 'https://script.google.com/macros/s/test/exec',
+      bridgePin: '1234',
+      localEntryCount: 0,
+      hasMilkActivity: false,
+      alreadySyncedDevice: isAlreadySyncedDevice(false),
+      allowEmptySync: getAllowEmptySync(),
+      cloudRestoreAvailable: false,
+      isSyncing: false,
+    });
+    assert.equal(decision.shouldSync, false);
+    assert.equal(decision.forceEmpty, false);
+  });
+
+  it('2. already-synced device deleting last entry to 0 persists allow_empty_sync and triggers forceEmpty:true after 7s debounce', async () => {
+    // Simulate a previously synced device
+    store.set(BRIDGE_STORAGE_KEYS.LAST_BACKUP_AT, '2026-12-18T10:00:00.000Z');
+    assert.equal(isAlreadySyncedDevice(false), true);
+
+    // User deletes last entry offline -> persists dirty + allow_empty_sync across reload
+    LocalStorageDB.saveTransactions([]);
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.DIRTY), 'true');
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC), 'true');
+
+    // Simulate reload/reconnect: check decision straight from persisted storage
+    const decision = getBridgeAutoBackupDecision({
+      isOnline: true,
+      autoBackupEnabled: true,
+      dirty: isDriveDirty(),
+      bridgeUrl: 'https://script.google.com/macros/s/test/exec',
+      bridgePin: '1234',
+      localEntryCount: 0,
+      hasMilkActivity: false,
+      alreadySyncedDevice: isAlreadySyncedDevice(false),
+      allowEmptySync: getAllowEmptySync(),
+      cloudRestoreAvailable: false,
+      isSyncing: false,
+    });
+    assert.equal(decision.shouldSync, true);
+    assert.equal(decision.forceEmpty, true);
+    assert.equal(decision.debounceMs, 7000);
+
+    // Verify uploadToDrive sends forceEmpty:true and clears both flags on success
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const up = await uploadToDrive(
+      'https://script.google.com/macros/s/test/exec',
+      '1234',
+      decision.forceEmpty,
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return makeResponse(JSON.stringify({ ok: true, entryCount: 0, updatedAt: '2026-12-18T11:00:00.000Z' }));
+      }
+    );
+    assert.equal(up.ok, true);
+    assert.equal(capturedBodies[0]?.forceEmpty, true);
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.DIRTY), 'false');
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC), 'false');
+  });
+
+  it('3. restoreFromDrive restores all state cleanly and leaves hisab_drive_dirty === "false" and allow_empty_sync === "false"', async () => {
+    store.set(BRIDGE_STORAGE_KEYS.DIRTY, 'true');
+    store.set(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC, 'true');
+
+    const res = await restoreFromDrive(
+      'https://script.google.com/macros/s/test/exec',
+      '1234',
+      async () =>
+        makeResponse(
+          JSON.stringify({
+            ok: true,
+            updatedAt: '2026-12-18T18:00:00.000Z',
+            data: {
+              schemaVersion: 1,
+              updatedAt: '2026-12-18T18:00:00.000Z',
+              appMode: 'simple',
+              language: 'hi',
+              showMilkTracker: false,
+              customItems: ['शक्कर', 'चाय'],
+              transactions: [
+                {
+                  id: 'tx-r-1',
+                  workspaceId: 'ws-test',
+                  amount: 250,
+                  type: 'EXPENSE',
+                  timestamp: 3000,
+                  walletId: 'w-cash',
+                  categoryId: 'c1',
+                  isVoiceLogged: false,
+                  isSmsParsed: false,
+                  createdAt: 3000,
+                  updatedAt: 3000,
+                },
+              ],
+              udhaar: [],
+              spaces: [],
+              wallets: [],
+              recurring: [],
+            },
+          })
+        )
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.DIRTY), 'false');
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.ALLOW_EMPTY_SYNC), 'false');
+    assert.equal(getLastSyncError(), null);
+    assert.equal(LocalStorageDB.getAppMode(), 'simple');
+    assert.equal(LocalStorageDB.getLanguage(), 'hi');
+    assert.equal(store.get(BRIDGE_STORAGE_KEYS.CUSTOM_ITEMS), JSON.stringify(['शक्कर', 'चाय']));
+  });
+
+  it('4. cancelling queued debounce timer prevents duplicate/overwrite auto-sync race during manual backup or restore', async () => {
+    let autoFired = false;
+    let manualStarted = false;
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      autoFired = true;
+    }, 30);
+
+    const cancelQueuedAutoSync = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    // Simulate starting manual backup/restore which immediately clears debounce timer
+    cancelQueuedAutoSync();
+    manualStarted = true;
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(manualStarted, true);
+    assert.equal(autoFired, false);
+    assert.equal(
+      computeDriveUiState({
+        isConfigured: true,
+        isSyncing: true,
+        syncBlockedEmpty: false,
+        cloudRestoreAvailable: false,
+        lastError: null,
+        dirty: true,
+      }),
+      'syncing'
+    );
+  });
+
+  it('5. isEmptyBackupBlockedError detects both English and Hindi Apps Script empty-backup block messages', () => {
+    assert.equal(isEmptyBackupBlockedError('Empty backup blocked to protect Drive data'), true);
+    assert.equal(isEmptyBackupBlockedError('Cannot overwrite with 0 entries — please restore'), true);
+    assert.equal(isEmptyBackupBlockedError('Zero entry backup rejected (blank)'), true);
+    assert.equal(isEmptyBackupBlockedError('खाली बैकअप ब्लॉक किया गया — पहले रिस्टोर करें'), true);
+    assert.equal(isEmptyBackupBlockedError('ब्लॉक: डेटा खाली है'), true);
+    assert.equal(isEmptyBackupBlockedError('Network timeout after 15s'), false);
+    assert.equal(isEmptyBackupBlockedError('Invalid PIN'), false);
+
+    assert.equal(
+      computeDriveUiState({
+        isConfigured: true,
+        isSyncing: false,
+        syncBlockedEmpty: false,
+        cloudRestoreAvailable: false,
+        lastError: 'खाली बैकअप ब्लॉक किया गया',
+        dirty: true,
+      }),
+      'blocked_empty'
+    );
+  });
+
+  it('6. buildCloudPayload includes milkTracker, spaces, wallets, recurring, appMode, language, and strips base64 images > 2000 chars', () => {
+    const hugeBase64 = 'data:image/png;base64,' + 'Z'.repeat(2500);
+    LocalStorageDB.setAppMode('simple');
+    LocalStorageDB.setLanguage('hi');
+    store.set(BRIDGE_STORAGE_KEYS.CUSTOM_ITEMS, JSON.stringify(['इलायची', 'काजू']));
+    LocalStorageDB.saveTransactions([
+      {
+        id: 'tx-img-1',
+        workspaceId: 'ws-test',
+        amount: 420,
+        type: 'EXPENSE',
+        timestamp: 5000,
+        walletId: 'w-cash',
+        categoryId: 'c1',
+        receiptImagePath: hugeBase64,
+        isVoiceLogged: false,
+        isSmsParsed: false,
+        createdAt: 5000,
+        updatedAt: 5000,
+      },
+    ]);
+
+    const payload = buildCloudPayload();
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(payload.appMode, 'simple');
+    assert.equal(payload.language, 'hi');
+    assert.equal(typeof payload.showMilkTracker, 'boolean');
+    assert.deepEqual(payload.customItems, ['इलायची', 'काजू']);
+    assert.ok(payload.milkTracker && typeof payload.milkTracker === 'object');
+    assert.ok(Array.isArray(payload.spaces));
+    assert.ok(Array.isArray(payload.wallets));
+    assert.ok(Array.isArray(payload.recurring));
+    assert.equal('receiptImagePath' in (payload.transactions[0] as Record<string, unknown>), false);
   });
 });

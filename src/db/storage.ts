@@ -101,6 +101,9 @@ function markLocalStorageDirty(): void {
   const iso = new Date().toISOString();
   safeStorage.setItem(STORAGE_KEYS.DRIVE_DIRTY, 'true');
   safeStorage.setItem(STORAGE_KEYS.LOCAL_UPDATED_AT, iso);
+  if (safeStorage.getItem('hisab_drive_last_backup_at')) {
+    safeStorage.setItem('hisab_drive_allow_empty_sync', 'true');
+  }
   try {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('hisab:local-data-dirty', { detail: { updatedAt: iso } }));
@@ -834,6 +837,7 @@ export class LocalStorageDB {
     const normalized: AppMode =
       String(mode).trim().toLowerCase() === 'simple' ? 'simple' : 'pro';
     safeStorage.setItem(STORAGE_KEYS.APP_MODE, normalized);
+    markLocalStorageDirty();
   }
 
   static getLanguage(): Language {
@@ -843,6 +847,7 @@ export class LocalStorageDB {
 
   static setLanguage(lang: Language): void {
     safeStorage.setItem(STORAGE_KEYS.LANGUAGE, lang);
+    markLocalStorageDirty();
   }
 
   static getSyncStatus(): SyncStatus {
@@ -940,10 +945,19 @@ export class LocalStorageDB {
     };
   }
 
+  static runWithoutDirty<T>(fn: () => T): T {
+    const prev = suppressDirtyFlag;
+    suppressDirtyFlag = true;
+    try {
+      return fn();
+    } finally {
+      suppressDirtyFlag = prev;
+    }
+  }
+
   static importDatabaseState(data: any): boolean {
     if (data && data.transactions && Array.isArray(data.transactions)) {
-      suppressDirtyFlag = true;
-      try {
+      return this.runWithoutDirty(() => {
         if (data.workspaces) this.saveWorkspaces(data.workspaces);
         if (data.wallets) this.saveWallets(data.wallets);
         if (data.members) this.saveMembers(data.members);
@@ -954,10 +968,8 @@ export class LocalStorageDB {
           saveMilkTrackerData(data.milkTracker, { markDirty: false });
         }
         safeStorage.setItem(STORAGE_KEYS.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION);
-      } finally {
-        suppressDirtyFlag = false;
-      }
-      return true;
+        return true;
+      });
     }
     return false;
   }

@@ -79,17 +79,26 @@ import { getBotProfile, BotProfile, RobotExpressionState } from './utils/botProf
 import { FastBotNavTab } from './utils/fastBotRouter';
 import { checkServerGeminiStatus } from './utils/geminiClient';
 import {
+  loadPendingBillScans,
+  type PendingBillScan,
+} from './utils/offlineBillOcr';
+import {
   type CloudRestoreAvailable,
   getDriveBridgeConfig,
   getAutoBackupEnabled,
   isDriveDirty,
+  isAlreadySyncedDevice,
+  getAllowEmptySync,
   getLastCloudBackupAt,
   getLastSyncError,
   getLocalEntryCount,
+  isEmptyBackupBlockedError,
+  computeDriveUiState,
+  getBridgeAutoBackupDecision,
+  recordRealMutation,
   checkDriveStatus,
   uploadToDrive,
   restoreFromDrive,
-  shouldTriggerBridgeAutoBackup,
 } from './utils/driveBridgeBackup';
 import {
   getVisibleFeatures,
@@ -188,6 +197,37 @@ export default function App() {
 
   const [isSmsModalOpen, setIsSmsModalOpen] = useState(false);
   const [isOcrModalOpen, setIsOcrModalOpen] = useState(false);
+  const [pendingBillScansCount, setPendingBillScansCount] = useState<number>(() =>
+    loadPendingBillScans().length
+  );
+  const [pendingScanToProcess, setPendingScanToProcess] =
+    useState<PendingBillScan | null>(null);
+  const [isAppOnline, setIsAppOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsAppOnline(true);
+      setPendingBillScansCount(loadPendingBillScans().length);
+    };
+    const onOffline = () => setIsAppOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const handleOpenPendingBillScan = () => {
+    const scans = loadPendingBillScans();
+    setPendingBillScansCount(scans.length);
+    if (scans.length > 0) {
+      setPendingScanToProcess(scans[0]);
+      setIsOcrModalOpen(true);
+    }
+  };
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [syncModalTab, setSyncModalTab] = useState<'GENERAL' | 'BACKUP' | 'DEVELOPER'>('GENERAL');
   const [isWidgetModalOpen, setIsWidgetModalOpen] = useState(false);
@@ -274,8 +314,11 @@ export default function App() {
     LocalStorageDB.saveSubscriptions(updatedSubs);
   };
 
-  // Load initial data
-  const loadData = () => {
+  // Load initial data (pass suppressDirty on initial hydration, resume, or restore)
+  const loadData = (opts?: { suppressDirty?: boolean }) => {
+    if (opts?.suppressDirty) {
+      suppressDirtyRef.current = true;
+    }
     LocalStorageDB.ensureMigrated();
     processMonthlyAutoLogs();
     const ws = LocalStorageDB.getWorkspaces();
@@ -293,7 +336,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadData();
+    loadData({ suppressDirty: true });
     void checkServerGeminiStatus();
 
     // Anti-kill lifecycle sync hook & Auto-Lock on background/resume
@@ -304,10 +347,15 @@ export default function App() {
           setIsLocked(true);
         }
       } else if (document.visibilityState === 'visible') {
+        const prevTxCount = LocalStorageDB.getTransactions(LocalStorageDB.getActiveWorkspaceId()).length;
         processMonthlyAutoLogs();
-        setTransactions(LocalStorageDB.getTransactions(LocalStorageDB.getActiveWorkspaceId()));
-        setSubscriptions(LocalStorageDB.getSubscriptions(LocalStorageDB.getActiveWorkspaceId()));
-        setWallets(LocalStorageDB.getWallets(LocalStorageDB.getActiveWorkspaceId()));
+        const nextTx = LocalStorageDB.getTransactions(LocalStorageDB.getActiveWorkspaceId());
+        if (nextTx.length !== prevTxCount) {
+          suppressDirtyRef.current = true;
+          setTransactions(nextTx);
+          setSubscriptions(LocalStorageDB.getSubscriptions(LocalStorageDB.getActiveWorkspaceId()));
+          setWallets(LocalStorageDB.getWallets(LocalStorageDB.getActiveWorkspaceId()));
+        }
         setSyncStatus(LocalStorageDB.getSyncStatus());
       }
     };
@@ -320,7 +368,7 @@ export default function App() {
           setIsLocked(true);
         }
       } else {
-        loadData();
+        setSyncStatus(LocalStorageDB.getSyncStatus());
       }
     })
       .then((h) => {
@@ -631,36 +679,80 @@ export default function App() {
   const [cloudRestoreAvailable, setCloudRestoreAvailable] = useState<CloudRestoreAvailable | null>(null);
   const [restoreBannerDismissed, setRestoreBannerDismissed] = useState(false);
   const [isRestoringFromBanner, setIsRestoringFromBanner] = useState(false);
+  const [syncBlockedEmpty, setSyncBlockedEmpty] = useState(false);
   const cloudRestoreAvailableRef = useRef<CloudRestoreAvailable | null>(null);
   const hasCheckedStartupCloudRef = useRef(false);
+  const isHydratedRef = useRef(false);
+  const suppressDirtyRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncBlockedEmptyRef = useRef(false);
 
   useEffect(() => {
     cloudRestoreAvailableRef.current = cloudRestoreAvailable;
   }, [cloudRestoreAvailable]);
+
+  useEffect(() => {
+    syncBlockedEmptyRef.current = syncBlockedEmpty;
+  }, [syncBlockedEmpty]);
+
+  const cancelQueuedAutoSync = () => {
+    if (autoSyncTimerRef.current) {
+      clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
+  };
+
+  const acquireSyncLock = (): boolean => {
+    cancelQueuedAutoSync();
+    if (syncInFlightRef.current) return false;
+    syncInFlightRef.current = true;
+    setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
+    return true;
+  };
+
+  const releaseSyncLock = () => {
+    syncInFlightRef.current = false;
+    syncDriveStatusSnapshot();
+  };
 
   const syncDriveStatusSnapshot = () => {
     const cfg = getDriveBridgeConfig();
     const lastIso = getLastCloudBackupAt();
     const lastErr = getLastSyncError();
     const dirty = isDriveDirty();
-    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const hasConflict = Boolean(cloudRestoreAvailableRef.current);
+    const uiState = computeDriveUiState({
+      isConfigured: cfg.isConfigured,
+      isSyncing: syncInFlightRef.current,
+      syncBlockedEmpty: syncBlockedEmptyRef.current,
+      cloudRestoreAvailable: hasConflict,
+      lastError: lastErr,
+      dirty,
+    });
+    const statusMessage =
+      uiState === 'syncing'
+        ? 'Syncing...'
+        : uiState === 'blocked_empty'
+        ? 'Sync Blocked — Action Needed'
+        : uiState === 'restore_available'
+        ? 'Sync Blocked — Action Needed'
+        : uiState === 'error'
+        ? lastErr || 'Sync Failed'
+        : uiState === 'pending'
+        ? 'Pending Sync'
+        : uiState === 'synced'
+        ? 'Drive Auto-Backup Active'
+        : 'Local Storage Only';
+
     const updated: SyncStatus = {
       lastSyncedAt: lastIso ? new Date(lastIso).getTime() : undefined,
-      isSyncing: false,
+      isSyncing: syncInFlightRef.current,
       driveConnected: cfg.isConfigured,
       driveEmail: undefined,
       backupSizeBytes: new Blob([LocalStorageDB.generateBackupSnapshot()]).size,
       pendingChangesCount: dirty ? 1 : 0,
-      statusMessage: hasConflict
-        ? 'Sync Paused — Cloud Backup Found'
-        : !cfg.isConfigured
-        ? 'Local Storage Only'
-        : lastErr
-        ? lastErr
-        : !isOnline && dirty
-        ? 'Pending Sync — Waiting for Internet'
-        : 'Drive Auto-Backup Active',
+      statusMessage,
     };
     LocalStorageDB.saveSyncStatus(updated);
     setSyncStatus(updated);
@@ -669,44 +761,67 @@ export default function App() {
     }
   };
 
-  const isAutoSyncRunningRef = useRef(false);
-  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Restore handler: suppresses dirty-tracking useEffect on the post-restore render pass
+  const handleDataRestored = () => {
+    cancelQueuedAutoSync();
+    suppressDirtyRef.current = true;
+    setSyncBlockedEmpty(false);
+    syncBlockedEmptyRef.current = false;
+    setCloudRestoreAvailable(null);
+    cloudRestoreAvailableRef.current = null;
+    loadData();
+    setAppMode(LocalStorageDB.getAppMode());
+    setLang(LocalStorageDB.getLanguage());
+    setBotProfile(getBotProfile());
+    syncDriveStatusSnapshot();
+  };
 
-  const handleTriggerSync = async () => {
-    if (isAutoSyncRunningRef.current) return;
+  const handleTriggerSync = async (forceEmpty = false) => {
+    cancelQueuedAutoSync();
+    if (syncInFlightRef.current) return;
     const cfg = getDriveBridgeConfig();
     if (!cfg.isConfigured) return;
-    if (cloudRestoreAvailableRef.current) {
+    if (cloudRestoreAvailableRef.current && !forceEmpty) {
       syncDriveStatusSnapshot();
       return;
     }
-    isAutoSyncRunningRef.current = true;
+    syncInFlightRef.current = true;
     setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
     try {
-      await uploadToDrive(cfg.url, cfg.pin, false);
+      const res = await uploadToDrive(cfg.url, cfg.pin, forceEmpty);
+      if (res.ok) {
+        setSyncBlockedEmpty(false);
+        syncBlockedEmptyRef.current = false;
+      } else if (isEmptyBackupBlockedError(res.error)) {
+        setSyncBlockedEmpty(true);
+        syncBlockedEmptyRef.current = true;
+      }
     } finally {
-      isAutoSyncRunningRef.current = false;
+      syncInFlightRef.current = false;
       syncDriveStatusSnapshot();
     }
   };
 
   const handleBannerRestoreNow = async () => {
+    cancelQueuedAutoSync();
     const cfg = getDriveBridgeConfig();
-    if (!cfg.isConfigured || isRestoringFromBanner) return;
+    if (!cfg.isConfigured || isRestoringFromBanner || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setIsRestoringFromBanner(true);
+    setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
     try {
       const res = await restoreFromDrive(cfg.url, cfg.pin);
       if (res.ok) {
-        setCloudRestoreAvailable(null);
         setRestoreBannerDismissed(false);
-        loadData();
-        syncDriveStatusSnapshot();
+        handleDataRestored();
       } else {
         setSyncModalTab('BACKUP');
         setIsSyncModalOpen(true);
       }
     } finally {
+      syncInFlightRef.current = false;
       setIsRestoringFromBanner(false);
+      syncDriveStatusSnapshot();
     }
   };
 
@@ -732,11 +847,31 @@ export default function App() {
     });
   }, []);
 
-  // Offline-first auto-backup engine (6s debounce on edits + immediate on reconnect)
+  // Track real user mutations across ALL persisted state without triggering on startup or restore
   useEffect(() => {
-    const runAutoBackupIfEligible = () => {
+    if (!isHydratedRef.current) {
+      if (workspaces.length === 0) return;
+      isHydratedRef.current = true;
+      suppressDirtyRef.current = false;
+      return;
+    }
+    if (suppressDirtyRef.current) {
+      // Consumed strictly inside the effect on the post-restore render pass
+      suppressDirtyRef.current = false;
+      return;
+    }
+    recordRealMutation(Boolean(cloudRestoreAvailableRef.current));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hisab:local-data-dirty'));
+    }
+  }, [transactions, subscriptions, wallets, workspaces, milkData, appMode, lang, botProfile]);
+
+  // Offline-first auto-backup engine (6s normal / 7s empty-sync debounce + reconnect + foreground)
+  useEffect(() => {
+    const getDecision = () => {
       const cfg = getDriveBridgeConfig();
-      const eligible = shouldTriggerBridgeAutoBackup({
+      const hasConflict = Boolean(cloudRestoreAvailableRef.current);
+      return getBridgeAutoBackupDecision({
         isOnline: typeof navigator !== 'undefined' ? navigator.onLine : false,
         autoBackupEnabled: getAutoBackupEnabled(),
         dirty: isDriveDirty(),
@@ -744,40 +879,56 @@ export default function App() {
         bridgePin: cfg.pin,
         localEntryCount: getLocalEntryCount(),
         hasMilkActivity: hasMilkData(loadMilkTrackerData()),
-        cloudRestoreAvailable: Boolean(cloudRestoreAvailableRef.current),
-        isSyncing: isAutoSyncRunningRef.current,
+        alreadySyncedDevice: isAlreadySyncedDevice(hasConflict),
+        allowEmptySync: getAllowEmptySync(),
+        cloudRestoreAvailable: hasConflict,
+        isSyncing: syncInFlightRef.current,
       });
-      if (eligible) {
-        void handleTriggerSync();
+    };
+
+    const runAutoBackupIfEligible = () => {
+      const decision = getDecision();
+      if (decision.shouldSync) {
+        void handleTriggerSync(decision.forceEmpty);
       }
     };
 
     const scheduleDebouncedBackup = () => {
-      if (autoSyncTimerRef.current) {
-        clearTimeout(autoSyncTimerRef.current);
-      }
+      cancelQueuedAutoSync();
+      const decision = getDecision();
+      const waitMs = decision.debounceMs > 0 ? decision.debounceMs : 6000;
+      if (!decision.shouldSync) return;
       autoSyncTimerRef.current = setTimeout(() => {
         autoSyncTimerRef.current = null;
         runAutoBackupIfEligible();
-      }, 6000);
+      }, waitMs);
     };
 
     const handleOnline = () => {
-      if (autoSyncTimerRef.current) {
-        clearTimeout(autoSyncTimerRef.current);
-        autoSyncTimerRef.current = null;
-      }
+      cancelQueuedAutoSync();
       runAutoBackupIfEligible();
+    };
+
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        isDriveDirty() &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine
+      ) {
+        cancelQueuedAutoSync();
+        runAutoBackupIfEligible();
+      }
     };
 
     window.addEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
       window.removeEventListener('online', handleOnline);
-      if (autoSyncTimerRef.current) {
-        clearTimeout(autoSyncTimerRef.current);
-      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      cancelQueuedAutoSync();
     };
   }, []);
 
@@ -1075,6 +1226,8 @@ export default function App() {
               milkEnabled={milkData.config.enabled}
               milkSummaryLabel={milkSummaryLabel}
               onOpenMilkTracker={() => setIsMilkModalOpen(true)}
+              pendingBillScansCount={isAppOnline ? pendingBillScansCount : 0}
+              onOpenPendingBillScan={handleOpenPendingBillScan}
             />
           )
         ) : (
@@ -1319,13 +1472,35 @@ export default function App() {
                   <button
                     type="button"
                     data-testid="home-scan-bill-btn"
-                    onClick={() => setIsOcrModalOpen(true)}
+                    onClick={() => {
+                      setPendingScanToProcess(null);
+                      setIsOcrModalOpen(true);
+                    }}
                     className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-sm active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <Camera className="w-4 h-4 stroke-[2.3]" />
                     <span>{isHi ? 'बिल स्कैन' : 'Scan Bill'}</span>
                   </button>
                 </div>
+
+                {/* Compact 1-tap Scan Pending Bill pill (visible ONLY when online with saved offline scans) */}
+                {isAppOnline && pendingBillScansCount > 0 && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      data-testid="home-scan-pending-bill-pill"
+                      onClick={handleOpenPendingBillScan}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-xs font-black shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-amber-700" />
+                      <span>
+                        {isHi
+                          ? `पेंडिंग बिल स्कैन करें (${pendingBillScansCount})`
+                          : `Scan Pending Bill (${pendingBillScansCount})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Slim Daily Milk Tracker Entry Card (Pro Mode) */}
                 {milkData.config.enabled && (
@@ -1808,6 +1983,7 @@ export default function App() {
             categories={scopedCategories}
             transactions={scopedTransactions}
             lang={lang}
+            milkData={milkData}
             botProfile={botProfile}
             onBotProfileChange={setBotProfile}
             onAddTransaction={handleSaveTransaction}
@@ -1917,13 +2093,18 @@ export default function App() {
           <OcrReceiptModal
             key={`ocr-${activeWorkspaceId}`}
             isOpen={isOcrModalOpen}
-            onClose={() => setIsOcrModalOpen(false)}
+            onClose={() => {
+              setIsOcrModalOpen(false);
+              setPendingScanToProcess(null);
+            }}
             wallets={scopedWallets}
             categories={scopedCategories}
             transactions={scopedTransactions}
             activeWorkspaceId={activeWorkspaceId}
             lang={lang}
             onSaveTransaction={handleSaveTransaction}
+            pendingScanToProcess={pendingScanToProcess}
+            onPendingScansChange={setPendingBillScansCount}
           />
 
           <SyncBackupModal
@@ -1932,7 +2113,7 @@ export default function App() {
             onClose={() => setIsSyncModalOpen(false)}
             syncStatus={syncStatus}
             onTriggerSync={handleTriggerSync}
-            onDataRestored={loadData}
+            onDataRestored={handleDataRestored}
             onResetAllToZero={handleResetAllToZero}
             activeWorkspaceId={activeWorkspaceId}
             smsParserEnabled={smsParserEnabled}
@@ -1954,6 +2135,15 @@ export default function App() {
               if (info) setRestoreBannerDismissed(false);
               syncDriveStatusSnapshot();
             }}
+            syncBlockedEmpty={syncBlockedEmpty}
+            onSetSyncBlockedEmpty={(blocked) => {
+              setSyncBlockedEmpty(blocked);
+              syncBlockedEmptyRef.current = blocked;
+              syncDriveStatusSnapshot();
+            }}
+            onCancelQueuedAutoSync={cancelQueuedAutoSync}
+            onAcquireSyncLock={acquireSyncLock}
+            onReleaseSyncLock={releaseSyncLock}
             onSyncStateChanged={syncDriveStatusSnapshot}
             milkTrackerEnabled={milkData.config.enabled}
             onToggleMilkTracker={handleToggleMilkTracker}

@@ -17,13 +17,16 @@ import {
   routeLayer1Local,
   parseLocalShopEntry,
   evaluateLocalShopMath,
+  getOfflineGeneralChatReply,
   stripCmdTagForDisplay,
   parseCmdEndTag,
   buildCompactFastAiContext,
   findTargetTransactionsForCommand,
   type FastBotCommand,
   type FastBotNavTab,
+  type OfflineBillCard,
 } from '../utils/fastBotRouter';
+import type { MilkTrackerData } from '../utils/milkTracker';
 import {
   BOT_ACCENT_STYLES,
   ROBOT_HEAD_OPTIONS,
@@ -69,6 +72,7 @@ interface FloatingRobotAssistantProps {
   monthlyExpense: number;
   monthlyIncome: number;
   lang: Language;
+  milkData?: MilkTrackerData;
   botProfile: BotProfile;
   onBotProfileChange: (profile: BotProfile) => void;
   onAddTransaction?: (tx: Transaction) => void;
@@ -92,8 +96,13 @@ interface ChatMessage {
   text: string;
   undoTx?: {
     id: string;
+    ids?: string[];
     label: string;
     undone?: boolean;
+  };
+  billCard?: OfflineBillCard & {
+    saved?: boolean;
+    copied?: boolean;
   };
   pendingConfirm?: PendingConfirmState;
 }
@@ -120,6 +129,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   monthlyExpense,
   monthlyIncome,
   lang,
+  milkData,
   botProfile,
   onBotProfileChange,
   onAddTransaction,
@@ -175,6 +185,20 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
   );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const theme =
     BOT_ACCENT_STYLES[botProfile.colorTheme || botProfile.accentColor] ||
@@ -576,12 +600,43 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       monthlyIncome,
       totalBalance,
       activeWorkspaceName: workspace.name,
+      milkData,
     });
 
     if (layer1.handled) {
       let undoTx: ChatMessage['undoTx'] | undefined;
+      let billCard: ChatMessage['billCard'] | undefined;
 
-      if (layer1.action?.type === 'ADD_ENTRY') {
+      if (layer1.billCard) {
+        billCard = { ...layer1.billCard, saved: false, copied: false };
+      } else if (layer1.action?.type === 'ADD_BATCH_ENTRIES' && layer1.batchItems?.length) {
+        const createdIds: string[] = [];
+        let savedTotal = 0;
+        for (const it of layer1.batchItems) {
+          const created = createAndSaveEntry({
+            txType: 'EXPENSE',
+            amount: it.amount,
+            label: it.name,
+            paymentMode: it.paymentMode,
+            quantity: it.quantity,
+            unit: it.unit,
+            rate: it.rate,
+            rawNote: clean,
+            isVoice,
+          });
+          if (created) {
+            createdIds.push(created.id);
+            savedTotal += created.amount;
+          }
+        }
+        if (createdIds.length > 0 && layer1.undoable) {
+          undoTx = {
+            id: createdIds[0],
+            ids: createdIds,
+            label: `${createdIds.length} items (${formatIndianCurrency(savedTotal)})`,
+          };
+        }
+      } else if (layer1.action?.type === 'ADD_ENTRY') {
         const p = layer1.action.payload || {};
         const amt = Number(p.amount) || 0;
         const label = String(p.itemName || clean);
@@ -615,6 +670,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
           sender: 'ai',
           text: layer1.reply,
           undoTx,
+          billCard,
         },
       ]);
       triggerAutoSpeakIfEnabled(layer1.reply);
@@ -729,13 +785,14 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       return;
     }
 
-    const fallback = generateLocalFallbackAnswer(clean);
+    // Offline Guard: never fire failing Gemini fetch when offline
+    const offlineReply = getOfflineGeneralChatReply(lang);
     setMessages((prev) => [
       ...prev,
       userMsg,
-      { id: aiMsgId, sender: 'ai', text: fallback.reply, undoTx: fallback.undoTx },
+      { id: aiMsgId, sender: 'ai', text: offlineReply },
     ]);
-    triggerAutoSpeakIfEnabled(fallback.reply);
+    triggerAutoSpeakIfEnabled(offlineReply);
   };
 
   handleAskRef.current = (text: string, isVoiceFlag?: boolean) => {
@@ -756,8 +813,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     await toggleVoice(listenLang);
   };
 
-  const handleUndoTransaction = (msgId: string, txId: string) => {
-    onDeleteTransaction?.(txId);
+  const handleUndoTransaction = (msgId: string, txId: string, txIds?: string[]) => {
+    const idsToDelete = txIds && txIds.length > 0 ? txIds : [txId];
+    idsToDelete.forEach((id) => onDeleteTransaction?.(id));
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId && m.undoTx
@@ -769,6 +827,95 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
           : m
       )
     );
+  };
+
+  const handleSaveBillCard = (msgId: string) => {
+    const msg = messages.find((m) => m.id === msgId);
+    if (!msg?.billCard || msg.billCard.saved) return;
+    const createdIds: string[] = [];
+    for (const it of msg.billCard.items) {
+      const created = createAndSaveEntry({
+        txType: 'EXPENSE',
+        amount: it.amount,
+        label: it.name,
+        paymentMode: it.paymentMode,
+        quantity: it.quantity,
+        unit: it.unit,
+        rate: it.rate,
+        rawNote: `${msg.billCard.title}: ${it.name}`,
+      });
+      if (created) createdIds.push(created.id);
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.billCard
+          ? {
+              ...m,
+              billCard: { ...m.billCard, saved: true },
+              undoTx:
+                createdIds.length > 0
+                  ? {
+                      id: createdIds[0],
+                      ids: createdIds,
+                      label: `${createdIds.length} bill items (${formatIndianCurrency(
+                        m.billCard.grandTotal
+                      )})`,
+                    }
+                  : undefined,
+            }
+          : m
+      )
+    );
+  };
+
+  const handleCopyShareBillCard = async (msgId: string) => {
+    const msg = messages.find((m) => m.id === msgId);
+    if (!msg?.billCard) return;
+    const lines = [
+      `🧾 ${msg.billCard.title} (${workspace.name})`,
+      ...msg.billCard.items.map((it) => {
+        const hasUnit = !(it.quantity === 1 && it.unit === 'Pcs');
+        return `• ${it.name}${hasUnit ? ` (${it.quantity} ${it.unit})` : ''}: ${formatIndianCurrency(
+          it.amount
+        )}`;
+      }),
+      `----------------`,
+      `${lang === 'hi' ? 'कुल योग' : 'Grand Total'}: ${formatIndianCurrency(
+        msg.billCard.grandTotal
+      )}`,
+    ];
+    const billText = lines.join('\n');
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: msg.billCard.title, text: billText });
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(billText);
+      }
+    } catch {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(billText);
+        }
+      } catch {
+        // ignore clipboard denial in headless browsers
+      }
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.billCard
+          ? { ...m, billCard: { ...m.billCard, copied: true } }
+          : m
+      )
+    );
+    setTimeout(() => {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.billCard
+            ? { ...m, billCard: { ...m.billCard, copied: false } }
+            : m
+        )
+      );
+    }, 2000);
   };
 
   const handleConfirmPendingAction = (msgId: string, approve: boolean) => {
@@ -896,6 +1043,14 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     >
                       {botProfile.name}
                     </h3>
+                    {!isOnline && (
+                      <span
+                        data-testid="ai-offline-mode-pill"
+                        className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold shrink-0 whitespace-nowrap"
+                      >
+                        Offline Mode
+                      </span>
+                    )}
                     {isSpeaking && (
                       <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold animate-pulse shrink-0">
                         Speaking...
@@ -918,7 +1073,11 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     )}
                   </div>
                   <p className="text-[10px] text-slate-500 truncate">
-                    {honestStatus.connected ? 'Ready' : 'Offline'} · {honestStatus.model}
+                    {!isOnline
+                      ? lang === 'hi'
+                        ? 'ऑफलाइन · स्थानीय हिसाब और बिल चालू'
+                        : 'Offline · Local Hisab & Bill Builder ready'
+                      : `${honestStatus.connected ? 'Ready' : 'Offline'} · ${honestStatus.model}`}
                   </p>
                 </div>
               </div>
@@ -1280,6 +1439,77 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                           <span>{m.text}</span>
                         </div>
 
+                        {/* Offline Itemized Bill Card (`बिल बनाओ`) */}
+                        {m.billCard && (
+                          <div
+                            data-testid="offline-bill-card"
+                            className="p-2.5 rounded-xl bg-white border border-emerald-300 shadow-2xs space-y-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between border-b border-slate-100 pb-1">
+                              <span className="font-black text-slate-900">
+                                🧾 {m.billCard.title}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-500">
+                                {m.billCard.items.length} {lang === 'hi' ? 'सामान' : 'items'}
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              {m.billCard.items.map((it, idx) => {
+                                const hasUnit = !(it.quantity === 1 && it.unit === 'Pcs');
+                                return (
+                                  <div
+                                    key={`${it.name}-${idx}`}
+                                    className="flex items-center justify-between gap-2 text-slate-700"
+                                  >
+                                    <span className="truncate">
+                                      {it.name}
+                                      {hasUnit ? ` (${it.quantity} ${it.unit})` : ''}
+                                    </span>
+                                    <span className="font-mono font-bold text-slate-900 shrink-0 tabular-nums">
+                                      {formatIndianCurrency(it.amount)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <div className="flex items-center justify-between pt-1.5 border-t border-dashed border-slate-300 font-black text-emerald-800">
+                              <span>{lang === 'hi' ? 'कुल योग' : 'Grand Total'}</span>
+                              <span className="font-mono tabular-nums">
+                                {formatIndianCurrency(m.billCard.grandTotal)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                disabled={m.billCard.saved}
+                                data-testid="bill-card-save-all-btn"
+                                onClick={() => handleSaveBillCard(m.id)}
+                                className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-100 disabled:text-emerald-800 text-white text-[10px] font-black cursor-pointer whitespace-nowrap"
+                              >
+                                {m.billCard.saved
+                                  ? lang === 'hi'
+                                    ? '✅ सेव हो गया'
+                                    : '✅ Saved All'
+                                  : lang === 'hi'
+                                  ? 'सब हिसाब में जोड़ें'
+                                  : 'Save All'}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="bill-card-share-btn"
+                                onClick={() => void handleCopyShareBillCard(m.id)}
+                                className="py-1.5 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                {m.billCard.copied
+                                  ? lang === 'hi'
+                                    ? '✅ कॉपी हो गया'
+                                    : '✅ Copied'
+                                  : 'Copy / Share Bill'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         {m.sender === 'ai' && (m.text !== '...' || (m.undoTx && !m.undoTx.undone)) && (
                           <div className="flex items-center gap-1.5 pl-0.5">
                             {m.text !== '...' && (
@@ -1297,7 +1527,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                             {m.undoTx && !m.undoTx.undone && onDeleteTransaction && (
                               <button
                                 type="button"
-                                onClick={() => handleUndoTransaction(m.id, m.undoTx!.id)}
+                                onClick={() =>
+                                  handleUndoTransaction(m.id, m.undoTx!.id, m.undoTx!.ids)
+                                }
                                 data-testid={`undo-tx-${m.id}`}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
                               >

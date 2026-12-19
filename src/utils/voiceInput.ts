@@ -50,6 +50,28 @@ const CLEANUP_TIMEOUT_MS = 500;
 const MIC_PERMISSION_DENIED_MSG =
   'माइक की अनुमति बंद है — Settings > Apps > Hisab Kitab > Permissions में Microphone Allow करें';
 const STAGE2_POPUP_PROMPT = 'बोलिए... (जैसे: 2 किलो आलू 60 रुपये)';
+export const OFFLINE_VOICE_PACK_GUIDANCE_HI =
+  "ऑफलाइन माइक के लिए फोन के Google App → Settings → Voice → Offline speech recognition में 'Hindi (भारत)' और 'English (India)' डाउनलोड करें (या नीचे टाइप करें)।";
+export const OFFLINE_VOICE_PACK_GUIDANCE_EN =
+  "For offline voice, download 'Hindi (India)' & 'English (India)' in Google App → Settings → Voice → Offline speech recognition (or type below).";
+
+export function isOfflineSpeechErrorMessage(rawMessage: string): boolean {
+  const m = String(rawMessage || '').toLowerCase();
+  return /(network|timeout|client|error\s*code\s*[:=]?\s*[1257]|code\s*[1257]\b|offline|unavailable|service|no\s*match|failed|speech\s*dialog|not\s*recognized)/i.test(
+    m
+  );
+}
+
+export function formatOfflineVoiceError(rawMessage: string, language = 'hi-IN'): string {
+  const isOffline =
+    typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (isOffline && isOfflineSpeechErrorMessage(rawMessage)) {
+    return language.toLowerCase().startsWith('en')
+      ? OFFLINE_VOICE_PACK_GUIDANCE_EN
+      : OFFLINE_VOICE_PACK_GUIDANCE_HI;
+  }
+  return rawMessage;
+}
 
 function delay(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -386,7 +408,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
             msg1 && msg1 !== msg2
               ? `माइक शुरू नहीं हो सका: ${msg2} (${msg1})`
               : `माइक शुरू नहीं हो सका: ${msg2}`;
-          throw new Error(combined);
+          throw new Error(formatOfflineVoiceError(combined, language));
         }
       }
 
@@ -417,7 +439,10 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     } catch (err: unknown) {
       cleanupListeners();
       finalized = true;
-      const errMsg = extractErrorMessage(err, 'माइक शुरू नहीं हो सका (Could not start microphone)');
+      const errMsg = formatOfflineVoiceError(
+        extractErrorMessage(err, 'माइक शुरू नहीं हो सका (Could not start microphone)'),
+        language
+      );
       onError?.(errMsg);
       onFallbackToKeyboard?.();
       onEnd?.();
@@ -528,9 +553,13 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         } else if (code === 'audio-capture') {
           onError?.('माइक उपलब्ध नहीं है या किसी दूसरे ऐप में चल रहा है (No microphone found)');
         } else if (code === 'network') {
-          onError?.('वॉइस पहचान के लिए इंटरनेट कनेक्शन चेक करें (Network error)');
+          onError?.(
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? formatOfflineVoiceError('network', language)
+              : 'वॉइस पहचान के लिए इंटरनेट कनेक्शन चेक करें (Network error)'
+          );
         } else if (code && code !== 'aborted' && code !== 'no-speech') {
-          onError?.(`माइक एरर: ${code}`);
+          onError?.(formatOfflineVoiceError(`माइक एरर: ${code}`, language));
         }
         onFallbackToKeyboard?.();
         onEnd?.();

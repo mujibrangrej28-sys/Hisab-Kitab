@@ -40,6 +40,14 @@ import {
   getHonestAiStatusDisplay,
   type HonestAiStatusDisplay,
 } from '../utils/apiOverride';
+import {
+  isNativeOfflineOcrAvailable,
+  runOfflineBillOcr,
+  parseOcrBillText,
+  savePendingBillScan,
+  removePendingBillScan,
+  type PendingBillScan,
+} from '../utils/offlineBillOcr';
 
 interface OcrReceiptModalProps {
   isOpen: boolean;
@@ -50,6 +58,8 @@ interface OcrReceiptModalProps {
   activeWorkspaceId: string;
   lang?: Language;
   onSaveTransaction: (tx: Transaction) => void;
+  pendingScanToProcess?: PendingBillScan | null;
+  onPendingScansChange?: (count: number) => void;
 }
 
 const createBlankItemRow = (index = 1): ItemizedLineItem => ({
@@ -70,6 +80,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   activeWorkspaceId,
   lang = 'en',
   onSaveTransaction,
+  pendingScanToProcess = null,
+  onPendingScansChange,
 }) => {
   const isHi = lang === 'hi';
 
@@ -105,7 +117,25 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
   );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+  const [scanSource, setScanSource] = useState<'none' | 'gemini' | 'mlkit'>('none');
+  const [showPendingFallbackBtn, setShowPendingFallbackBtn] = useState(false);
+  const [pendingSavedNotice, setPendingSavedNotice] = useState<string | null>(null);
+  const [activePendingScanId, setActivePendingScanId] = useState<string | null>(null);
   const preferredModel = honestStatus.model || getPreferredGeminiModel();
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Reset to clean blank state whenever the modal opens or closes
   useEffect(() => {
@@ -131,6 +161,34 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       setItems([createBlankItemRow(1)]);
       setShowRawOcrBox(false);
       setRawOcrText('');
+      setScanSource('none');
+      setShowPendingFallbackBtn(false);
+      setPendingSavedNotice(null);
+      setActivePendingScanId(null);
+
+      // If opened from the "Scan Pending Bill" pill while online, load & scan immediately
+      if (pendingScanToProcess) {
+        const synthetic: CompressionResult = {
+          base64Data: pendingScanToProcess.base64Data,
+          mimeType: pendingScanToProcess.mimeType || 'image/jpeg',
+          receiptPath: pendingScanToProcess.receiptPath,
+          record: {
+            id: pendingScanToProcess.id,
+            fileName: `${pendingScanToProcess.id}.jpg`,
+            dataUrl: pendingScanToProcess.dataUrl,
+            mimeType: pendingScanToProcess.mimeType || 'image/jpeg',
+            originalSizeBytes: Math.round((pendingScanToProcess.base64Data.length * 3) / 4),
+            compressedSizeBytes: Math.round((pendingScanToProcess.base64Data.length * 3) / 4),
+            compressionRatio: 1,
+            uploadedAt: Date.now(),
+          },
+        };
+        setCustomFileCompression(synthetic);
+        setActivePendingScanId(pendingScanToProcess.id);
+        setTimeout(() => {
+          void executeHybridBillScan(synthetic, pendingScanToProcess.id);
+        }, 80);
+      }
     }
     return () => {
       if (scanAbortRef.current) {
@@ -138,7 +196,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         scanAbortRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, pendingScanToProcess]);
 
   if (!isOpen) return null;
 
@@ -179,11 +237,124 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
     );
   };
 
+  const runNativeMlKitFallback = async (
+    compressed: CompressionResult,
+    reasonNote?: string
+  ): Promise<boolean> => {
+    if (!isNativeOfflineOcrAvailable()) {
+      setShowPendingFallbackBtn(true);
+      setScanError(
+        reasonNote ||
+          (isHi
+            ? 'आप ऑफलाइन हैं — नीचे कुल रकम हाथ से भरें या "नेट आने पर AI स्कैन" के लिए बिल सेव करें।'
+            : 'You are offline — enter the bill total manually below or tap "Save for Online AI Scan".')
+      );
+      return false;
+    }
+
+    setScanStepText(
+      isHi
+        ? 'ऑफलाइन ML Kit से बिल पढ़ा जा रहा है...'
+        : 'Scanning bill offline with on-device ML Kit...'
+    );
+    setScanSubText(
+      isHi
+        ? 'हिंदी (Devanagari) और अंग्रेजी टेक्स्ट डिवाइस पर निकाला जा रहा है...'
+        : 'Reading Hindi (Devanagari) & English text on device...'
+    );
+
+    try {
+      const ocrRes = await runOfflineBillOcr(compressed.base64Data);
+      const parsed = parseOcrBillText(ocrRes?.text || '');
+      if (parsed.vendor) {
+        setShopName(parsed.vendor);
+      }
+
+      if (parsed.items.length > 0 && parsed.totalAmount > 0 && parsed.confidence === 'high') {
+        const mappedItems: ItemizedLineItem[] = parsed.items.map((it, idx) => ({
+          id: `mlkit-row-${Date.now()}-${idx}`,
+          itemName: it.name,
+          quantity: it.quantity,
+          unit: it.unit,
+          rate: it.rate,
+          amount: it.amount,
+        }));
+        setItems(mappedItems);
+        setScanSource('mlkit');
+        setShowPendingFallbackBtn(false);
+        setScanError(null);
+        return true;
+      }
+
+      if (parsed.totalAmount > 0) {
+        setItems([
+          {
+            id: `mlkit-total-${Date.now()}`,
+            itemName: parsed.vendor || (isHi ? 'बिल सामान' : 'Bill Total'),
+            quantity: 1,
+            unit: 'pcs',
+            rate: parsed.totalAmount,
+            amount: parsed.totalAmount,
+          },
+        ]);
+        setScanSource('mlkit');
+        setShowPendingFallbackBtn(parsed.confidence !== 'high');
+        setScanError(
+          parsed.confidence === 'high'
+            ? null
+            : isHi
+            ? 'बिल का टेक्स्ट कम साफ था। कृपया रकम जांचें या नेट आने पर AI स्कैन के लिए सेव करें।'
+            : 'Bill text was partially readable. Please verify total or save for Online AI Scan.'
+        );
+        return true;
+      }
+
+      // Low confidence / handwritten bill — offer manual entry OR Save for Online AI Scan
+      setScanSource('none');
+      setShowPendingFallbackBtn(true);
+      setScanError(
+        isHi
+          ? 'हाथ से लिखा बिल या धुंधली फोटो ऑफलाइन नहीं पढ़ी जा सकी। नीचे रकम भरें या "नेट आने पर AI स्कैन" के लिए सेव करें।'
+          : 'Handwritten or unclear bill could not be read offline. Enter total below or tap "Save for Online AI Scan".'
+      );
+      return false;
+    } catch (err) {
+      setScanSource('none');
+      setShowPendingFallbackBtn(true);
+      setScanError(
+        isHi
+          ? `ऑफलाइन ML Kit स्कैन उपलब्ध नहीं हुआ (${err instanceof Error ? err.message : 'Error'})। नीचे रकम भरें या नेट आने पर AI स्कैन के लिए सेव करें।`
+          : `Offline ML Kit scan failed (${err instanceof Error ? err.message : 'Error'}). Enter total below or save for Online AI Scan.`
+      );
+      return false;
+    }
+  };
+
   /**
-   * Runs the live Gemini Vision caller on the 960px compressed bill image
-   * with live Step 1 / Step 2 progress & 25-second timeout.
+   * Hybrid Bill Scanner:
+   * - Online: keeps existing Gemini Vision primary unchanged; falls back to native ML Kit on failure.
+   * - Offline: runs native ML Kit directly; if low-confidence / web-offline, offers Save for Online AI Scan.
    */
-  const executeGeminiScanOnCompressedImage = async (compressed: CompressionResult) => {
+  const executeHybridBillScan = async (
+    compressed: CompressionResult,
+    pendingScanIdToClear?: string | null
+  ) => {
+    setPendingSavedNotice(null);
+    setShowPendingFallbackBtn(false);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsScanning(true);
+      setScanError(null);
+      try {
+        await runNativeMlKitFallback(compressed);
+      } finally {
+        setIsScanning(false);
+        setScanStepText('');
+        setScanSubText('');
+      }
+      return;
+    }
+
     if (scanAbortRef.current) {
       scanAbortRef.current.abort();
     }
@@ -244,10 +415,24 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         setPaymentMode(outcome.data.paymentMode);
         setCategoryName(outcome.data.categoryName);
         setItems(outcome.data.items);
+        setScanSource('gemini');
         setScanError(null);
+        setShowPendingFallbackBtn(false);
+        const clearId = pendingScanIdToClear ?? activePendingScanId;
+        if (clearId) {
+          const remaining = removePendingBillScan(clearId);
+          setActivePendingScanId(null);
+          onPendingScansChange?.(remaining.length);
+        }
       } else {
+        // Automatic fallback to native ML Kit OCR if Gemini fails due to timeout/network/API error
+        if (isNativeOfflineOcrAvailable()) {
+          const mlOk = await runNativeMlKitFallback(compressed, outcome.error || undefined);
+          if (mlOk) return;
+        }
         setShopName('');
         setItems((prev) => (prev.length > 0 ? prev : [createBlankItemRow(1)]));
+        setShowPendingFallbackBtn(true);
         setScanError(
           outcome.error ||
             (isHi
@@ -256,8 +441,13 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
         );
       }
     } catch (err: unknown) {
+      if (isNativeOfflineOcrAvailable()) {
+        const mlOk = await runNativeMlKitFallback(compressed);
+        if (mlOk) return;
+      }
       setShopName('');
       setItems((prev) => (prev.length > 0 ? prev : [createBlankItemRow(1)]));
+      setShowPendingFallbackBtn(true);
       setScanError(
         err instanceof Error
           ? err.message
@@ -274,6 +464,33 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
     }
   };
 
+  const handleSaveForOnlineAiScan = () => {
+    if (!customFileCompression) return;
+    const saved = savePendingBillScan({
+      dataUrl: customFileCompression.record.dataUrl,
+      base64Data: customFileCompression.base64Data,
+      mimeType: customFileCompression.mimeType || 'image/jpeg',
+      receiptPath: customFileCompression.receiptPath,
+      note: shopName.trim() || undefined,
+    });
+    if (saved.ok) {
+      onPendingScansChange?.(saved.count);
+      setPendingSavedNotice(
+        isHi
+          ? '✅ बिल सुरक्षित हो गया — इंटरनेट आते ही होम स्क्रीन पर "Scan Pending Bill" बटन दिखेगा।'
+          : '✅ Bill saved — tap "Scan Pending Bill" on Home when back online.'
+      );
+      setShowPendingFallbackBtn(false);
+      setScanError(null);
+    } else {
+      setScanError(
+        isHi
+          ? `बिल सेव नहीं हो सका: ${saved.error || 'Storage full'}`
+          : `Could not save pending bill: ${saved.error || 'Storage full'}`
+      );
+    }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     // Reset input value immediately so selecting the exact same gallery photo twice always triggers onChange
@@ -282,6 +499,9 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
     setIsScanning(true);
     setScanError(null);
+    setScanSource('none');
+    setShowPendingFallbackBtn(false);
+    setPendingSavedNotice(null);
     setScanStepText('Step 1: फोटो तैयार हो रही है (960px HD)...');
     setScanSubText(
       isHi
@@ -294,8 +514,8 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
       const compressed = await ImageCompressor.compressImageFile(file, 960, 0.78);
       setCustomFileCompression(compressed);
 
-      // Step 2: Run Live Gemini Vision Caller
-      await executeGeminiScanOnCompressedImage(compressed);
+      // Step 2: Run Hybrid Scan (Online Gemini Vision / Offline Native ML Kit OCR)
+      await executeHybridBillScan(compressed);
     } catch (err: unknown) {
       setIsScanning(false);
       setScanStepText('');
@@ -312,7 +532,7 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
 
   const handleRetryScan = () => {
     if (!customFileCompression || isScanning) return;
-    executeGeminiScanOnCompressedImage(customFileCompression);
+    void executeHybridBillScan(customFileCompression);
   };
 
   const handleParseRawOcrText = () => {
@@ -564,12 +784,22 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                 <span
                   data-testid="ocr-ai-status-badge"
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black max-w-full truncate ${
-                    honestStatus.connected
+                    scanSource === 'mlkit'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : !isOnline
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : honestStatus.connected
                       ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                       : 'bg-rose-100 text-rose-800 border-rose-300'
                   }`}
                 >
-                  <span className="truncate">{honestStatus.badgeText}</span>
+                  <span className="truncate">
+                    {scanSource === 'mlkit'
+                      ? 'Offline ML Kit Scan'
+                      : !isOnline
+                      ? 'Offline Mode'
+                      : honestStatus.badgeText}
+                  </span>
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 truncate">
@@ -752,6 +982,27 @@ export const OcrReceiptModal: React.FC<OcrReceiptModalProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+              {showPendingFallbackBtn && customFileCompression && (
+                <button
+                  type="button"
+                  data-testid="save-pending-ai-scan-btn"
+                  onClick={handleSaveForOnlineAiScan}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black transition-colors cursor-pointer"
+                >
+                  {isHi
+                    ? 'नेट आने पर AI स्कैन के लिए सेव करें'
+                    : 'Save for Online AI Scan (नेट आने पर AI स्कैन)'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {pendingSavedNotice && (
+            <div
+              data-testid="pending-scan-saved-banner"
+              className="p-2.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold"
+            >
+              {pendingSavedNotice}
             </div>
           )}
 

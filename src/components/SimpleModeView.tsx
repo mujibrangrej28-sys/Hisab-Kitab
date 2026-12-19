@@ -38,6 +38,8 @@ interface SimpleModeViewProps {
   milkEnabled?: boolean;
   milkSummaryLabel?: string;
   onOpenMilkTracker?: () => void;
+  pendingBillScansCount?: number;
+  onOpenPendingBillScan?: () => void;
 }
 
 type SimpleUnit = 'kg' | 'gm' | 'Pcs' | 'Ltr';
@@ -91,6 +93,8 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
   milkEnabled = false,
   milkSummaryLabel = '',
   onOpenMilkTracker,
+  pendingBillScansCount = 0,
+  onOpenPendingBillScan,
 }) => {
   const isHi = lang === 'hi';
 
@@ -319,6 +323,25 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
           <span className="truncate">{isHi ? 'बिल स्कैन' : 'Scan Bill'}</span>
         </button>
       </div>
+
+      {/* Compact 1-tap Scan Pending Bill pill (only shown online when queued bills exist) */}
+      {pendingBillScansCount > 0 && onOpenPendingBillScan && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            data-testid="simple-scan-pending-bill-pill"
+            onClick={onOpenPendingBillScan}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-xs font-black shadow-2xs transition-colors cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5 text-amber-700" />
+            <span>
+              {isHi
+                ? `पेंडिंग बिल स्कैन करें (${pendingBillScansCount})`
+                : `Scan Pending Bill (${pendingBillScansCount})`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Slim Daily Milk Tracker Entry Card */}
       {milkEnabled && onOpenMilkTracker && (
