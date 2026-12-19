@@ -31,6 +31,10 @@ import { exportBackupFile } from '../utils/nativeFileExport';
 import { DriveBridgeBackupCard } from './DriveBridgeBackupCard';
 import type { CloudRestoreAvailable } from '../utils/driveBridgeBackup';
 import {
+  downloadOfflineVoiceModel,
+  openAndroidVoiceSettings,
+} from '../utils/voiceInput';
+import {
   getPreferredGeminiModel,
   setPreferredGeminiModel,
   testDirectAiConnection,
@@ -160,6 +164,7 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
 
   const [isExportingSource, setIsExportingSource] = useState(false);
   const [sourceExportMsg, setSourceExportMsg] = useState<string | null>(null);
+  const [offlineVoicePackMsg, setOfflineVoicePackMsg] = useState<string | null>(null);
   const [showSkillPreview, setShowSkillPreview] = useState(false);
   const [skillPreviewText, setSkillPreviewText] = useState<string>('');
 
@@ -910,6 +915,81 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                   </button>
                 </div>
               )}
+
+              {/* 2c. Offline Hindi Voice Pack Download / Setup */}
+              <div
+                data-testid="settings-offline-voice-pack-row"
+                className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
+                      {isHi
+                        ? '🎙️ ऑफलाइन हिंदी माइक पैक (Offline Voice)'
+                        : '🎙️ Offline Hindi Voice Pack'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {isHi
+                        ? 'बिना इंटरनेट बोलकर हिसाब लिखने के लिए 1 बार पैक डाउनलोड करें'
+                        : 'Download Hindi pack once for true offline voice entry'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="settings-offline-voice-download-btn"
+                      onClick={() => {
+                        void (async () => {
+                          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                            setOfflineVoicePackMsg(
+                              isHi
+                                ? 'पैक डाउनलोड करने के लिए पहले 1 मिनट के लिए इंटरनेट / Wi-Fi चालू करें, फिर यह बटन दबाएं।'
+                                : 'Turn on internet / Wi-Fi briefly, then tap Download again.'
+                            );
+                            return;
+                          }
+                          const res = await downloadOfflineVoiceModel('hi-IN');
+                          if (res.ok) {
+                            setOfflineVoicePackMsg(
+                              isHi
+                                ? 'हिंदी ऑफलाइन पैक डाउनलोड शुरू हो गया — पूरा होने पर नेट बंद करके टेस्ट करें।'
+                                : 'Hindi offline pack download started — test offline once complete.'
+                            );
+                          } else {
+                            setOfflineVoicePackMsg(
+                              res.message ||
+                                (isHi
+                                  ? 'डाउनलोड शुरू नहीं हो सका — सेटिंग से जोड़ें।'
+                                  : 'Could not start download — open voice settings.')
+                            );
+                          }
+                        })();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      {isHi ? 'डाउनलोड' : 'Download / Setup'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-offline-voice-settings-btn"
+                      onClick={() => void openAndroidVoiceSettings()}
+                      aria-label="Open Android Voice Settings"
+                      title={isHi ? 'सेटिंग खोलें' : 'Open Voice Settings'}
+                      className="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                    >
+                      ⚙️
+                    </button>
+                  </div>
+                </div>
+                {offlineVoicePackMsg && (
+                  <p
+                    data-testid="settings-offline-voice-msg"
+                    className="text-[11px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-lg px-2.5 py-1.5 leading-snug"
+                  >
+                    {offlineVoicePackMsg}
+                  </p>
+                )}
+              </div>
 
               {/* 3. Feature Visibility Toggles (Cleanly for Pro Mode) */}
               {visibleFeatures && onToggleVisibleFeature && (

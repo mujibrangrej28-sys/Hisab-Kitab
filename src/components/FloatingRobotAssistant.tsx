@@ -56,6 +56,10 @@ import {
 } from '../utils/ttsEngine';
 import { RobotFace } from './RobotFace';
 import { useSharedVoiceController } from '../hooks/useSharedVoiceController';
+import {
+  downloadOfflineVoiceModel,
+  openAndroidVoiceSettings,
+} from '../utils/voiceInput';
 
 interface FloatingRobotAssistantProps {
   isOpen: boolean;
@@ -155,19 +159,25 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   const handleAskRef = useRef<(text: string, isVoice?: boolean) => void>(() => {});
   const wasOpenRef = useRef(isOpen);
 
+  const [offlinePackNotice, setOfflinePackNotice] = useState<string | null>(null);
+
   const {
     voicePhase,
     isStarting,
     isListening,
     voiceError,
+    offlinePackNeeded,
     setVoiceError,
+    setOfflinePackNeeded,
     startVoice,
     stopVoice,
     cancelVoiceImmediate,
+    cancelListening,
     toggleVoice,
   } = useSharedVoiceController({
     onBeforeStart: () => {
       setIsSpeaking(false);
+      setOfflinePackNotice(null);
     },
     onPartialResult: (partial) => {
       setQuestion(partial);
@@ -181,6 +191,39 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       }, 60);
     },
   });
+
+  const handleCancelMicForTyping = () => {
+    if (isListening || isStarting || voicePhase !== 'idle') {
+      cancelListening();
+      setQuestion('');
+    }
+  };
+
+  const handleDownloadOfflinePack = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setOfflinePackNotice(
+        lang === 'hi'
+          ? 'पैक डाउनलोड करने के लिए पहले 1 मिनट के लिए इंटरनेट / Wi-Fi चालू करें, फिर यह बटन दबाएं।'
+          : 'Turn on internet / Wi-Fi briefly, then tap Download Pack again.'
+      );
+      return;
+    }
+    const res = await downloadOfflineVoiceModel('hi-IN');
+    if (res.ok) {
+      setOfflinePackNotice(
+        lang === 'hi'
+          ? 'हिंदी ऑफलाइन पैक डाउनलोड शुरू हो गया — पूरा होने पर नेट बंद करके टेस्ट करें।'
+          : 'Hindi offline voice pack download started — test offline once complete.'
+      );
+    } else {
+      setOfflinePackNotice(
+        res.message ||
+          (lang === 'hi'
+            ? 'पैकेज डाउनलोड शुरू नहीं हो सका — सेटिंग खोलकर डाउनलोड करें।'
+            : 'Could not start download — open Voice Settings instead.')
+      );
+    }
+  };
 
   const [honestStatus, setHonestStatus] = useState<HonestAiStatusDisplay>(() =>
     getHonestAiStatusDisplay()
@@ -252,6 +295,20 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
       }, 40);
     }
   }, [isOpen, messages.length, showCustomizer]);
+
+  // Keep latest bot replies visible above the soft keyboard on Android/iOS
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined' || !window.visualViewport) return;
+    const onViewportResize = () => {
+      setTimeout(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      }, 50);
+    };
+    window.visualViewport.addEventListener('resize', onViewportResize);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (wasOpenRef.current && !isOpen) {
@@ -989,7 +1046,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setVoiceError(null)}
+              onClick={() => {
+                setVoiceError(null);
+                setOfflinePackNeeded(false);
+              }}
               aria-label="Dismiss voice error"
               className="text-rose-500 hover:text-rose-800 px-0.5 cursor-pointer"
             >
@@ -1036,41 +1096,37 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <RobotFace profile={botProfile} state={robotState} size="header" />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <h3
                       data-testid="fast-bot-title"
-                      className="text-xs font-extrabold text-slate-900 truncate"
+                      className="text-xs font-extrabold text-slate-900 whitespace-nowrap shrink-0"
                     >
                       {botProfile.name}
                     </h3>
-                    {!isOnline && (
+                    {isSpeaking ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold animate-pulse shrink-0 whitespace-nowrap">
+                        Speaking...
+                      </span>
+                    ) : isStarting ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[9px] font-bold animate-pulse shrink-0 whitespace-nowrap">
+                        Starting...
+                      </span>
+                    ) : isListening ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-bold animate-pulse shrink-0 whitespace-nowrap">
+                        Listening...
+                      </span>
+                    ) : isSending ? (
+                      <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[9px] font-bold animate-pulse shrink-0 whitespace-nowrap">
+                        Thinking...
+                      </span>
+                    ) : !isOnline ? (
                       <span
                         data-testid="ai-offline-mode-pill"
                         className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold shrink-0 whitespace-nowrap"
                       >
                         Offline Mode
                       </span>
-                    )}
-                    {isSpeaking && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold animate-pulse shrink-0">
-                        Speaking...
-                      </span>
-                    )}
-                    {!isSpeaking && isStarting && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[9px] font-bold animate-pulse shrink-0">
-                        Starting...
-                      </span>
-                    )}
-                    {!isSpeaking && !isStarting && isListening && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-bold animate-pulse shrink-0">
-                        Listening...
-                      </span>
-                    )}
-                    {!isSpeaking && !isStarting && !isListening && isSending && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[9px] font-bold animate-pulse shrink-0">
-                        Thinking...
-                      </span>
-                    )}
+                    ) : null}
                   </div>
                   <p className="text-[10px] text-slate-500 truncate">
                     {!isOnline
@@ -1608,7 +1664,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={stopVoice}
+                      onClick={() => {
+                        cancelListening();
+                        setQuestion('');
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-bold shrink-0 cursor-pointer"
                     >
                       Cancel
@@ -1625,7 +1684,9 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping shrink-0" />
                       <span className="text-[11px] font-bold text-rose-900 truncate">
                         {question.trim()
-                          ? question
+                          ? lang === 'hi'
+                            ? `सुन रहा है: "${question}"`
+                            : `Hearing: "${question}"`
                           : lang === 'hi'
                           ? 'सुन रहा हूँ... बोलिए'
                           : 'Listening... speak now'}
@@ -1646,30 +1707,68 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                   <div
                     data-testid="chat-voice-error-banner"
                     role="alert"
-                    className="px-3 py-2 border-t border-rose-300 bg-rose-50 flex items-center justify-between gap-2 shrink-0 text-[11px] font-bold text-rose-800"
+                    className="px-3 py-2 border-t border-rose-300 bg-rose-50 space-y-1.5 shrink-0 text-[11px] font-bold text-rose-800"
                   >
-                    <span className="flex-1 leading-snug break-words">{voiceError}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        data-testid="chat-voice-retry-btn"
-                        onClick={() => {
-                          setVoiceError(null);
-                          void startVoice(voiceLang === 'en' ? 'en-IN' : 'hi-IN');
-                        }}
-                        className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
-                      >
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVoiceError(null)}
-                        aria-label="Dismiss voice error"
-                        className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
-                      >
-                        ✕
-                      </button>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex-1 leading-snug break-words">{voiceError}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="chat-voice-retry-btn"
+                          onClick={() => {
+                            setVoiceError(null);
+                            setOfflinePackNeeded(false);
+                            setOfflinePackNotice(null);
+                            void startVoice(voiceLang === 'en' ? 'en-IN' : 'hi-IN');
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVoiceError(null);
+                            setOfflinePackNeeded(false);
+                            setOfflinePackNotice(null);
+                          }}
+                          aria-label="Dismiss voice error"
+                          className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
                     </div>
+
+                    {offlinePackNeeded && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          data-testid="download-offline-pack-btn"
+                          onClick={() => void handleDownloadOfflinePack()}
+                          className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          ⬇️ हिंदी पैक डाउनलोड करें
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="open-voice-settings-btn"
+                          onClick={() => void openAndroidVoiceSettings()}
+                          className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[10px] font-bold cursor-pointer"
+                        >
+                          ⚙️ सेटिंग खोलें
+                        </button>
+                      </div>
+                    )}
+
+                    {offlinePackNotice && (
+                      <p
+                        data-testid="offline-pack-notice"
+                        className="text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-md px-2 py-1 leading-snug"
+                      >
+                        {offlinePackNotice}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1680,7 +1779,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       key={pill}
                       type="button"
                       disabled={isSending}
-                      onClick={() => handleAsk(pill)}
+                      onClick={() => {
+                        cancelListening();
+                        handleAsk(pill);
+                      }}
                       className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {pill}
@@ -1692,6 +1794,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    cancelListening();
                     handleAsk(question);
                   }}
                   className="px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-slate-100 bg-white flex items-center gap-1.5 shrink-0"
@@ -1719,7 +1822,19 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     type="text"
                     data-testid="floating-robot-input"
                     value={question}
-                    onChange={(e) => setQuestion(e.target.value)}
+                    onPointerDown={handleCancelMicForTyping}
+                    onFocus={() => {
+                      handleCancelMicForTyping();
+                      setTimeout(() => {
+                        messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+                      }, 80);
+                    }}
+                    onChange={(e) => {
+                      if (isListening || isStarting) {
+                        cancelListening();
+                      }
+                      setQuestion(e.target.value);
+                    }}
                     placeholder={
                       lang === 'hi'
                         ? '"150 दूध कैश", "बैलेंस"...'

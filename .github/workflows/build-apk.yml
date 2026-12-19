@@ -62,6 +62,7 @@ jobs:
           npx cap sync android
           node scripts/patch-android-manifest.mjs
           node scripts/patch-android-mlkit.mjs
+          node scripts/patch-android-offline-speech.mjs
 
       - name: Build Debug APK
         run: |

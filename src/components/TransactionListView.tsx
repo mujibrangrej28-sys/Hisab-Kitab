@@ -220,12 +220,13 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
             {/* Category Filter */}
             <select
               value={selectedCategoryFilter}
               onChange={(e) => setSelectedCategoryFilter(e.target.value)}
-              className="w-full sm:w-auto px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
+              data-testid="ledger-category-filter"
+              className="flex-[1.35] min-w-[132px] sm:flex-none sm:w-auto px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
             >
               <option value="ALL">{getTranslation(lang, 'allCategories')}</option>
               {categories.map((c) => (
@@ -239,7 +240,8 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
             <select
               value={selectedTypeFilter}
               onChange={(e) => setSelectedTypeFilter(e.target.value)}
-              className="w-full sm:w-auto px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
+              data-testid="ledger-type-filter"
+              className="flex-1 min-w-[96px] sm:flex-none sm:w-auto px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
             >
               <option value="ALL">{getTranslation(lang, 'allTypes')}</option>
               <option value="EXPENSE">{getTranslation(lang, 'expenseTab')}</option>
@@ -253,7 +255,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
             <button
               type="button"
               onClick={() => setShowAdvancedFilters((prev) => !prev)}
-              className={`px-3 py-2 text-xs rounded-lg border flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-2 text-xs rounded-lg border flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
                 showAdvancedFilters || startDate || endDate || minAmount || maxAmount
                   ? 'border-emerald-500 bg-emerald-50 text-emerald-800 font-semibold'
                   : 'border-slate-300 text-slate-700 hover:bg-slate-50'

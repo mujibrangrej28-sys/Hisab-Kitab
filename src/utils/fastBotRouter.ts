@@ -516,12 +516,22 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
       : undefined;
   working = wt.remaining;
 
+  // 3b. Strip redundant duplicate weight tokens (e.g. "तीन पाव शक्कर 750 ग्राम 40 रुपए" -> never treat 750 as ₹750)
+  // Note: strictly gm/g/ml ONLY so implicit rates like "80 किलो" continue to work untouched.
+  if (hasQtyUnit) {
+    const redundantGramRegex = new RegExp(
+      `${LB}\\d+(?:\\.\\d+)?\\s*(?:ग्राम|ग्रा\\.?|gm|gms|grams?|g|ml|मिली|मिलीलीटर|मिलीलिटर)${RB}`,
+      'gi'
+    );
+    working = working.replace(redundantGramRegex, ' ');
+  }
+
   // 4. Disambiguate Per-Unit Rate vs Total Price on the remaining text
   let explicitRate: number | undefined;
   const rateUnitPattern = '(?:किलोग्राम|किलो|किग्रा|kgs|kg|kilos|kilo|लीटर|लिटर|litres|liters|litre|liter|ltrs|ltr|दर्जन|dozen|doz|पीस|pcs)';
   const explicitRateRegex = new RegExp(
     `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
-      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रु\\.?|rupees?|rupee|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
       `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr)${RB})`,
     'i'
   );
@@ -567,7 +577,7 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
     );
     const currencySuffixMatch = !currencyPrefixMatch
       ? working.match(
-          new RegExp(`(?<!:)${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|rupees?|rupee|rs\\.?|₹)${RB}`, 'i')
+          new RegExp(`(?<!:)${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)${RB}`, 'i')
         )
       : null;
 
@@ -605,12 +615,17 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
     'gi'
   );
   const fillerWords = new RegExp(
-    `${LB}(?:rupees?|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|लिया|ली|लिए|लियो|लायो|खरीदा|खरीदियो|खरीद्यो|दियो|दिया|लाया|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    `${LB}(?:ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|लिया|ली|लिए|लियो|लायो|खरीदा|खरीदियो|खरीद्यो|दियो|दिया|लाया|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    'gi'
+  );
+  const strayUnitWords = new RegExp(
+    `${LB}(?:ग्राम|ग्रा\\.?|किलोग्राम|किलो|किग्रा|लीटर|लिटर|मिलीलीटर|मिली|gms|gm|grams?|kg|kgs|kilos|kilo|ltrs|ltr|ml|pcs|g)${RB}`,
     'gi'
   );
   const itemName = working
     .replace(multiWordPhrases, ' ')
     .replace(fillerWords, ' ')
+    .replace(strayUnitWords, ' ')
     .replace(/[₹,.:;!?-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -636,9 +651,13 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
   }
 
   if (!itemName || isOnlyUnitWord) {
+    const qtyHint = hasQtyUnit ? `${quantity} ${unit} ` : '';
     return {
       status: 'incomplete',
-      missingReason: `⚠️ ₹${amount} के लिए सामान का नाम नहीं मिला। कृपया नाम भी बताएं — जैसे: "₹${amount} चाय"`,
+      weightLabel: wt.label,
+      missingReason: hasQtyUnit
+        ? `⚠️ सामान का नाम नहीं मिला — कृपया लिखें कि ${qtyHint}(₹${amount}) किस सामान के हैं?`
+        : `⚠️ ₹${amount} के लिए सामान का नाम नहीं मिला। कृपया नाम भी बताएं — जैसे: "₹${amount} चाय"`,
     };
   }
 

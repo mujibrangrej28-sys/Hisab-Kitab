@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { startVoiceRecognition } from '../utils/voiceInput';
+import {
+  startVoiceRecognition,
+  cancelActiveVoiceRecognition,
+  type VoiceErrorMeta,
+} from '../utils/voiceInput';
 import { stopSpeakingAsync } from '../utils/ttsEngine';
 import { unlockSpeechSynthesis } from '../utils/botSpeech';
 
@@ -15,16 +19,18 @@ interface UseSharedVoiceControllerOptions {
 /**
  * Single shared voice capture hook used by BOTH the Home floating green mic
  * and the Hisab AI drawer mic button. Prevents double-taps, stops TTS before
- * starting, shows honest `starting` vs `listening` states, and guarantees
- * single transcript submission per session.
+ * starting, shows honest `starting` vs `listening` states, guarantees single
+ * transcript submission per session, and supports instant cancel when typing.
  */
 export function useSharedVoiceController(options: UseSharedVoiceControllerOptions) {
   const [voicePhase, setVoicePhase] = useState<SharedVoicePhase>('idle');
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [offlinePackNeeded, setOfflinePackNeeded] = useState(false);
 
   const stopMicRef = useRef<(() => void) | null>(null);
   const startingRef = useRef(false);
   const submittedRef = useRef(false);
+  const cancelledByUserRef = useRef(false);
   const callbacksRef = useRef(options);
   callbacksRef.current = options;
 
@@ -40,10 +46,11 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
   }, []);
 
   const cancelVoiceImmediate = useCallback(() => {
+    cancelledByUserRef.current = true;
+    submittedRef.current = true;
     startingRef.current = false;
-    const stopper = stopMicRef.current;
     stopMicRef.current = null;
-    stopper?.();
+    cancelActiveVoiceRecognition();
     setVoicePhase('idle');
   }, []);
 
@@ -51,7 +58,9 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
     if (startingRef.current || stopMicRef.current) return;
     startingRef.current = true;
     submittedRef.current = false;
+    cancelledByUserRef.current = false;
     setVoiceError(null);
+    setOfflinePackNeeded(false);
     setVoicePhase('starting');
     callbacksRef.current.onBeforeStart?.();
     unlockSpeechSynthesis();
@@ -64,20 +73,24 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
         language,
         preStopAudio: stopSpeakingAsync,
         onStarting: () => {
-          if (!sessionEnded) setVoicePhase('starting');
+          if (!sessionEnded && !cancelledByUserRef.current) {
+            setVoicePhase('starting');
+          }
         },
         onStart: () => {
-          if (!sessionEnded) {
+          if (!sessionEnded && !cancelledByUserRef.current) {
             listeningStarted = true;
             startingRef.current = false;
             setVoicePhase('listening');
           }
         },
         onPartialResult: (partial) => {
-          if (!sessionEnded) callbacksRef.current.onPartialResult?.(partial);
+          if (!sessionEnded && !cancelledByUserRef.current) {
+            callbacksRef.current.onPartialResult?.(partial);
+          }
         },
         onResult: (finalText) => {
-          if (submittedRef.current) return;
+          if (submittedRef.current || cancelledByUserRef.current) return;
           submittedRef.current = true;
           sessionEnded = true;
           startingRef.current = false;
@@ -88,19 +101,24 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
             callbacksRef.current.onResult(clean);
           }
         },
-        onError: (err) => {
+        onError: (err: string, meta?: VoiceErrorMeta) => {
           sessionEnded = true;
           startingRef.current = false;
           stopMicRef.current = null;
           setVoicePhase('idle');
-          setVoiceError(err);
+          if (!cancelledByUserRef.current) {
+            setOfflinePackNeeded(Boolean(meta?.offlinePackNeeded));
+            setVoiceError(err);
+          }
         },
         onFallbackToKeyboard: () => {
           sessionEnded = true;
           startingRef.current = false;
           stopMicRef.current = null;
           setVoicePhase('idle');
-          callbacksRef.current.onFallbackToKeyboard?.();
+          if (!cancelledByUserRef.current) {
+            callbacksRef.current.onFallbackToKeyboard?.();
+          }
         },
         onEnd: () => {
           sessionEnded = true;
@@ -109,7 +127,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
           setVoicePhase('idle');
         },
       });
-      if (!sessionEnded) {
+      if (!sessionEnded && !cancelledByUserRef.current) {
         stopMicRef.current = stop;
         if (!listeningStarted) {
           // If startVoiceRecognition returned a no-op without firing callbacks, unlock cleanly
@@ -121,8 +139,10 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
       sessionEnded = true;
       stopMicRef.current = null;
       setVoicePhase('idle');
-      const detail = err instanceof Error && err.message.trim() ? `: ${err.message.trim()}` : '';
-      setVoiceError(`माइक शुरू नहीं हो सका${detail}`);
+      if (!cancelledByUserRef.current) {
+        const detail = err instanceof Error && err.message.trim() ? `: ${err.message.trim()}` : '';
+        setVoiceError(`माइक शुरू नहीं हो सका${detail}`);
+      }
     } finally {
       startingRef.current = false;
     }
@@ -141,7 +161,8 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
 
   useEffect(() => {
     return () => {
-      stopMicRef.current?.();
+      cancelledByUserRef.current = true;
+      cancelActiveVoiceRecognition();
       stopMicRef.current = null;
       startingRef.current = false;
     };
@@ -152,10 +173,13 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
     isStarting: voicePhase === 'starting',
     isListening: voicePhase === 'listening',
     voiceError,
+    offlinePackNeeded,
     setVoiceError,
+    setOfflinePackNeeded,
     startVoice,
     stopVoice,
     cancelVoiceImmediate,
+    cancelListening: cancelVoiceImmediate,
     toggleVoice,
   };
 }

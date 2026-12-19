@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 
 export interface NativeSpeechRecognitionPlugin {
@@ -20,13 +20,33 @@ export interface NativeSpeechRecognitionPlugin {
   removeAllListeners?(): Promise<void>;
 }
 
+export interface OfflineSpeechNativePlugin {
+  startListening(options: { language?: string; preferOffline?: boolean }): Promise<void>;
+  stopListening(): Promise<void>;
+  cancelListening(): Promise<void>;
+  downloadOfflineModel(options: { language?: string }): Promise<{ started?: boolean; method?: string } | void>;
+  openVoiceSettings(): Promise<void>;
+  addListener(
+    eventName: 'listeningState' | 'partialResults' | 'finalResults' | 'speechError',
+    listenerFunc: (data: any) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  removeAllListeners?(): Promise<void>;
+}
+
+export const OfflineSpeech = registerPlugin<OfflineSpeechNativePlugin>('OfflineSpeech');
+
+export interface VoiceErrorMeta {
+  offlinePackNeeded?: boolean;
+  code?: number;
+}
+
 export interface VoiceListenOptions {
   language?: string;
   onStarting?: () => void;
   onStart?: () => void;
   onPartialResult?: (partialTranscript: string) => void;
   onResult: (transcript: string) => void;
-  onError?: (err: string) => void;
+  onError?: (err: string, meta?: VoiceErrorMeta) => void;
   onFallbackToKeyboard?: () => void;
   onEnd?: () => void;
   preStopAudio?: () => Promise<void>;
@@ -34,30 +54,48 @@ export interface VoiceListenOptions {
   retryDelayMs?: number;
   inactivityTimeoutMs?: number;
   maxDurationMs?: number;
+  offlineZeroPartialTimeoutMs?: number;
 }
 
 const DEFAULT_PRE_START_DELAY_MS = 200;
 const DEFAULT_RETRY_DELAY_MS = 250;
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 8000;
 const DEFAULT_MAX_DURATION_MS = 20000;
+const DEFAULT_OFFLINE_ZERO_PARTIAL_TIMEOUT_MS = 7000;
 
 let testNativePlatformOverride: boolean | null = null;
 let testNativePluginOverride: NativeSpeechRecognitionPlugin | null = null;
+let testOfflinePluginOverride: OfflineSpeechNativePlugin | null = null;
 let activeSessionToken = 0;
 let isStartingNativeLock = false;
+let activeCancelHandler: (() => void) | null = null;
+
+export function cancelActiveVoiceRecognition(): void {
+  activeSessionToken += 1;
+  isStartingNativeLock = false;
+  const handler = activeCancelHandler;
+  activeCancelHandler = null;
+  if (handler) {
+    try {
+      handler();
+    } catch {
+      // ignore cancel errors
+    }
+  }
+}
 
 const CLEANUP_TIMEOUT_MS = 500;
 const MIC_PERMISSION_DENIED_MSG =
   'माइक की अनुमति बंद है — Settings > Apps > Hisab Kitab > Permissions में Microphone Allow करें';
 const STAGE2_POPUP_PROMPT = 'बोलिए... (जैसे: 2 किलो आलू 60 रुपये)';
 export const OFFLINE_VOICE_PACK_GUIDANCE_HI =
-  "ऑफलाइन माइक के लिए फोन के Google App → Settings → Voice → Offline speech recognition में 'Hindi (भारत)' और 'English (India)' डाउनलोड करें (या नीचे टाइप करें)।";
+  "ऑफलाइन माइक के लिए फोन में 'Hindi (भारत)' ऑफलाइन पैक डाउनलोड होना ज़रूरी है (1 बार नेट चालू करके डाउनलोड करें) — या नीचे टाइप करें।";
 export const OFFLINE_VOICE_PACK_GUIDANCE_EN =
-  "For offline voice, download 'Hindi (India)' & 'English (India)' in Google App → Settings → Voice → Offline speech recognition (or type below).";
+  "For offline voice, download the 'Hindi (India)' offline pack once while online (or type below).";
 
 export function isOfflineSpeechErrorMessage(rawMessage: string): boolean {
   const m = String(rawMessage || '').toLowerCase();
-  return /(network|timeout|client|error\s*code\s*[:=]?\s*[1257]|code\s*[1257]\b|offline|unavailable|service|no\s*match|failed|speech\s*dialog|not\s*recognized)/i.test(
+  return /(network|timeout|client|error\s*code\s*[:=]?\s*[1257]|code\s*(?:1|2|5|7|12|13)\b|offline|unavailable|language|service|no\s*match|failed|speech\s*dialog|not\s*recognized)/i.test(
     m
   );
 }
@@ -71,6 +109,50 @@ export function formatOfflineVoiceError(rawMessage: string, language = 'hi-IN'):
       : OFFLINE_VOICE_PACK_GUIDANCE_HI;
   }
   return rawMessage;
+}
+
+export function isNativeOfflineSpeechAvailable(): boolean {
+  try {
+    return (
+      typeof Capacitor !== 'undefined' &&
+      typeof Capacitor.isNativePlatform === 'function' &&
+      Capacitor.isNativePlatform()
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadOfflineVoiceModel(
+  language = 'hi-IN'
+): Promise<{ ok: boolean; method?: string; message?: string }> {
+  if (!isNativeOfflineSpeechAvailable()) {
+    return {
+      ok: false,
+      message: language.toLowerCase().startsWith('en')
+        ? 'Offline Hindi pack download works inside the Android APK app.'
+        : 'ऑफलाइन हिंदी पैक डाउनलोड Android APK ऐप में काम करता है।',
+    };
+  }
+  try {
+    const res = await OfflineSpeech.downloadOfflineModel({ language });
+    return { ok: true, method: res?.method };
+  } catch (err) {
+    return {
+      ok: false,
+      message: extractErrorMessage(err, 'Could not start offline voice pack download.'),
+    };
+  }
+}
+
+export async function openAndroidVoiceSettings(): Promise<boolean> {
+  if (!isNativeOfflineSpeechAvailable()) return false;
+  try {
+    await OfflineSpeech.openVoiceSettings();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function delay(ms: number): Promise<void> {
@@ -117,9 +199,14 @@ function getNativeSpeechPlugin(): NativeSpeechRecognitionPlugin {
   );
 }
 
+function getOfflineSpeechPlugin(): OfflineSpeechNativePlugin {
+  return testOfflinePluginOverride || OfflineSpeech;
+}
+
 export function setVoiceInputOverridesForTest(overrides: {
   isNative?: boolean | null;
   nativePlugin?: NativeSpeechRecognitionPlugin | null;
+  offlinePlugin?: OfflineSpeechNativePlugin | null;
 }): void {
   if (overrides.isNative !== undefined) {
     testNativePlatformOverride = overrides.isNative;
@@ -127,29 +214,29 @@ export function setVoiceInputOverridesForTest(overrides: {
   if (overrides.nativePlugin !== undefined) {
     testNativePluginOverride = overrides.nativePlugin;
   }
+  if (overrides.offlinePlugin !== undefined) {
+    testOfflinePluginOverride = overrides.offlinePlugin;
+  }
 }
 
 export function resetVoiceInputForTest(): void {
   testNativePlatformOverride = null;
   testNativePluginOverride = null;
+  testOfflinePluginOverride = null;
   isStartingNativeLock = false;
+  activeCancelHandler = null;
   activeSessionToken += 1;
 }
 
 /**
- * Bulletproof 2-Stage Native Voice Recognition Controller (Android 11–16 & Web):
- * - Native Android (`@capacitor-community/speech-recognition`):
- *   1. Immediately signals `onStarting` for instant tap feedback.
- *   2. Checks permissions via `checkPermissions()` -> `requestPermissions()` inside `try/catch`;
- *      reports exact Settings path if denied.
- *   3. Checks `available()` for diagnostics ONLY — NEVER hard-aborts on OEM false negatives.
- *   4. Guards ALL pre-start cleanup calls (`preStopAudio`, `stop`, `removeAllListeners`) with a
- *      500ms timeout so hanging native bridges can NEVER freeze the mic button.
- *   5. Stage 1 (Silent In-App): `popup: false, partialResults: true, maxResults: 3`.
- *   6. Stage 2 (Auto Native Dialog Fallback): if Stage 1 throws ANY error, waits 250ms, stops
- *      stale recognizer, and retries with `popup: true, partialResults: false`, submitting
- *      `result.matches[0]` cleanly.
- *   7. If BOTH stages fail, surfaces the exact native error message via `onError`.
+ * Permission-Safe Hybrid Voice Recognition Controller (Android 11–16 & Web):
+ * - Native Android:
+ *   1. Immediately signals `onStarting` and ALWAYS checks/requests RECORD_AUDIO permission first.
+ *   2. Offline (`navigator.onLine === false`): routes to pure-native `OfflineSpeech` plugin with
+ *      a 7s zero-partial timeout that surfaces one-tap Hindi pack download/settings guidance.
+ *   3. Online: keeps the proven 2-stage `@capacitor-community/speech-recognition` flow intact.
+ * - Cancel semantics: `cancelActiveVoiceRecognition()` immediately aborts hardware/listeners and
+ *   discards partial audio so stray noise is never submitted when the user taps the text box.
  */
 export async function startVoiceRecognition(options: VoiceListenOptions): Promise<() => void> {
   const {
@@ -166,6 +253,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
     inactivityTimeoutMs = DEFAULT_INACTIVITY_TIMEOUT_MS,
     maxDurationMs = DEFAULT_MAX_DURATION_MS,
+    offlineZeroPartialTimeoutMs = DEFAULT_OFFLINE_ZERO_PARTIAL_TIMEOUT_MS,
   } = options;
 
   if (isNativePlatformActive()) {
@@ -175,15 +263,22 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     isStartingNativeLock = true;
     const sessionToken = ++activeSessionToken;
     const plugin = getNativeSpeechPlugin();
+    const isOfflineNow =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
+    const shouldUseOfflineNative =
+      Boolean(testOfflinePluginOverride) || (isOfflineNow && !testNativePluginOverride);
 
     let latestTranscript = '';
     let startedEmitted = false;
     let submitted = false;
     let finalized = false;
+    let cancelledByUser = false;
     let stopFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
     let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
+    let zeroPartialTimer: ReturnType<typeof setTimeout> | null = null;
     const listenerHandles: Array<{ remove: () => Promise<void> }> = [];
+    const offlinePlugin = shouldUseOfflineNative ? getOfflineSpeechPlugin() : null;
 
     const clearTimers = () => {
       if (stopFallbackTimer) {
@@ -198,6 +293,10 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         clearTimeout(maxDurationTimer);
         maxDurationTimer = null;
       }
+      if (zeroPartialTimer) {
+        clearTimeout(zeroPartialTimer);
+        zeroPartialTimer = null;
+      }
     };
 
     const cleanupListeners = () => {
@@ -211,7 +310,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         }
       }
       try {
-        void plugin.removeAllListeners?.().catch(() => {});
+        void (offlinePlugin ? offlinePlugin.removeAllListeners?.() : plugin.removeAllListeners?.())?.catch?.(() => {});
       } catch {
         // ignore cleanup failures
       }
@@ -221,9 +320,10 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       if (finalized) return;
       finalized = true;
       isStartingNativeLock = false;
+      activeCancelHandler = null;
       cleanupListeners();
 
-      const clean = (rawText ?? latestTranscript).trim();
+      const clean = cancelledByUser ? '' : (rawText ?? latestTranscript).trim();
       if (clean && !submitted) {
         submitted = true;
         onPartialResult?.(clean);
@@ -232,10 +332,36 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       onEnd?.();
     };
 
+    const cancelImmediately = () => {
+      if (finalized) return;
+      cancelledByUser = true;
+      latestTranscript = '';
+      finalized = true;
+      isStartingNativeLock = false;
+      activeCancelHandler = null;
+      cleanupListeners();
+      try {
+        if (offlinePlugin) {
+          void offlinePlugin.cancelListening().catch(() => {});
+        } else {
+          void plugin.stop().catch(() => {});
+        }
+      } catch {
+        // ignore cancel errors
+      }
+      onEnd?.();
+    };
+
+    activeCancelHandler = cancelImmediately;
+
     const stopAndFinalize = () => {
       if (finalized) return;
       try {
-        void plugin.stop().catch(() => {});
+        if (offlinePlugin) {
+          void offlinePlugin.stopListening().catch(() => {});
+        } else {
+          void plugin.stop().catch(() => {});
+        }
       } catch {
         // ignore
       }
@@ -303,10 +429,130 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       }
       if (!granted) {
         finalized = true;
+        activeCancelHandler = null;
         onError?.(MIC_PERMISSION_DENIED_MSG);
         onFallbackToKeyboard?.();
         onEnd?.();
         return () => {};
+      }
+
+      // 1b. Pure-native offline SpeechRecognizer branch (when device is offline on Android APK)
+      if (offlinePlugin) {
+        if (preStopAudio) {
+          await withTimeout(Promise.resolve().then(() => preStopAudio()), CLEANUP_TIMEOUT_MS);
+        }
+        await withTimeout(Promise.resolve().then(() => offlinePlugin.cancelListening()), CLEANUP_TIMEOUT_MS);
+        if (isStale()) return () => {};
+        if (typeof offlinePlugin.removeAllListeners === 'function') {
+          await withTimeout(Promise.resolve().then(() => offlinePlugin.removeAllListeners!()), CLEANUP_TIMEOUT_MS);
+        }
+
+        let gotAnyPartial = false;
+        const offlinePackGuidance = language.toLowerCase().startsWith('en')
+          ? OFFLINE_VOICE_PACK_GUIDANCE_EN
+          : OFFLINE_VOICE_PACK_GUIDANCE_HI;
+
+        const armZeroPartialTimeout = () => {
+          if (zeroPartialTimer) clearTimeout(zeroPartialTimer);
+          zeroPartialTimer = setTimeout(() => {
+            if (!finalized && !cancelledByUser && !gotAnyPartial && !latestTranscript.trim()) {
+              finalized = true;
+              isStartingNativeLock = false;
+              activeCancelHandler = null;
+              cleanupListeners();
+              try {
+                void offlinePlugin.cancelListening().catch(() => {});
+              } catch {
+                // ignore
+              }
+              onError?.(offlinePackGuidance, { offlinePackNeeded: true, code: 13 });
+              onFallbackToKeyboard?.();
+              onEnd?.();
+            }
+          }, offlineZeroPartialTimeoutMs);
+        };
+
+        const stateSub = await offlinePlugin.addListener('listeningState', (data: { status?: string }) => {
+          if (isStale()) return;
+          if (data?.status === 'started') {
+            emitStartedOnce();
+            armZeroPartialTimeout();
+          } else if (data?.status === 'stopped') {
+            finalize(latestTranscript);
+          }
+        });
+        listenerHandles.push(stateSub);
+
+        const partialSub = await offlinePlugin.addListener('partialResults', (data: { matches?: string[] }) => {
+          if (isStale() || cancelledByUser) return;
+          const partial = data?.matches?.[0]?.trim() || '';
+          if (partial) {
+            gotAnyPartial = true;
+            if (zeroPartialTimer) {
+              clearTimeout(zeroPartialTimer);
+              zeroPartialTimer = null;
+            }
+            latestTranscript = partial;
+            onPartialResult?.(partial);
+            resetInactivityWatchdog();
+          }
+        });
+        listenerHandles.push(partialSub);
+
+        const finalSub = await offlinePlugin.addListener('finalResults', (data: { matches?: string[] }) => {
+          if (isStale() || cancelledByUser) return;
+          const best = data?.matches?.[0]?.trim() || latestTranscript;
+          if (best) {
+            gotAnyPartial = true;
+            latestTranscript = best;
+          }
+          finalize(best);
+        });
+        listenerHandles.push(finalSub);
+
+        const errSub = await offlinePlugin.addListener(
+          'speechError',
+          (data: { code?: number; message?: string }) => {
+            if (isStale() || cancelledByUser) return;
+            const code = Number(data?.code ?? -1);
+            const rawMsg = String(data?.message || '').trim();
+            if (latestTranscript.trim()) {
+              finalize(latestTranscript);
+              return;
+            }
+            finalized = true;
+            isStartingNativeLock = false;
+            activeCancelHandler = null;
+            cleanupListeners();
+
+            const isPermErr = /permission/i.test(rawMsg);
+            const isPackErr = code === 1 || code === 2 || code === 12 || code === 13 || /language|offline|network/i.test(rawMsg);
+            if (isPermErr) {
+              onError?.(MIC_PERMISSION_DENIED_MSG);
+            } else if (isPackErr) {
+              onError?.(offlinePackGuidance, { offlinePackNeeded: true, code });
+            } else {
+              onError?.(
+                rawMsg || offlinePackGuidance,
+                { offlinePackNeeded: code === 6 || code === 7, code }
+              );
+            }
+            onFallbackToKeyboard?.();
+            onEnd?.();
+          }
+        );
+        listenerHandles.push(errSub);
+
+        await offlinePlugin.startListening({ language, preferOffline: true });
+        if (isStale()) {
+          cleanupListeners();
+          return () => {};
+        }
+        emitStartedOnce();
+        armZeroPartialTimeout();
+        return () => {
+          stopAndFinalize();
+        };
       }
 
       // 2. Diagnostic availability check ONLY (NEVER hard-abort on OEM false negatives)
@@ -481,6 +727,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     let maxDurationTimer: ReturnType<typeof setTimeout> | null = null;
     let submitted = false;
     let finalized = false;
+    let cancelledByUser = false;
 
     const clearTimers = () => {
       if (pauseTimer) {
@@ -496,18 +743,38 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     const finalizeSpeech = () => {
       if (finalized) return;
       finalized = true;
+      activeCancelHandler = null;
       clearTimers();
       try {
         recognition.stop();
       } catch {
         // ignore
       }
-      const clean = accumulatedTranscript.trim();
+      const clean = cancelledByUser ? '' : accumulatedTranscript.trim();
       if (clean && !submitted) {
         submitted = true;
         onResult(clean);
-      } else if (!clean) {
+      } else if (!clean && !cancelledByUser) {
         onFallbackToKeyboard?.();
+      }
+      onEnd?.();
+    };
+
+    activeCancelHandler = () => {
+      if (finalized) return;
+      cancelledByUser = true;
+      accumulatedTranscript = '';
+      finalized = true;
+      activeCancelHandler = null;
+      clearTimers();
+      try {
+        if (typeof recognition.abort === 'function') {
+          recognition.abort();
+        } else {
+          recognition.stop();
+        }
+      } catch {
+        // ignore
       }
       onEnd?.();
     };
@@ -520,6 +787,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     };
 
     recognition.onstart = () => {
+      if (finalized || cancelledByUser) return;
       onStart?.();
       resetPauseTimer();
       maxDurationTimer = setTimeout(() => {
@@ -528,6 +796,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     };
 
     recognition.onresult = (event: any) => {
+      if (finalized || cancelledByUser) return;
       let fullText = '';
       for (let i = 0; i < (event?.results?.length || 0); i++) {
         const piece = event.results[i]?.[0]?.transcript || '';
@@ -543,23 +812,31 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
     recognition.onerror = (ev: any) => {
       clearTimers();
+      if (cancelledByUser) return;
       if (accumulatedTranscript.trim()) {
         finalizeSpeech();
       } else if (!finalized) {
         finalized = true;
+        activeCancelHandler = null;
         const code = String(ev?.error || '');
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           onError?.(MIC_PERMISSION_DENIED_MSG);
         } else if (code === 'audio-capture') {
           onError?.('माइक उपलब्ध नहीं है या किसी दूसरे ऐप में चल रहा है (No microphone found)');
         } else if (code === 'network') {
+          const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
           onError?.(
-            typeof navigator !== 'undefined' && navigator.onLine === false
+            isOffline
               ? formatOfflineVoiceError('network', language)
-              : 'वॉइस पहचान के लिए इंटरनेट कनेक्शन चेक करें (Network error)'
+              : 'वॉइस पहचान के लिए इंटरनेट कनेक्शन चेक करें (Network error)',
+            isOffline ? { offlinePackNeeded: true } : undefined
           );
         } else if (code && code !== 'aborted' && code !== 'no-speech') {
-          onError?.(formatOfflineVoiceError(`माइक एरर: ${code}`, language));
+          const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          onError?.(
+            formatOfflineVoiceError(`माइक एरर: ${code}`, language),
+            isOffline ? { offlinePackNeeded: true } : undefined
+          );
         }
         onFallbackToKeyboard?.();
         onEnd?.();
@@ -568,10 +845,11 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
     recognition.onend = () => {
       if (!finalized) {
-        if (accumulatedTranscript.trim()) {
+        if (!cancelledByUser && accumulatedTranscript.trim()) {
           finalizeSpeech();
         } else {
           finalized = true;
+          activeCancelHandler = null;
           clearTimers();
           onEnd?.();
         }
@@ -583,10 +861,11 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     return () => {
       clearTimers();
       if (!finalized) {
-        if (accumulatedTranscript.trim()) {
+        if (!cancelledByUser && accumulatedTranscript.trim()) {
           finalizeSpeech();
         } else {
           finalized = true;
+          activeCancelHandler = null;
           try {
             recognition.stop();
           } catch {
