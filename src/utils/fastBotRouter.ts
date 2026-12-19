@@ -8,6 +8,7 @@ import {
   loadMilkTrackerData,
   type MilkTrackerData,
 } from './milkTracker';
+import { normalizeItemName } from './itemNameNormalizer';
 
 export type FastBotActionType =
   | 'ADD_ENTRY'
@@ -481,7 +482,10 @@ export function evaluateLocalShopMath(rawInput: string): string | null {
   return null;
 }
 
-export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
+export function parseLocalShopEntry(
+  rawInput: string,
+  appLang: 'hi' | 'en' = 'hi'
+): ParsedVoiceEntry {
   const text = normalizeDigits(rawInput);
   if (!text) return { status: 'not_entry' };
 
@@ -665,13 +669,15 @@ export function parseLocalShopEntry(rawInput: string): ParsedVoiceEntry {
     return { status: 'not_entry' };
   }
 
+  const normalizedItemName = normalizeItemName(itemName, appLang) || itemName;
+
   const finalRate = explicitRate
     ? explicitRate
     : (exactKg > 0 ? Number((amount / exactKg).toFixed(2)) : amount);
 
   return {
     status: 'valid',
-    itemName,
+    itemName: normalizedItemName,
     quantity,
     exactGrams,
     unit,
@@ -691,7 +697,10 @@ const MULTI_ITEM_SEPARATOR_REGEX =
 /**
  * Splits comma / और / तथा / and / + lists into individual items and parses each via `parseLocalShopEntry`.
  */
-export function parseMultiItemEntries(rawInput: string): {
+export function parseMultiItemEntries(
+  rawInput: string,
+  appLang: 'hi' | 'en' = 'hi'
+): {
   isBillRequest: boolean;
   items: OfflineBillCardItem[];
   grandTotal: number;
@@ -718,7 +727,7 @@ export function parseMultiItemEntries(rawInput: string): {
 
   const parsedItems: OfflineBillCardItem[] = [];
   for (const seg of segments) {
-    const parsed = parseLocalShopEntry(seg);
+    const parsed = parseLocalShopEntry(seg, appLang);
     if (parsed.status === 'valid' && parsed.amount && parsed.amount > 0 && parsed.itemName) {
       parsedItems.push({
         name: parsed.itemName,
@@ -966,7 +975,7 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
   }
 
   // 1G. Offline Multi-Item Entry & Offline Bill Builder ("बिल बनाओ ...", "2 किलो आलू 60 रुपये, 1 किलो प्याज 40 रुपये")
-  const multi = parseMultiItemEntries(input.query || '');
+  const multi = parseMultiItemEntries(input.query || '', input.lang);
   if (multi.items.length >= 2) {
     const breakdown = multi.items
       .map((it) => {
@@ -1014,7 +1023,7 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
     /(\?|space|स्पेस|change|switch)/i.test(lower);
 
   if (!hasQuestionOrCmdWords && (hasDigits || hasWeightOrHindiNum)) {
-    const parsed = parseLocalShopEntry(input.query || '');
+    const parsed = parseLocalShopEntry(input.query || '', input.lang);
     if (parsed.status === 'incomplete' && parsed.missingReason) {
       return {
         handled: true,

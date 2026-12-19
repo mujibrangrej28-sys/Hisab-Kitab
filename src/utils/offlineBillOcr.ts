@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { ItemUnit } from '../types';
 import { normalizeHindiNumbers } from './fastBotRouter';
+import { normalizeItemName } from './itemNameNormalizer';
 
 export interface OfflineBillOcrBlock {
   text: string;
@@ -222,7 +223,10 @@ function calcEffectiveQty(quantity: number, unit: ItemUnit): number {
 /**
  * Pure deterministic receipt parser for Hindi, Marwari, and English OCR text.
  */
-export function parseOcrBillText(rawText: string): ParsedOcrBillResult {
+export function parseOcrBillText(
+  rawText: string,
+  appLang: 'hi' | 'en' = 'hi'
+): ParsedOcrBillResult {
   const raw = String(rawText || '');
   const lines = raw
     .split(/\r?\n/)
@@ -343,8 +347,10 @@ export function parseOcrBillText(rawText: string): ParsedOcrBillResult {
         ? Number((amount / effQty).toFixed(2))
         : Number(amount.toFixed(2));
 
+    const normalizedName = normalizeItemName(name, appLang) || name;
+
     items.push({
-      name,
+      name: normalizedName,
       quantity: finalQty,
       unit: finalUnit,
       rate: finalRate,

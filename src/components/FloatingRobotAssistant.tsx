@@ -59,6 +59,10 @@ import { useSharedVoiceController } from '../hooks/useSharedVoiceController';
 import {
   downloadOfflineVoiceModel,
   openAndroidVoiceSettings,
+  OFFLINE_NO_SPEECH_MATCH_HI,
+  OFFLINE_NO_SPEECH_MATCH_EN,
+  OFFLINE_VOICE_PACK_GUIDANCE_HI,
+  OFFLINE_VOICE_PACK_GUIDANCE_EN,
 } from '../utils/voiceInput';
 
 interface FloatingRobotAssistantProps {
@@ -166,7 +170,11 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     isStarting,
     isListening,
     voiceError,
+    voiceErrorCode,
     offlinePackNeeded,
+    rmsLevel,
+    offlineSupport,
+    refreshOfflineSupport,
     setVoiceError,
     setOfflinePackNeeded,
     startVoice,
@@ -203,8 +211,8 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setOfflinePackNotice(
         lang === 'hi'
-          ? 'पैक डाउनलोड करने के लिए पहले 1 मिनट के लिए इंटरनेट / Wi-Fi चालू करें, फिर यह बटन दबाएं।'
-          : 'Turn on internet / Wi-Fi briefly, then tap Download Pack again.'
+          ? 'पैक डाउनलोड करने के लिए पहले 1 मिनट के लिए इंटरनेट या Wi-Fi चालू करें, फिर यह बटन दबाएं।'
+          : 'Turn on internet or Wi-Fi briefly, then tap Download again.'
       );
       return;
     }
@@ -212,14 +220,17 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
     if (res.ok) {
       setOfflinePackNotice(
         lang === 'hi'
-          ? 'हिंदी ऑफलाइन पैक डाउनलोड शुरू हो गया — पूरा होने पर नेट बंद करके टेस्ट करें।'
-          : 'Hindi offline voice pack download started — test offline once complete.'
+          ? 'हिंदी ऑफलाइन पैक डाउनलोड शुरू हो गया — पूरा होने पर नेट बंद करके आज़माएं।'
+          : 'Hindi offline voice pack download started — try offline once complete.'
       );
+      setTimeout(() => {
+        void refreshOfflineSupport();
+      }, 5000);
     } else {
       setOfflinePackNotice(
         res.message ||
           (lang === 'hi'
-            ? 'पैकेज डाउनलोड शुरू नहीं हो सका — सेटिंग खोलकर डाउनलोड करें।'
+            ? 'डाउनलोड शुरू नहीं हो सका — सेटिंग खोलकर जोड़ें।'
             : 'Could not start download — open Voice Settings instead.')
       );
     }
@@ -233,7 +244,10 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
   );
 
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
+    const onOnline = () => {
+      setIsOnline(true);
+      setOfflinePackNotice(null);
+    };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -1659,7 +1673,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
                       <span className="text-[11px] font-bold text-amber-900 truncate">
-                        माइक शुरू हो रहा है... / Starting...
+                        {lang === 'hi' ? 'माइक शुरू हो रहा है...' : 'Starting microphone...'}
                       </span>
                     </div>
                     <button
@@ -1670,7 +1684,7 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       }}
                       className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-bold shrink-0 cursor-pointer"
                     >
-                      Cancel
+                      {lang === 'hi' ? 'रद्द करें' : 'Cancel'}
                     </button>
                   </div>
                 )}
@@ -1681,7 +1695,24 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                     className="px-3 py-1.5 border-t border-rose-200 bg-rose-50 flex items-center justify-between gap-2 shrink-0"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping shrink-0" />
+                      {/* Live mic RMS audio equalizer bars */}
+                      <div
+                        data-testid="voice-rms-bars"
+                        aria-hidden="true"
+                        className="flex items-end gap-[2px] h-4 w-4 shrink-0"
+                      >
+                        {[0.45, 0.9, 1.0, 0.6].map((factor, idx) => {
+                          const lvl = Math.max(0.2, Math.min(1, rmsLevel * factor + (rmsLevel === 0 ? 0.12 : 0.18)));
+                          const px = Math.round(4 + lvl * 11);
+                          return (
+                            <span
+                              key={idx}
+                              className="w-[3px] rounded-full bg-rose-600 transition-all duration-100"
+                              style={{ height: `${px}px` }}
+                            />
+                          );
+                        })}
+                      </div>
                       <span className="text-[11px] font-bold text-rose-900 truncate">
                         {question.trim()
                           ? lang === 'hi'
@@ -1696,81 +1727,105 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                       type="button"
                       data-testid="voice-stop-pill-btn"
                       onClick={handleToggleMic}
-                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold animate-pulse shrink-0 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
                     >
-                      ⏹️ Stop
+                      {lang === 'hi' ? '⏹️ रोकें' : '⏹️ Stop'}
                     </button>
                   </div>
                 )}
 
-                {voiceError && (
-                  <div
-                    data-testid="chat-voice-error-banner"
-                    role="alert"
-                    className="px-3 py-2 border-t border-rose-300 bg-rose-50 space-y-1.5 shrink-0 text-[11px] font-bold text-rose-800"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="flex-1 leading-snug break-words">{voiceError}</span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          data-testid="chat-voice-retry-btn"
-                          onClick={() => {
-                            setVoiceError(null);
-                            setOfflinePackNeeded(false);
-                            setOfflinePackNotice(null);
-                            void startVoice(voiceLang === 'en' ? 'en-IN' : 'hi-IN');
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          Retry
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVoiceError(null);
-                            setOfflinePackNeeded(false);
-                            setOfflinePackNotice(null);
-                          }}
-                          aria-label="Dismiss voice error"
-                          className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
-                        >
-                          ✕
-                        </button>
+                {voiceError && (() => {
+                  const isNoMatchOrTimeout = voiceErrorCode === 7 || voiceErrorCode === 6;
+                  const isPackMissingCode =
+                    voiceErrorCode === 12 ||
+                    voiceErrorCode === 13 ||
+                    voiceErrorCode === 1 ||
+                    voiceErrorCode === 2;
+                  const hiInstalled = Boolean(offlineSupport?.hiInstalled);
+                  const shouldShowDownload =
+                    isPackMissingCode ||
+                    (offlinePackNeeded && (!hiInstalled || !isNoMatchOrTimeout));
+                  const unifiedBannerMsg = isNoMatchOrTimeout
+                    ? lang === 'hi'
+                      ? OFFLINE_NO_SPEECH_MATCH_HI
+                      : OFFLINE_NO_SPEECH_MATCH_EN
+                    : isPackMissingCode
+                    ? lang === 'hi'
+                      ? OFFLINE_VOICE_PACK_GUIDANCE_HI
+                      : OFFLINE_VOICE_PACK_GUIDANCE_EN
+                    : voiceError;
+
+                  return (
+                    <div
+                      data-testid="chat-voice-error-banner"
+                      role="alert"
+                      className="px-3 py-2 border-t border-rose-300 bg-rose-50 space-y-1.5 shrink-0 text-[11px] font-bold text-rose-800"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="flex-1 leading-snug break-words">{unifiedBannerMsg}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="chat-voice-retry-btn"
+                            onClick={() => {
+                              setVoiceError(null);
+                              setOfflinePackNeeded(false);
+                              setOfflinePackNotice(null);
+                              void startVoice(voiceLang === 'en' ? 'en-IN' : 'hi-IN');
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            {lang === 'hi' ? 'फिर कोशिश करें' : 'Retry'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVoiceError(null);
+                              setOfflinePackNeeded(false);
+                              setOfflinePackNotice(null);
+                            }}
+                            aria-label={lang === 'hi' ? 'एरर बंद करें' : 'Dismiss voice error'}
+                            className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
                       </div>
+
+                      {shouldShowDownload && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            data-testid="download-offline-pack-btn"
+                            onClick={() => void handleDownloadOfflinePack()}
+                            className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            {lang === 'hi'
+                              ? '⬇️ हिंदी पैक डाउनलोड करें'
+                              : '⬇️ Download Hindi Pack'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="open-voice-settings-btn"
+                            onClick={() => void openAndroidVoiceSettings()}
+                            className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            {lang === 'hi' ? '⚙️ सेटिंग खोलें' : '⚙️ Voice Settings'}
+                          </button>
+                        </div>
+                      )}
+
+                      {offlinePackNotice && (
+                        <p
+                          data-testid="offline-pack-notice"
+                          className="text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-md px-2 py-1 leading-snug"
+                        >
+                          {offlinePackNotice}
+                        </p>
+                      )}
                     </div>
-
-                    {offlinePackNeeded && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <button
-                          type="button"
-                          data-testid="download-offline-pack-btn"
-                          onClick={() => void handleDownloadOfflinePack()}
-                          className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          ⬇️ हिंदी पैक डाउनलोड करें
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="open-voice-settings-btn"
-                          onClick={() => void openAndroidVoiceSettings()}
-                          className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[10px] font-bold cursor-pointer"
-                        >
-                          ⚙️ सेटिंग खोलें
-                        </button>
-                      </div>
-                    )}
-
-                    {offlinePackNotice && (
-                      <p
-                        data-testid="offline-pack-notice"
-                        className="text-[10px] font-semibold text-amber-900 bg-amber-100 border border-amber-300 rounded-md px-2 py-1 leading-snug"
-                      >
-                        {offlinePackNotice}
-                      </p>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Quick-Tap Pills */}
                 <div className="px-2.5 py-1.5 border-t border-slate-100 bg-white flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">

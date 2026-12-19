@@ -246,7 +246,7 @@ test('Layer 1 instant simple entry logs Cash & UPI directly and falls back on co
     now,
   });
   assert.equal(upiEntry.handled, true);
-  assert.equal(upiEntry.reply, '✅ ₹50 chai (UPI) जुड़ गया');
+  assert.equal(upiEntry.reply, '✅ ₹50 चाय (UPI) जुड़ गया');
   assert.equal(upiEntry.action?.payload?.paymentMode, 'UPI');
 
   // Complex analytical & settlement queries must pass through to Layer 2 (handled: false)
@@ -1302,14 +1302,14 @@ test('voiceInput uses 2-stage native strategy (popup:false -> popup:true fallbac
 });
 
 test('parseLocalShopEntry handles all 12 mandatory Marwari, Hindi, Hinglish, English & STT-glitch cases', () => {
-  // 1. "5o kilo sakar 100 rupees" -> 50 kg sakar, ₹100
+  // 1. "5o kilo sakar 100 rupees" -> 50 kg शक्कर, ₹100
   const c1 = parseLocalShopEntry('5o kilo sakar 100 rupees');
   assert.equal(c1.status, 'valid');
   if (c1.status === 'valid') {
     assert.equal(c1.quantity, 50);
     assert.equal(c1.unit, 'kg');
     assert.equal(c1.amount, 100);
-    assert.equal(c1.itemName?.toLowerCase(), 'sakar');
+    assert.equal(c1.itemName, 'शक्कर');
   }
 
   // 2. "डेट पाव शक्कर ₹300" -> 375 gm शक्कर, ₹300

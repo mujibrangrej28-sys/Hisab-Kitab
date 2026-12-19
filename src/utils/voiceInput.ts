@@ -20,14 +20,27 @@ export interface NativeSpeechRecognitionPlugin {
   removeAllListeners?(): Promise<void>;
 }
 
+export interface OfflineSupportInfo {
+  onDeviceAvailable: boolean;
+  installedLanguages: string[];
+  supportedLanguages: string[];
+  hiInstalled: boolean;
+  enInstalled: boolean;
+}
+
 export interface OfflineSpeechNativePlugin {
-  startListening(options: { language?: string; preferOffline?: boolean }): Promise<void>;
+  startListening(options: {
+    language?: string;
+    fallbackLanguage?: string;
+    preferOffline?: boolean;
+  }): Promise<void>;
   stopListening(): Promise<void>;
   cancelListening(): Promise<void>;
-  downloadOfflineModel(options: { language?: string }): Promise<{ started?: boolean; method?: string } | void>;
+  checkOfflineSupport(): Promise<OfflineSupportInfo>;
+  downloadOfflineModel(options: { language?: string }): Promise<{ started?: boolean; triggered?: boolean; openedSettings?: boolean; method?: string } | void>;
   openVoiceSettings(): Promise<void>;
   addListener(
-    eventName: 'listeningState' | 'partialResults' | 'finalResults' | 'speechError',
+    eventName: 'listeningState' | 'partialResults' | 'finalResults' | 'speechError' | 'rmsLevel',
     listenerFunc: (data: any) => void
   ): Promise<{ remove: () => Promise<void> }>;
   removeAllListeners?(): Promise<void>;
@@ -45,6 +58,7 @@ export interface VoiceListenOptions {
   onStarting?: () => void;
   onStart?: () => void;
   onPartialResult?: (partialTranscript: string) => void;
+  onRmsChange?: (rmsDb: number) => void;
   onResult: (transcript: string) => void;
   onError?: (err: string, meta?: VoiceErrorMeta) => void;
   onFallbackToKeyboard?: () => void;
@@ -66,6 +80,8 @@ const DEFAULT_OFFLINE_ZERO_PARTIAL_TIMEOUT_MS = 7000;
 let testNativePlatformOverride: boolean | null = null;
 let testNativePluginOverride: NativeSpeechRecognitionPlugin | null = null;
 let testOfflinePluginOverride: OfflineSpeechNativePlugin | null = null;
+let testOfflineSupportOverride: OfflineSupportInfo | null = null;
+let lastKnownOfflineSupport: OfflineSupportInfo | null = null;
 let activeSessionToken = 0;
 let isStartingNativeLock = false;
 let activeCancelHandler: (() => void) | null = null;
@@ -85,13 +101,44 @@ export function cancelActiveVoiceRecognition(): void {
 }
 
 const CLEANUP_TIMEOUT_MS = 500;
-const MIC_PERMISSION_DENIED_MSG =
-  'माइक की अनुमति बंद है — Settings > Apps > Hisab Kitab > Permissions में Microphone Allow करें';
+const MIC_PERMISSION_DENIED_MSG_HI =
+  'माइक की अनुमति बंद है — Settings > Apps > Hisab Kitab > Permissions में Microphone चालू करें।';
+const MIC_PERMISSION_DENIED_MSG_EN =
+  'Microphone permission is off — allow Microphone in Settings > Apps > Hisab Kitab > Permissions.';
+const MIC_PERMISSION_DENIED_MSG = MIC_PERMISSION_DENIED_MSG_HI;
 const STAGE2_POPUP_PROMPT = 'बोलिए... (जैसे: 2 किलो आलू 60 रुपये)';
 export const OFFLINE_VOICE_PACK_GUIDANCE_HI =
   "ऑफलाइन माइक के लिए फोन में 'Hindi (भारत)' ऑफलाइन पैक डाउनलोड होना ज़रूरी है (1 बार नेट चालू करके डाउनलोड करें) — या नीचे टाइप करें।";
 export const OFFLINE_VOICE_PACK_GUIDANCE_EN =
-  "For offline voice, download the 'Hindi (India)' offline pack once while online (or type below).";
+  "To use offline voice, download the 'Hindi (India)' offline pack once while online — or type below.";
+export const OFFLINE_NO_SPEECH_MATCH_HI =
+  'आवाज़ साफ़ नहीं सुनी गई — माइक के पास थोड़ा ज़ोर से बोलें या नीचे टाइप करें।';
+export const OFFLINE_NO_SPEECH_MATCH_EN =
+  "Couldn't catch your voice — speak a bit louder or type below.";
+
+export function getOfflineVoiceErrorPayload(
+  code: number,
+  language = 'hi-IN',
+  hiInstalled = false
+): { message: string; offlinePackNeeded: boolean } {
+  const isEn = language.toLowerCase().startsWith('en');
+  if (code === 7 || code === 6) {
+    return {
+      message: isEn ? OFFLINE_NO_SPEECH_MATCH_EN : OFFLINE_NO_SPEECH_MATCH_HI,
+      offlinePackNeeded: !hiInstalled,
+    };
+  }
+  if (code === 12 || code === 13 || code === 1 || code === 2) {
+    return {
+      message: isEn ? OFFLINE_VOICE_PACK_GUIDANCE_EN : OFFLINE_VOICE_PACK_GUIDANCE_HI,
+      offlinePackNeeded: true,
+    };
+  }
+  return {
+    message: isEn ? OFFLINE_NO_SPEECH_MATCH_EN : OFFLINE_NO_SPEECH_MATCH_HI,
+    offlinePackNeeded: !hiInstalled,
+  };
+}
 
 export function isOfflineSpeechErrorMessage(rawMessage: string): boolean {
   const m = String(rawMessage || '').toLowerCase();
@@ -123,24 +170,77 @@ export function isNativeOfflineSpeechAvailable(): boolean {
   }
 }
 
+export async function checkOfflineSpeechSupport(): Promise<OfflineSupportInfo> {
+  if (testOfflineSupportOverride) {
+    lastKnownOfflineSupport = testOfflineSupportOverride;
+    return testOfflineSupportOverride;
+  }
+  const fallback: OfflineSupportInfo = {
+    onDeviceAvailable: false,
+    installedLanguages: [],
+    supportedLanguages: [],
+    hiInstalled: false,
+    enInstalled: false,
+  };
+  if (!isNativeOfflineSpeechAvailable() && !testOfflinePluginOverride) {
+    lastKnownOfflineSupport = fallback;
+    return fallback;
+  }
+  try {
+    const plugin = getOfflineSpeechPlugin();
+    if (typeof plugin.checkOfflineSupport !== 'function') {
+      lastKnownOfflineSupport = fallback;
+      return fallback;
+    }
+    const info = await plugin.checkOfflineSupport();
+    const normalized: OfflineSupportInfo = {
+      onDeviceAvailable: Boolean(info?.onDeviceAvailable),
+      installedLanguages: Array.isArray(info?.installedLanguages) ? info.installedLanguages : [],
+      supportedLanguages: Array.isArray(info?.supportedLanguages) ? info.supportedLanguages : [],
+      hiInstalled: Boolean(info?.hiInstalled),
+      enInstalled: Boolean(info?.enInstalled),
+    };
+    lastKnownOfflineSupport = normalized;
+    return normalized;
+  } catch {
+    lastKnownOfflineSupport = fallback;
+    return fallback;
+  }
+}
+
+export function getLastKnownOfflineSupport(): OfflineSupportInfo | null {
+  return testOfflineSupportOverride || lastKnownOfflineSupport;
+}
+
 export async function downloadOfflineVoiceModel(
   language = 'hi-IN'
-): Promise<{ ok: boolean; method?: string; message?: string }> {
+): Promise<{ ok: boolean; triggered?: boolean; openedSettings?: boolean; method?: string; message?: string }> {
+  const isEn = language.toLowerCase().startsWith('en');
   if (!isNativeOfflineSpeechAvailable()) {
     return {
       ok: false,
-      message: language.toLowerCase().startsWith('en')
+      message: isEn
         ? 'Offline Hindi pack download works inside the Android APK app.'
         : 'ऑफलाइन हिंदी पैक डाउनलोड Android APK ऐप में काम करता है।',
     };
   }
   try {
     const res = await OfflineSpeech.downloadOfflineModel({ language });
-    return { ok: true, method: res?.method };
+    return {
+      ok: true,
+      triggered: res?.triggered,
+      openedSettings: res?.openedSettings,
+      method: res?.method,
+    };
   } catch (err) {
     return {
       ok: false,
-      message: extractErrorMessage(err, 'Could not start offline voice pack download.'),
+      message: extractErrorMessage(
+        err,
+        isEn
+          ? 'Could not start offline voice pack download.'
+          : 'ऑफलाइन पैक डाउनलोड शुरू नहीं हो सका।'
+      ),
     };
   }
 }
@@ -207,6 +307,7 @@ export function setVoiceInputOverridesForTest(overrides: {
   isNative?: boolean | null;
   nativePlugin?: NativeSpeechRecognitionPlugin | null;
   offlinePlugin?: OfflineSpeechNativePlugin | null;
+  offlineSupport?: OfflineSupportInfo | null;
 }): void {
   if (overrides.isNative !== undefined) {
     testNativePlatformOverride = overrides.isNative;
@@ -217,12 +318,18 @@ export function setVoiceInputOverridesForTest(overrides: {
   if (overrides.offlinePlugin !== undefined) {
     testOfflinePluginOverride = overrides.offlinePlugin;
   }
+  if (overrides.offlineSupport !== undefined) {
+    testOfflineSupportOverride = overrides.offlineSupport;
+    lastKnownOfflineSupport = overrides.offlineSupport;
+  }
 }
 
 export function resetVoiceInputForTest(): void {
   testNativePlatformOverride = null;
   testNativePluginOverride = null;
   testOfflinePluginOverride = null;
+  testOfflineSupportOverride = null;
+  lastKnownOfflineSupport = null;
   isStartingNativeLock = false;
   activeCancelHandler = null;
   activeSessionToken += 1;
@@ -233,7 +340,8 @@ export function resetVoiceInputForTest(): void {
  * - Native Android:
  *   1. Immediately signals `onStarting` and ALWAYS checks/requests RECORD_AUDIO permission first.
  *   2. Offline (`navigator.onLine === false`): routes to pure-native `OfflineSpeech` plugin with
- *      a 7s zero-partial timeout that surfaces one-tap Hindi pack download/settings guidance.
+ *      session-safe multi-tier fallback (on-device hi-IN -> standard hi-IN -> en-IN), throttled
+ *      `rmsLevel` live mic levels, and accurate `checkOfflineSupport()` error messaging.
  *   3. Online: keeps the proven 2-stage `@capacitor-community/speech-recognition` flow intact.
  * - Cancel semantics: `cancelActiveVoiceRecognition()` immediately aborts hardware/listeners and
  *   discards partial audio so stray noise is never submitted when the user taps the text box.
@@ -244,6 +352,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     onStarting,
     onStart,
     onPartialResult,
+    onRmsChange,
     onResult,
     onError,
     onFallbackToKeyboard,
@@ -447,10 +556,25 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
           await withTimeout(Promise.resolve().then(() => offlinePlugin.removeAllListeners!()), CLEANUP_TIMEOUT_MS);
         }
 
+        // Refresh support info quickly (bounded) so error 7 knows whether Hindi pack is installed
+        const supportInfo =
+          getLastKnownOfflineSupport() ||
+          (await Promise.race([
+            checkOfflineSpeechSupport(),
+            new Promise<OfflineSupportInfo | null>((resolve) =>
+              setTimeout(() => resolve(null), 600)
+            ),
+          ]));
+        const hiInstalled = Boolean(supportInfo?.hiInstalled);
+        const isEn = language.toLowerCase().startsWith('en');
+        const permDeniedMsg = isEn ? MIC_PERMISSION_DENIED_MSG_EN : MIC_PERMISSION_DENIED_MSG_HI;
+        const extractBestText = (data: { matches?: string[]; text?: string } | undefined): string => {
+          const fromMatches = data?.matches?.[0]?.trim() || '';
+          if (fromMatches) return fromMatches;
+          return typeof data?.text === 'string' ? data.text.trim() : '';
+        };
+
         let gotAnyPartial = false;
-        const offlinePackGuidance = language.toLowerCase().startsWith('en')
-          ? OFFLINE_VOICE_PACK_GUIDANCE_EN
-          : OFFLINE_VOICE_PACK_GUIDANCE_HI;
 
         const armZeroPartialTimeout = () => {
           if (zeroPartialTimer) clearTimeout(zeroPartialTimer);
@@ -465,7 +589,15 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
               } catch {
                 // ignore
               }
-              onError?.(offlinePackGuidance, { offlinePackNeeded: true, code: 13 });
+              const errPayload = getOfflineVoiceErrorPayload(
+                hiInstalled ? 7 : 13,
+                language,
+                hiInstalled
+              );
+              onError?.(errPayload.message, {
+                offlinePackNeeded: errPayload.offlinePackNeeded,
+                code: hiInstalled ? 7 : 13,
+              });
               onFallbackToKeyboard?.();
               onEnd?.();
             }
@@ -483,31 +615,46 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         });
         listenerHandles.push(stateSub);
 
-        const partialSub = await offlinePlugin.addListener('partialResults', (data: { matches?: string[] }) => {
+        const rmsSub = await offlinePlugin.addListener('rmsLevel', (data: { rms?: number }) => {
           if (isStale() || cancelledByUser) return;
-          const partial = data?.matches?.[0]?.trim() || '';
-          if (partial) {
-            gotAnyPartial = true;
-            if (zeroPartialTimer) {
-              clearTimeout(zeroPartialTimer);
-              zeroPartialTimer = null;
-            }
-            latestTranscript = partial;
-            onPartialResult?.(partial);
-            resetInactivityWatchdog();
+          const val = Number(data?.rms ?? 0);
+          if (Number.isFinite(val)) {
+            onRmsChange?.(val);
           }
         });
+        listenerHandles.push(rmsSub);
+
+        const partialSub = await offlinePlugin.addListener(
+          'partialResults',
+          (data: { matches?: string[]; text?: string }) => {
+            if (isStale() || cancelledByUser) return;
+            const partial = extractBestText(data);
+            if (partial) {
+              gotAnyPartial = true;
+              if (zeroPartialTimer) {
+                clearTimeout(zeroPartialTimer);
+                zeroPartialTimer = null;
+              }
+              latestTranscript = partial;
+              onPartialResult?.(partial);
+              resetInactivityWatchdog();
+            }
+          }
+        );
         listenerHandles.push(partialSub);
 
-        const finalSub = await offlinePlugin.addListener('finalResults', (data: { matches?: string[] }) => {
-          if (isStale() || cancelledByUser) return;
-          const best = data?.matches?.[0]?.trim() || latestTranscript;
-          if (best) {
-            gotAnyPartial = true;
-            latestTranscript = best;
+        const finalSub = await offlinePlugin.addListener(
+          'finalResults',
+          (data: { matches?: string[]; text?: string }) => {
+            if (isStale() || cancelledByUser) return;
+            const best = extractBestText(data) || latestTranscript;
+            if (best) {
+              gotAnyPartial = true;
+              latestTranscript = best;
+            }
+            finalize(best);
           }
-          finalize(best);
-        });
+        );
         listenerHandles.push(finalSub);
 
         const errSub = await offlinePlugin.addListener(
@@ -525,17 +672,16 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
             activeCancelHandler = null;
             cleanupListeners();
 
-            const isPermErr = /permission/i.test(rawMsg);
-            const isPackErr = code === 1 || code === 2 || code === 12 || code === 13 || /language|offline|network/i.test(rawMsg);
-            if (isPermErr) {
-              onError?.(MIC_PERMISSION_DENIED_MSG);
-            } else if (isPackErr) {
-              onError?.(offlinePackGuidance, { offlinePackNeeded: true, code });
+            if (/permission/i.test(rawMsg) || code === 9) {
+              onError?.(permDeniedMsg, { offlinePackNeeded: false, code: 9 });
             } else {
-              onError?.(
-                rawMsg || offlinePackGuidance,
-                { offlinePackNeeded: code === 6 || code === 7, code }
-              );
+              const effectiveHiInstalled =
+                getLastKnownOfflineSupport()?.hiInstalled ?? hiInstalled;
+              const errPayload = getOfflineVoiceErrorPayload(code, language, effectiveHiInstalled);
+              onError?.(errPayload.message, {
+                offlinePackNeeded: errPayload.offlinePackNeeded,
+                code,
+              });
             }
             onFallbackToKeyboard?.();
             onEnd?.();
@@ -543,7 +689,8 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         );
         listenerHandles.push(errSub);
 
-        await offlinePlugin.startListening({ language, preferOffline: true });
+        const fallbackLanguage = isEn ? 'hi-IN' : 'en-IN';
+        await offlinePlugin.startListening({ language, fallbackLanguage, preferOffline: true });
         if (isStale()) {
           cleanupListeners();
           return () => {};

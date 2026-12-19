@@ -55,9 +55,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionSupport;
+import android.speech.RecognitionSupportCallback;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -65,6 +68,11 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(
     name = "OfflineSpeech",
@@ -73,11 +81,18 @@ import java.util.ArrayList;
     }
 )
 public class OfflineSpeechPlugin extends Plugin {
+    private static final long RETRY_RELEASE_DELAY_MS = 150L;
+    private static final long RMS_THROTTLE_MS = 140L;
+    private static final long SUPPORT_CHECK_TIMEOUT_MS = 3000L;
+
     private SpeechRecognizer activeRecognizer = null;
     private boolean isCancelledByUser = false;
-    private boolean hasRetriedFallback = false;
-    private boolean usingOnDeviceRecognizer = false;
-    private String currentLanguage = "hi-IN";
+    private boolean hasCapturedPartial = false;
+    private int activeSessionId = 0;
+    private int fallbackStage = 0; // 0 = onDevice(primary), 1 = standard+preferOffline(primary), 2 = standard+preferOffline(fallbackLang)
+    private long lastRmsEmitTimeMs = 0L;
+    private String primaryLanguage = "hi-IN";
+    private String fallbackLanguage = "en-IN";
     private boolean currentPreferOffline = true;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -86,6 +101,7 @@ public class OfflineSpeechPlugin extends Plugin {
         super.handleOnDestroy();
         runOnUi(() -> {
             isCancelledByUser = true;
+            activeSessionId += 1;
             destroyActiveRecognizer();
         });
     }
@@ -110,14 +126,17 @@ public class OfflineSpeechPlugin extends Plugin {
         }
     }
 
-    private Intent buildRecognitionIntent(String language, boolean preferOffline) {
+    private Intent buildRecognitionIntent(String targetLang, boolean preferOffline) {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLang);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2800L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
         if (preferOffline) {
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         }
@@ -166,10 +185,83 @@ public class OfflineSpeechPlugin extends Plugin {
         notifyListeners("speechError", obj);
     }
 
-    private void startRecognizerInternal(boolean useOnDevice) {
+    private void emitMatchesEvent(String eventName, String best, ArrayList<String> allMatches) {
+        JSObject payload = new JSObject();
+        payload.put("text", best);
+        JSArray arr = new JSArray();
+        if (allMatches != null && !allMatches.isEmpty()) {
+            for (String m : allMatches) {
+                if (m != null && !m.trim().isEmpty()) {
+                    arr.put(m.trim());
+                }
+            }
+        } else if (!best.isEmpty()) {
+            arr.put(best);
+        }
+        payload.put("matches", arr);
+        notifyListeners(eventName, payload);
+    }
+
+    private void scheduleStageFallback(final int mySessionId, final int nextStage, final boolean useOnDevice, final String targetLang) {
+        destroyActiveRecognizer();
+        mainHandler.postDelayed(() -> {
+            if (mySessionId != activeSessionId || isCancelledByUser) {
+                return;
+            }
+            fallbackStage = nextStage;
+            startRecognizerStage(mySessionId, useOnDevice, targetLang);
+        }, RETRY_RELEASE_DELAY_MS);
+    }
+
+    private void handleStageFailure(final int mySessionId, final int errorCode, final String errorMessage) {
+        if (mySessionId != activeSessionId || isCancelledByUser) {
+            return;
+        }
+
+        // Only advance fallback stages when zero partial words were captured and offline preference is active
+        if (currentPreferOffline && !hasCapturedPartial) {
+            boolean canAdvanceFromStage0 =
+                errorCode == 12 ||
+                errorCode == 13 ||
+                errorCode == SpeechRecognizer.ERROR_CLIENT ||
+                errorCode == SpeechRecognizer.ERROR_NETWORK ||
+                errorCode == SpeechRecognizer.ERROR_NO_MATCH;
+
+            if (fallbackStage == 0 && canAdvanceFromStage0) {
+                // Stage 0 -> Stage 1: standard recognizer with EXTRA_PREFER_OFFLINE + primary language
+                scheduleStageFallback(mySessionId, 1, false, primaryLanguage);
+                return;
+            }
+
+            boolean canAdvanceFromStage1 =
+                errorCode == 12 ||
+                errorCode == 13 ||
+                errorCode == SpeechRecognizer.ERROR_NO_MATCH;
+
+            boolean hasDifferentFallbackLang =
+                fallbackLanguage != null &&
+                !fallbackLanguage.trim().isEmpty() &&
+                !fallbackLanguage.equalsIgnoreCase(primaryLanguage);
+
+            if (fallbackStage == 1 && canAdvanceFromStage1 && hasDifferentFallbackLang) {
+                // Stage 1 -> Stage 2: standard recognizer with EXTRA_PREFER_OFFLINE + fallbackLanguage (en-IN)
+                scheduleStageFallback(mySessionId, 2, false, fallbackLanguage);
+                return;
+            }
+        }
+
+        destroyActiveRecognizer();
+        emitSpeechError(errorCode, errorMessage != null ? errorMessage : readableErrorReason(errorCode));
+        emitState("stopped");
+    }
+
+    private void startRecognizerStage(final int mySessionId, final boolean useOnDevice, final String targetLang) {
+        if (mySessionId != activeSessionId || isCancelledByUser) {
+            return;
+        }
+
         Context context = getContext();
         destroyActiveRecognizer();
-        usingOnDeviceRecognizer = useOnDevice;
 
         SpeechRecognizer recognizer;
         try {
@@ -179,9 +271,8 @@ public class OfflineSpeechPlugin extends Plugin {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(context);
             }
         } catch (Throwable t) {
-            if (useOnDevice && !hasRetriedFallback && currentPreferOffline && !isCancelledByUser) {
-                hasRetriedFallback = true;
-                startRecognizerInternal(false);
+            if (useOnDevice && fallbackStage == 0 && currentPreferOffline && !isCancelledByUser) {
+                scheduleStageFallback(mySessionId, 1, false, primaryLanguage);
                 return;
             }
             emitSpeechError(SpeechRecognizer.ERROR_CLIENT, "Could not create recognizer: " + t.getMessage());
@@ -193,7 +284,7 @@ public class OfflineSpeechPlugin extends Plugin {
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override
             public void onReadyForSpeech(Bundle params) {
-                if (isCancelledByUser) return;
+                if (mySessionId != activeSessionId || isCancelledByUser) return;
                 emitState("started");
             }
 
@@ -201,7 +292,15 @@ public class OfflineSpeechPlugin extends Plugin {
             public void onBeginningOfSpeech() {}
 
             @Override
-            public void onRmsChanged(float rmsdB) {}
+            public void onRmsChanged(float rmsdB) {
+                if (mySessionId != activeSessionId || isCancelledByUser) return;
+                long now = System.currentTimeMillis();
+                if (now - lastRmsEmitTimeMs < RMS_THROTTLE_MS) return;
+                lastRmsEmitTimeMs = now;
+                JSObject payload = new JSObject();
+                payload.put("rms", rmsdB);
+                notifyListeners("rmsLevel", payload);
+            }
 
             @Override
             public void onBufferReceived(byte[] buffer) {}
@@ -211,32 +310,13 @@ public class OfflineSpeechPlugin extends Plugin {
 
             @Override
             public void onError(int error) {
-                if (isCancelledByUser) {
-                    return;
-                }
-
-                // Cancel-safe single fallback retry from On-Device to standard recognizer with EXTRA_PREFER_OFFLINE
-                boolean retryableOfflineError =
-                    error == 12 ||
-                    error == 13 ||
-                    error == SpeechRecognizer.ERROR_CLIENT ||
-                    error == SpeechRecognizer.ERROR_NETWORK;
-
-                if (!hasRetriedFallback && currentPreferOffline && usingOnDeviceRecognizer && retryableOfflineError) {
-                    hasRetriedFallback = true;
-                    destroyActiveRecognizer();
-                    startRecognizerInternal(false);
-                    return;
-                }
-
-                destroyActiveRecognizer();
-                emitSpeechError(error, readableErrorReason(error));
-                emitState("stopped");
+                if (mySessionId != activeSessionId || isCancelledByUser) return;
+                handleStageFailure(mySessionId, error, readableErrorReason(error));
             }
 
             @Override
             public void onResults(Bundle results) {
-                if (isCancelledByUser) {
+                if (mySessionId != activeSessionId || isCancelledByUser) {
                     destroyActiveRecognizer();
                     return;
                 }
@@ -247,15 +327,13 @@ public class OfflineSpeechPlugin extends Plugin {
                     ? matches.get(0).trim()
                     : "";
                 destroyActiveRecognizer();
-                JSObject payload = new JSObject();
-                payload.put("text", best);
-                notifyListeners("finalResults", payload);
+                emitMatchesEvent("finalResults", best, matches);
                 emitState("stopped");
             }
 
             @Override
             public void onPartialResults(Bundle partialResults) {
-                if (isCancelledByUser) return;
+                if (mySessionId != activeSessionId || isCancelledByUser) return;
                 ArrayList<String> matches = partialResults != null
                     ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
@@ -263,9 +341,8 @@ public class OfflineSpeechPlugin extends Plugin {
                     ? matches.get(0).trim()
                     : "";
                 if (!best.isEmpty()) {
-                    JSObject payload = new JSObject();
-                    payload.put("text", best);
-                    notifyListeners("partialResults", payload);
+                    hasCapturedPartial = true;
+                    emitMatchesEvent("partialResults", best, matches);
                 }
             }
 
@@ -273,19 +350,15 @@ public class OfflineSpeechPlugin extends Plugin {
             public void onEvent(int eventType, Bundle params) {}
         });
 
-        Intent intent = buildRecognitionIntent(currentLanguage, currentPreferOffline);
+        Intent intent = buildRecognitionIntent(targetLang, currentPreferOffline);
         try {
             recognizer.startListening(intent);
         } catch (Throwable t) {
-            if (useOnDevice && !hasRetriedFallback && currentPreferOffline && !isCancelledByUser) {
-                hasRetriedFallback = true;
+            if (mySessionId != activeSessionId || isCancelledByUser) {
                 destroyActiveRecognizer();
-                startRecognizerInternal(false);
                 return;
             }
-            destroyActiveRecognizer();
-            emitSpeechError(SpeechRecognizer.ERROR_CLIENT, "startListening failed: " + t.getMessage());
-            emitState("stopped");
+            handleStageFailure(mySessionId, SpeechRecognizer.ERROR_CLIENT, "startListening failed: " + t.getMessage());
         }
     }
 
@@ -299,12 +372,17 @@ public class OfflineSpeechPlugin extends Plugin {
         }
 
         final String language = call.getString("language", "hi-IN");
+        final String fbLang = call.getString("fallbackLanguage", "en-IN");
         final boolean preferOffline = call.getBoolean("preferOffline", true);
 
         runOnUi(() -> {
             isCancelledByUser = false;
-            hasRetriedFallback = false;
-            currentLanguage = (language != null && !language.trim().isEmpty()) ? language.trim() : "hi-IN";
+            hasCapturedPartial = false;
+            lastRmsEmitTimeMs = 0L;
+            final int mySessionId = ++activeSessionId;
+
+            primaryLanguage = (language != null && !language.trim().isEmpty()) ? language.trim() : "hi-IN";
+            fallbackLanguage = (fbLang != null && !fbLang.trim().isEmpty()) ? fbLang.trim() : "en-IN";
             currentPreferOffline = preferOffline;
 
             boolean canTryOnDevice =
@@ -312,7 +390,8 @@ public class OfflineSpeechPlugin extends Plugin {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
 
-            startRecognizerInternal(canTryOnDevice);
+            fallbackStage = canTryOnDevice ? 0 : 1;
+            startRecognizerStage(mySessionId, canTryOnDevice, primaryLanguage);
             call.resolve();
         });
     }
@@ -333,9 +412,150 @@ public class OfflineSpeechPlugin extends Plugin {
     public void cancelListening(PluginCall call) {
         runOnUi(() -> {
             isCancelledByUser = true;
+            activeSessionId += 1;
             destroyActiveRecognizer();
             emitState("stopped");
             call.resolve();
+        });
+    }
+
+    private boolean matchesLangPrefix(List<String> langs, String target) {
+        if (langs == null || target == null) return false;
+        String lowerTarget = target.toLowerCase(Locale.ROOT);
+        for (String item : langs) {
+            if (item == null) continue;
+            String norm = item.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+            if (lowerTarget.equals("hi")) {
+                if (norm.equals("hi") || norm.startsWith("hi-")) return true;
+            } else if (lowerTarget.equals("en")) {
+                if (norm.equals("en") || norm.startsWith("en-in") || norm.startsWith("en-us") || norm.startsWith("en-")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private JSArray toJSArray(List<String> list) {
+        JSArray arr = new JSArray();
+        if (list != null) {
+            for (String s : list) {
+                if (s != null) arr.put(s);
+            }
+        }
+        return arr;
+    }
+
+    @PluginMethod
+    public void checkOfflineSupport(PluginCall call) {
+        final Context context = getContext();
+        final boolean isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        final boolean onDeviceAvailable = isApi33Plus && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
+
+        if (!isApi33Plus || !onDeviceAvailable) {
+            JSObject res = new JSObject();
+            res.put("onDeviceAvailable", false);
+            res.put("installedLanguages", new JSArray());
+            res.put("supportedLanguages", new JSArray());
+            res.put("hiInstalled", false);
+            res.put("enInstalled", false);
+            call.resolve(res);
+            return;
+        }
+
+        final AtomicBoolean resolved = new AtomicBoolean(false);
+        final ExecutorService executor = Executors.newSingleThreadExecutor();
+        final SpeechRecognizer[] tempHolder = new SpeechRecognizer[1];
+
+        final Runnable cleanupTempOnUi = () -> runOnUi(() -> {
+            if (tempHolder[0] != null) {
+                try {
+                    tempHolder[0].destroy();
+                } catch (Throwable ignored) {}
+                tempHolder[0] = null;
+            }
+        });
+
+        final Runnable timeoutWatchdog = () -> {
+            if (resolved.compareAndSet(false, true)) {
+                cleanupTempOnUi.run();
+                executor.shutdown();
+                JSObject res = new JSObject();
+                res.put("onDeviceAvailable", true);
+                res.put("installedLanguages", new JSArray());
+                res.put("supportedLanguages", new JSArray());
+                res.put("hiInstalled", false);
+                res.put("enInstalled", false);
+                call.resolve(res);
+            }
+        };
+
+        mainHandler.postDelayed(timeoutWatchdog, SUPPORT_CHECK_TIMEOUT_MS);
+
+        runOnUi(() -> {
+            try {
+                final SpeechRecognizer tempRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
+                tempHolder[0] = tempRecognizer;
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.getPackageName());
+
+                tempRecognizer.checkRecognitionSupport(intent, executor, new RecognitionSupportCallback() {
+                    @Override
+                    public void onSupportResult(RecognitionSupport recognitionSupport) {
+                        if (resolved.compareAndSet(false, true)) {
+                            mainHandler.removeCallbacks(timeoutWatchdog);
+                            List<String> installed = recognitionSupport != null
+                                ? recognitionSupport.getInstalledOnDeviceLanguages()
+                                : new ArrayList<>();
+                            List<String> supported = recognitionSupport != null
+                                ? recognitionSupport.getSupportedOnDeviceLanguages()
+                                : new ArrayList<>();
+                            cleanupTempOnUi.run();
+                            executor.shutdown();
+
+                            JSObject res = new JSObject();
+                            res.put("onDeviceAvailable", true);
+                            res.put("installedLanguages", toJSArray(installed));
+                            res.put("supportedLanguages", toJSArray(supported));
+                            res.put("hiInstalled", matchesLangPrefix(installed, "hi"));
+                            res.put("enInstalled", matchesLangPrefix(installed, "en"));
+                            call.resolve(res);
+                        }
+                    }
+
+                    @Override
+                    public void onError(int error) {
+                        if (resolved.compareAndSet(false, true)) {
+                            mainHandler.removeCallbacks(timeoutWatchdog);
+                            cleanupTempOnUi.run();
+                            executor.shutdown();
+
+                            JSObject res = new JSObject();
+                            res.put("onDeviceAvailable", true);
+                            res.put("installedLanguages", new JSArray());
+                            res.put("supportedLanguages", new JSArray());
+                            res.put("hiInstalled", false);
+                            res.put("enInstalled", false);
+                            call.resolve(res);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+                if (resolved.compareAndSet(false, true)) {
+                    mainHandler.removeCallbacks(timeoutWatchdog);
+                    cleanupTempOnUi.run();
+                    executor.shutdown();
+
+                    JSObject res = new JSObject();
+                    res.put("onDeviceAvailable", false);
+                    res.put("installedLanguages", new JSArray());
+                    res.put("supportedLanguages", new JSArray());
+                    res.put("hiInstalled", false);
+                    res.put("enInstalled", false);
+                    call.resolve(res);
+                }
+            }
         });
     }
 
@@ -372,11 +592,11 @@ public class OfflineSpeechPlugin extends Plugin {
                         true
                     );
                     tempRecognizer.triggerModelDownload(intent);
-                    mainHandler.postDelayed(() -> {
+                    mainHandler.postDelayed(() -> runOnUi(() -> {
                         try {
                             tempRecognizer.destroy();
                         } catch (Throwable ignored) {}
-                    }, 4000);
+                    }), 4000);
 
                     JSObject res = new JSObject();
                     res.put("triggered", true);

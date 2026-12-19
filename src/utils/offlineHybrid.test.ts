@@ -185,10 +185,12 @@ test('1. parseOcrBillText extracts vendor, items, and grand total from English &
   assert.equal(enParsed.items.length, 3);
   assert.equal(enParsed.totalAmount, 370);
   assert.equal(enParsed.confidence, 'high');
-  assert.equal(enParsed.items[0].name, 'Atta');
+  assert.equal(enParsed.items[0].name, 'आटा');
   assert.equal(enParsed.items[0].quantity, 5);
   assert.equal(enParsed.items[0].unit, 'kg');
   assert.equal(enParsed.items[0].amount, 220);
+  assert.equal(enParsed.items[1].name, 'शक्कर');
+  assert.equal(enParsed.items[2].name, 'दूध');
 
   const hindiReceipt = [
     'गणेश जनरल स्टोर',
