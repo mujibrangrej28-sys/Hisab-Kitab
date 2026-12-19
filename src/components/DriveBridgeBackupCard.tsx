@@ -40,6 +40,7 @@ interface DriveBridgeBackupCardProps {
   onReleaseSyncLock?: () => void;
   onDataRestored: () => void;
   onSyncStateChanged: () => void;
+  onSyncNow?: (forceEmpty?: boolean) => Promise<void>;
 }
 
 function formatBackupTimestamp(isoOrNull: string | null | undefined, lang: Language): string {
@@ -67,6 +68,7 @@ export const DriveBridgeBackupCard: React.FC<DriveBridgeBackupCardProps> = ({
   onReleaseSyncLock,
   onDataRestored,
   onSyncStateChanged,
+  onSyncNow,
 }) => {
   const isHi = lang === 'hi';
 
@@ -249,6 +251,37 @@ export const DriveBridgeBackupCard: React.FC<DriveBridgeBackupCardProps> = ({
       // Fresh install with 0 entries — surface single actionable blocked_empty box
       setBlockedEmpty(true);
       setStatusNotice(null);
+      return;
+    }
+
+    if (onSyncNow && !forceEmpty) {
+      setConfirmOverwriteCloud(false);
+      setConfirmForceEmpty(false);
+      setIsBackingUp(true);
+      setStatusNotice(null);
+      try {
+        await onSyncNow(false);
+      } finally {
+        setIsBackingUp(false);
+        refreshLocalMeta();
+      }
+      const errAfter = getLastSyncError();
+      if (!errAfter) {
+        onSyncStateChanged();
+        setStatusNotice({
+          type: 'success',
+          text: isHi
+            ? 'Google Drive से 2-वे सिंक पूरा हुआ!'
+            : '2-way sync completed with Google Drive!',
+        });
+      } else if (isEmptyBackupBlockedError(errAfter)) {
+        setBlockedEmpty(true);
+        setLastError(errAfter);
+        onSyncStateChanged();
+      } else {
+        setLastError(errAfter);
+        onSyncStateChanged();
+      }
       return;
     }
 
@@ -596,11 +629,18 @@ export const DriveBridgeBackupCard: React.FC<DriveBridgeBackupCardProps> = ({
             )}
           </div>
 
-          {/* Auto-Backup Toggle */}
+          {/* Auto-Sync Toggle */}
           <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200">
-            <span className="text-xs font-bold text-slate-800">
-              Auto-Backup When Online (नेट आने पर ऑटो बैकअप)
-            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-800">
+                Auto-Sync Across Devices (सभी फोन में ऑटो-सिंक)
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {isHi
+                  ? 'ऐप खुला होने पर हर 45 सेकंड में अपने-आप सिंक'
+                  : 'Auto-syncs every 45s while app is open'}
+              </div>
+            </div>
             <button
               type="button"
               role="switch"
@@ -630,7 +670,13 @@ export const DriveBridgeBackupCard: React.FC<DriveBridgeBackupCardProps> = ({
                 }`}
               />
               <span className="whitespace-nowrap">
-                {isBackingUp || isSyncingExternal ? 'Backing Up...' : 'Back Up Now'}
+                {isBackingUp || isSyncingExternal
+                  ? isHi
+                    ? 'सिंक हो रहा...'
+                    : 'Syncing...'
+                  : isHi
+                  ? 'अभी सिंक करें'
+                  : 'Sync Now'}
               </span>
             </button>
 

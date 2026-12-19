@@ -60,6 +60,7 @@ import { SimpleModeView } from './components/SimpleModeView';
 import { RobotFace } from './components/RobotFace';
 import { ShopCalculatorModal } from './components/ShopCalculatorModal';
 import { MilkTrackerModal } from './components/MilkTrackerModal';
+import { StatementModal } from './components/StatementModal';
 import {
   type MilkTrackerData,
   loadMilkTrackerData,
@@ -96,10 +97,26 @@ import {
   computeDriveUiState,
   getBridgeAutoBackupDecision,
   recordRealMutation,
-  checkDriveStatus,
-  uploadToDrive,
+  clearDriveDirty,
+  setLastSyncError,
+  buildLocalSyncableState,
+  applyMergedStateToStorage,
+  fetchFromDriveResult,
+  sanitizeSyncablePayloadForCloud,
+  uploadPayloadToDrive,
   restoreFromDrive,
 } from './utils/driveBridgeBackup';
+import {
+  type SyncableAppState,
+  mergeCloudAndLocalState,
+  recordDeletedTombstone,
+  recordDeletedTombstones,
+  clearDeletedTombstone,
+  saveLedgerResetAt,
+  loadLastCloudUpdatedAt,
+  saveLastCloudUpdatedAt,
+  stampRecordUpdatedAt,
+} from './utils/multiDeviceSync';
 import {
   getVisibleFeatures,
   saveVisibleFeatures,
@@ -230,6 +247,7 @@ export default function App() {
   };
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [syncModalTab, setSyncModalTab] = useState<'GENERAL' | 'BACKUP' | 'DEVELOPER'>('GENERAL');
+  const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [isWidgetModalOpen, setIsWidgetModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -410,6 +428,10 @@ export default function App() {
         setIsManageSpacesOpen(false);
         return true;
       }
+      if (isStatementModalOpen) {
+        setIsStatementModalOpen(false);
+        return true;
+      }
       if (isSyncModalOpen) {
         setIsSyncModalOpen(false);
         return true;
@@ -478,6 +500,7 @@ export default function App() {
     isVoiceOverlayOpen,
     isQuickAddOpen,
     isManageSpacesOpen,
+    isStatementModalOpen,
     isSyncModalOpen,
     isSmsModalOpen,
     isOcrModalOpen,
@@ -501,42 +524,77 @@ export default function App() {
   // Customizable Space CRUD Handlers
   const handleAddWorkspace = (name: string) => {
     const created = LocalStorageDB.addWorkspace(name);
+    mutationVersionRef.current += 1;
     handleSelectWorkspace(created.id);
     setWorkspaces(LocalStorageDB.getWorkspaces());
   };
 
   const handleRenameWorkspace = (id: string, newName: string) => {
-    LocalStorageDB.renameWorkspace(id, newName);
+    const iso = new Date().toISOString();
+    const updated = LocalStorageDB.getWorkspaces().map((ws) =>
+      ws.id === id ? { ...ws, name: newName.trim() || ws.name, updatedAt: iso } : ws
+    );
+    LocalStorageDB.saveWorkspaces(updated);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleDeleteWorkspace = (id: string) => {
+    const iso = new Date().toISOString();
+    const idsToTombstone = [
+      id,
+      ...LocalStorageDB.getWallets()
+        .filter((w) => w.workspaceId === id)
+        .map((w) => w.id),
+      ...LocalStorageDB.getTransactions()
+        .filter((t) => t.workspaceId === id)
+        .map((t) => t.id),
+      ...LocalStorageDB.getSubscriptions()
+        .filter((s) => s.workspaceId === id)
+        .map((s) => s.id),
+    ];
+    recordDeletedTombstones(idsToTombstone, iso);
     LocalStorageDB.deleteWorkspace(id);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
-  // Transaction CRUD with atomic wallet balance recalculation
+  // Transaction CRUD with atomic wallet balance recalculation + ISO updatedAt & tombstones
   const handleSaveTransaction = (tx: Transaction) => {
-    const scopedTx: Transaction = {
-      ...tx,
-      workspaceId: tx.workspaceId || activeWorkspaceId,
-    };
+    const iso = new Date().toISOString();
+    const scopedTx: Transaction = stampRecordUpdatedAt(
+      {
+        ...tx,
+        workspaceId: tx.workspaceId || activeWorkspaceId,
+      },
+      iso
+    );
+    clearDeletedTombstone(scopedTx.id);
     LocalStorageDB.addTransactionWithBalance(scopedTx);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleUpdateTransaction = (tx: Transaction) => {
-    const scopedTx: Transaction = {
-      ...tx,
-      workspaceId: tx.workspaceId || activeWorkspaceId,
-    };
+    const iso = new Date().toISOString();
+    const scopedTx: Transaction = stampRecordUpdatedAt(
+      {
+        ...tx,
+        workspaceId: tx.workspaceId || activeWorkspaceId,
+      },
+      iso
+    );
+    clearDeletedTombstone(scopedTx.id);
     LocalStorageDB.updateTransactionWithBalance(scopedTx);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleDeleteTransaction = (id: string) => {
     const deleted = LocalStorageDB.deleteTransactionWithBalance(id);
     if (deleted) {
+      recordDeletedTombstone(id, new Date().toISOString());
+      mutationVersionRef.current += 1;
       if (undoTimerRef.current) {
         clearTimeout(undoTimerRef.current);
       }
@@ -556,7 +614,12 @@ export default function App() {
       undoTimerRef.current = null;
     }
     if (recentlyDeletedTx) {
-      LocalStorageDB.addTransactionWithBalance(recentlyDeletedTx);
+      // CRITICAL 5-Second UNDO Rule: clear tombstone AND bump updatedAt so restored entry beats any older tombstone
+      const iso = new Date().toISOString();
+      clearDeletedTombstone(recentlyDeletedTx.id);
+      const restored = stampRecordUpdatedAt(recentlyDeletedTx, iso);
+      LocalStorageDB.addTransactionWithBalance(restored);
+      mutationVersionRef.current += 1;
       setRecentlyDeletedTx(null);
       loadData();
     }
@@ -564,26 +627,41 @@ export default function App() {
 
   const handleUpdateCategory = (category: Category) => {
     LocalStorageDB.updateCategory(category);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleUpdateWalletBalance = (walletId: string, newBalance: number) => {
+    const iso = new Date().toISOString();
     LocalStorageDB.updateWalletBalance(walletId, newBalance);
+    const stamped = LocalStorageDB.getWallets().map((w) =>
+      w.id === walletId ? { ...w, updatedAt: iso } : w
+    );
+    LocalStorageDB.saveWallets(stamped);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleRenameWallet = (walletId: string, newName: string) => {
+    const iso = new Date().toISOString();
     LocalStorageDB.renameWallet(walletId, newName);
+    const stamped = LocalStorageDB.getWallets().map((w) =>
+      w.id === walletId ? { ...w, updatedAt: iso } : w
+    );
+    LocalStorageDB.saveWallets(stamped);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleDeleteWallet = (walletId: string) => {
+    recordDeletedTombstone(walletId, new Date().toISOString());
     LocalStorageDB.deleteWallet(walletId, activeWorkspaceId);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleCreateCustomWallet = (name: string): Wallet => {
-    const newWallet: Wallet = {
+    const newWallet: Wallet = stampRecordUpdatedAt({
       id: `w-custom-${Date.now()}`,
       workspaceId: activeWorkspaceId,
       name,
@@ -594,9 +672,10 @@ export default function App() {
       isExcludedFromTotal: false,
       isArchived: false,
       createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+      updatedAt: new Date().toISOString(),
+    });
     LocalStorageDB.addWallet(newWallet);
+    mutationVersionRef.current += 1;
     loadData();
     return newWallet;
   };
@@ -620,6 +699,7 @@ export default function App() {
       sortOrder: categories.length + 1,
     };
     LocalStorageDB.addCategory(newCat);
+    mutationVersionRef.current += 1;
     loadData();
     return newCat;
   };
@@ -629,7 +709,14 @@ export default function App() {
       clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
+    const iso = new Date().toISOString();
+    const clearedIds = LocalStorageDB.getTransactions().map((t) => t.id);
+    if (clearedIds.length > 0) {
+      recordDeletedTombstones(clearedIds, iso);
+    }
+    saveLedgerResetAt(iso);
     LocalStorageDB.resetAllDataToZero();
+    mutationVersionRef.current += 1;
     setRecentlyDeletedTx(null);
     loadData();
   };
@@ -644,7 +731,7 @@ export default function App() {
     const src = allWallets.find((w) => w.id === sourceWalletId);
     const dst = allWallets.find((w) => w.id === destWalletId);
 
-    const newTx: Transaction = {
+    const newTx: Transaction = stampRecordUpdatedAt({
       id: `tx-xfer-${Date.now()}`,
       workspaceId: activeWorkspaceId,
       amount,
@@ -658,14 +745,16 @@ export default function App() {
       isVoiceLogged: false,
       isSmsParsed: false,
       createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+      updatedAt: new Date().toISOString(),
+    });
     LocalStorageDB.addTransactionWithBalance(newTx);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
   const handleAddWallet = (wallet: Wallet) => {
-    LocalStorageDB.addWallet(wallet);
+    LocalStorageDB.addWallet(stampRecordUpdatedAt(wallet));
+    mutationVersionRef.current += 1;
     loadData();
   };
 
@@ -673,6 +762,7 @@ export default function App() {
     const allMembers = LocalStorageDB.getMembers();
     allMembers.push(member);
     LocalStorageDB.saveMembers(allMembers);
+    mutationVersionRef.current += 1;
     loadData();
   };
 
@@ -680,6 +770,9 @@ export default function App() {
   const [restoreBannerDismissed, setRestoreBannerDismissed] = useState(false);
   const [isRestoringFromBanner, setIsRestoringFromBanner] = useState(false);
   const [syncBlockedEmpty, setSyncBlockedEmpty] = useState(false);
+  const [syncToastMsg, setSyncToastMsg] = useState<string | null>(null);
+  const syncToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const cloudRestoreAvailableRef = useRef<CloudRestoreAvailable | null>(null);
   const hasCheckedStartupCloudRef = useRef(false);
   const isHydratedRef = useRef(false);
@@ -688,6 +781,15 @@ export default function App() {
   const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncBlockedEmptyRef = useRef(false);
 
+  // Race-free multi-device sync refs
+  const latestStateRef = useRef<SyncableAppState | null>(null);
+  const mutationVersionRef = useRef(0);
+  const activeWorkspaceIdRef = useRef(activeWorkspaceId);
+  const botExpressionStateRef = useRef<RobotExpressionState>(botExpressionState);
+  const isGeneratingPdfRef = useRef(false);
+  const lastAutoPullAtRef = useRef(0);
+  const langRef = useRef<Language>(lang);
+
   useEffect(() => {
     cloudRestoreAvailableRef.current = cloudRestoreAvailable;
   }, [cloudRestoreAvailable]);
@@ -695,6 +797,37 @@ export default function App() {
   useEffect(() => {
     syncBlockedEmptyRef.current = syncBlockedEmpty;
   }, [syncBlockedEmpty]);
+
+  useEffect(() => {
+    activeWorkspaceIdRef.current = activeWorkspaceId;
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    botExpressionStateRef.current = botExpressionState;
+  }, [botExpressionState]);
+
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
+
+  useEffect(() => {
+    latestStateRef.current = buildLocalSyncableState();
+  }, [transactions, subscriptions, wallets, workspaces, milkData, appMode, lang, botProfile]);
+
+  useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current) clearTimeout(syncToastTimerRef.current);
+    };
+  }, []);
+
+  const showSyncToast = (msg: string) => {
+    if (syncToastTimerRef.current) clearTimeout(syncToastTimerRef.current);
+    setSyncToastMsg(msg);
+    syncToastTimerRef.current = setTimeout(() => {
+      setSyncToastMsg(null);
+      syncToastTimerRef.current = null;
+    }, 3500);
+  };
 
   const cancelQueuedAutoSync = () => {
     if (autoSyncTimerRef.current) {
@@ -769,37 +902,233 @@ export default function App() {
     syncBlockedEmptyRef.current = false;
     setCloudRestoreAvailable(null);
     cloudRestoreAvailableRef.current = null;
-    loadData();
+    loadData({ suppressDirty: true });
     setAppMode(LocalStorageDB.getAppMode());
     setLang(LocalStorageDB.getLanguage());
     setBotProfile(getBotProfile());
+    latestStateRef.current = buildLocalSyncableState();
     syncDriveStatusSnapshot();
   };
 
-  const handleTriggerSync = async (forceEmpty = false) => {
+  /**
+   * Race-free Multi-Device 2-Way Auto-Sync (Pull -> Merge -> Push).
+   * Safety Rule #1: NEVER push when pull fails.
+   * Safety Rule #2: Re-read freshest local state AFTER pull resolves & guard clearDriveDirty with mutationVersionRef.
+   */
+  const syncNow = async (opts?: {
+    reason?: 'manual' | 'auto-push' | 'auto-pull' | 'launch' | 'online';
+    forceEmpty?: boolean;
+  }) => {
+    const reason = opts?.reason || 'manual';
+    const forceEmpty = Boolean(opts?.forceEmpty);
     cancelQueuedAutoSync();
     if (syncInFlightRef.current) return;
+    if (reason !== 'manual') {
+      if (botExpressionStateRef.current === 'listening' || isGeneratingPdfRef.current) {
+        return;
+      }
+    }
+
     const cfg = getDriveBridgeConfig();
     if (!cfg.isConfigured) return;
-    if (cloudRestoreAvailableRef.current && !forceEmpty) {
-      syncDriveStatusSnapshot();
-      return;
-    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
     syncInFlightRef.current = true;
     setSyncStatus((prev) => ({ ...prev, isSyncing: true }));
+    let followUpNeeded = false;
+
     try {
-      const res = await uploadToDrive(cfg.url, cfg.pin, forceEmpty);
-      if (res.ok) {
-        setSyncBlockedEmpty(false);
-        syncBlockedEmptyRef.current = false;
-      } else if (isEmptyBackupBlockedError(res.error)) {
-        setSyncBlockedEmpty(true);
-        syncBlockedEmptyRef.current = true;
+      lastAutoPullAtRef.current = Date.now();
+      const pullRes = await fetchFromDriveResult(cfg.url, cfg.pin);
+
+      // CRITICAL Safety Rule #1: Abort immediately if pull failed — NEVER overwrite Drive blindly
+      if (pullRes.status === 'error') {
+        if (reason !== 'auto-pull' && reason !== 'launch') {
+          setLastSyncError(pullRes.error);
+        }
+        return;
+      }
+
+      // CRITICAL Safety Rule #2: Capture freshest state & mutation version AFTER pull resolves
+      const versionBeforeUpload = mutationVersionRef.current;
+      const freshLocal = buildLocalSyncableState();
+      latestStateRef.current = freshLocal;
+      const dirtyNow = isDriveDirty();
+      const currentLang = langRef.current;
+
+      if (pullRes.status === 'ok') {
+        const cloudData = pullRes.data;
+        const cloudUpdatedAt = pullRes.updatedAt || cloudData.updatedAt;
+        const cloudHasData =
+          cloudData.transactions.length > 0 ||
+          cloudData.udhaar.length > 0 ||
+          hasMilkData(cloudData.milkTracker);
+
+        const isBrandNewEmptyInstall =
+          freshLocal.transactions.length === 0 &&
+          freshLocal.udhaar.length === 0 &&
+          !hasMilkData(freshLocal.milkTracker) &&
+          !getLastCloudBackupAt();
+
+        // Brand-new empty install hydration: pull cloud data + UI preferences seamlessly
+        if (isBrandNewEmptyInstall && cloudHasData) {
+          suppressDirtyRef.current = true;
+          applyMergedStateToStorage(cloudData as unknown as SyncableAppState, {
+            applyUiPreferences: true,
+            cloudUpdatedAt,
+          });
+          setCloudRestoreAvailable(null);
+          cloudRestoreAvailableRef.current = null;
+          setSyncBlockedEmpty(false);
+          syncBlockedEmptyRef.current = false;
+          clearDriveDirty(cloudUpdatedAt || new Date().toISOString());
+          loadData({ suppressDirty: true });
+          setAppMode(LocalStorageDB.getAppMode());
+          setLang(LocalStorageDB.getLanguage());
+          setBotProfile(getBotProfile());
+          showSyncToast(
+            currentLang === 'hi'
+              ? '☁️ Google Drive से खाता सिंक हो गया'
+              : '☁️ Account synced from Google Drive'
+          );
+          return;
+        }
+
+        // Fast skip if cloud hasn't changed and local is clean
+        if (
+          !dirtyNow &&
+          reason === 'auto-pull' &&
+          cloudUpdatedAt &&
+          cloudUpdatedAt === loadLastCloudUpdatedAt()
+        ) {
+          return;
+        }
+
+        const mergeRes = mergeCloudAndLocalState(
+          freshLocal,
+          cloudData as unknown as SyncableAppState,
+          { activeSpaceId: activeWorkspaceIdRef.current }
+        );
+
+        if (mergeRes.localChanged) {
+          suppressDirtyRef.current = true;
+          applyMergedStateToStorage(mergeRes.mergedState, {
+            nextActiveSpaceId: mergeRes.nextActiveSpaceId,
+            applyUiPreferences: false,
+            cloudUpdatedAt,
+          });
+          setCloudRestoreAvailable(null);
+          cloudRestoreAvailableRef.current = null;
+          loadData({ suppressDirty: true });
+          latestStateRef.current = buildLocalSyncableState();
+
+          const totalRemoteChanges =
+            mergeRes.addedCount + mergeRes.updatedCount + mergeRes.deletedCount;
+          if (totalRemoteChanges > 0 && reason !== 'launch') {
+            showSyncToast(
+              currentLang === 'hi'
+                ? `🔄 दूसरे फोन से ${totalRemoteChanges} बदलाव सिंक हुए`
+                : `🔄 Synced ${totalRemoteChanges} update${totalRemoteChanges > 1 ? 's' : ''} from another device`
+            );
+          }
+        } else if (cloudUpdatedAt) {
+          saveLastCloudUpdatedAt(cloudUpdatedAt);
+        }
+
+        const shouldPush = mergeRes.cloudNeedsPush || forceEmpty;
+        if (shouldPush) {
+          const mergedCount =
+            mergeRes.mergedState.transactions.length + mergeRes.mergedState.udhaar.length;
+          const alreadySynced = isAlreadySyncedDevice(false);
+          const allowEmpty = getAllowEmptySync() || forceEmpty;
+          if (
+            mergedCount === 0 &&
+            !hasMilkData(mergeRes.mergedState.milkTracker) &&
+            !allowEmpty &&
+            !alreadySynced
+          ) {
+            setSyncBlockedEmpty(true);
+            syncBlockedEmptyRef.current = true;
+            return;
+          }
+
+          const payload = sanitizeSyncablePayloadForCloud(mergeRes.mergedState);
+          const upRes = await uploadPayloadToDrive(
+            cfg.url,
+            cfg.pin,
+            payload,
+            forceEmpty || (mergedCount === 0 && allowEmpty),
+            fetch,
+            undefined,
+            { skipClearDirty: true }
+          );
+          if (upRes.ok) {
+            setSyncBlockedEmpty(false);
+            syncBlockedEmptyRef.current = false;
+            setCloudRestoreAvailable(null);
+            cloudRestoreAvailableRef.current = null;
+            if (mutationVersionRef.current === versionBeforeUpload) {
+              clearDriveDirty(upRes.updatedAt);
+            } else {
+              followUpNeeded = true;
+            }
+          } else if (isEmptyBackupBlockedError(upRes.error)) {
+            setSyncBlockedEmpty(true);
+            syncBlockedEmptyRef.current = true;
+          }
+        } else if (mutationVersionRef.current === versionBeforeUpload && !forceEmpty) {
+          clearDriveDirty(cloudUpdatedAt || new Date().toISOString());
+          setSyncBlockedEmpty(false);
+          syncBlockedEmptyRef.current = false;
+        }
+      } else {
+        // Cloud is empty
+        if (reason === 'auto-pull' && !dirtyNow) return;
+        const localCount = freshLocal.transactions.length + freshLocal.udhaar.length;
+        const shouldPushEmpty =
+          localCount > 0 ||
+          hasMilkData(freshLocal.milkTracker) ||
+          forceEmpty ||
+          (isAlreadySyncedDevice(false) && getAllowEmptySync());
+        if (!shouldPushEmpty) return;
+
+        const payload = sanitizeSyncablePayloadForCloud(freshLocal);
+        const upRes = await uploadPayloadToDrive(
+          cfg.url,
+          cfg.pin,
+          payload,
+          forceEmpty || (localCount === 0 && getAllowEmptySync()),
+          fetch,
+          undefined,
+          { skipClearDirty: true }
+        );
+        if (upRes.ok) {
+          setSyncBlockedEmpty(false);
+          syncBlockedEmptyRef.current = false;
+          if (mutationVersionRef.current === versionBeforeUpload) {
+            clearDriveDirty(upRes.updatedAt);
+          } else {
+            followUpNeeded = true;
+          }
+        } else if (isEmptyBackupBlockedError(upRes.error)) {
+          setSyncBlockedEmpty(true);
+          syncBlockedEmptyRef.current = true;
+        }
       }
     } finally {
       syncInFlightRef.current = false;
       syncDriveStatusSnapshot();
+      if (followUpNeeded && typeof navigator !== 'undefined' && navigator.onLine) {
+        autoSyncTimerRef.current = setTimeout(() => {
+          autoSyncTimerRef.current = null;
+          void syncNow({ reason: 'auto-push' });
+        }, 1500);
+      }
     }
+  };
+
+  const handleTriggerSync = async (forceEmpty = false) => {
+    await syncNow({ reason: 'manual', forceEmpty });
   };
 
   const handleBannerRestoreNow = async () => {
@@ -825,26 +1154,16 @@ export default function App() {
     }
   };
 
-  // Fresh-install overwrite protection: once per session, check cloud if never synced before
+  // App Launch Auto-Sync (hydrates brand-new installs automatically & merges existing phones)
   useEffect(() => {
     if (hasCheckedStartupCloudRef.current) return;
     hasCheckedStartupCloudRef.current = true;
 
     const cfg = getDriveBridgeConfig();
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : false;
-    const neverBackedUp = !getLastCloudBackupAt();
-    if (!isOnline || !cfg.isConfigured || !neverBackedUp) return;
+    if (!isOnline || !cfg.isConfigured || !getAutoBackupEnabled()) return;
 
-    void checkDriveStatus(cfg.url, cfg.pin).then((res) => {
-      if (!res.ok || !res.exists) return;
-      const cloudCount = res.entryCount || 0;
-      const localCount = getLocalEntryCount();
-      if (cloudCount > 0 && localCount < cloudCount) {
-        setCloudRestoreAvailable({ entryCount: cloudCount, updatedAt: res.updatedAt });
-        cloudRestoreAvailableRef.current = { entryCount: cloudCount, updatedAt: res.updatedAt };
-        syncDriveStatusSnapshot();
-      }
-    });
+    void syncNow({ reason: 'launch' });
   }, []);
 
   // Track real user mutations across ALL persisted state without triggering on startup or restore
@@ -856,17 +1175,18 @@ export default function App() {
       return;
     }
     if (suppressDirtyRef.current) {
-      // Consumed strictly inside the effect on the post-restore render pass
+      // Consumed strictly inside the effect on the post-restore/merge render pass
       suppressDirtyRef.current = false;
       return;
     }
+    mutationVersionRef.current += 1;
     recordRealMutation(Boolean(cloudRestoreAvailableRef.current));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hisab:local-data-dirty'));
     }
   }, [transactions, subscriptions, wallets, workspaces, milkData, appMode, lang, botProfile]);
 
-  // Offline-first auto-backup engine (6s normal / 7s empty-sync debounce + reconnect + foreground)
+  // Battery-safe 2-way auto-sync: debounced push + focus/visibility (10s throttle) + online + 45s foreground interval
   useEffect(() => {
     const getDecision = () => {
       const cfg = getDriveBridgeConfig();
@@ -886,10 +1206,23 @@ export default function App() {
       });
     };
 
+    const canAutoPull = (): boolean => {
+      const cfg = getDriveBridgeConfig();
+      return (
+        cfg.isConfigured &&
+        getAutoBackupEnabled() &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        !syncInFlightRef.current &&
+        botExpressionStateRef.current !== 'listening' &&
+        !isGeneratingPdfRef.current
+      );
+    };
+
     const runAutoBackupIfEligible = () => {
       const decision = getDecision();
       if (decision.shouldSync) {
-        void handleTriggerSync(decision.forceEmpty);
+        void syncNow({ reason: 'auto-push', forceEmpty: decision.forceEmpty });
       }
     };
 
@@ -906,27 +1239,66 @@ export default function App() {
 
     const handleOnline = () => {
       cancelQueuedAutoSync();
-      runAutoBackupIfEligible();
-    };
-
-    const handleVisibility = () => {
-      if (
-        document.visibilityState === 'visible' &&
-        isDriveDirty() &&
-        typeof navigator !== 'undefined' &&
-        navigator.onLine
-      ) {
-        cancelQueuedAutoSync();
+      if (isDriveDirty()) {
         runAutoBackupIfEligible();
+      } else if (canAutoPull()) {
+        void syncNow({ reason: 'online' });
       }
     };
 
+    const triggerThrottledResumePull = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (isDriveDirty()) {
+        cancelQueuedAutoSync();
+        runAutoBackupIfEligible();
+        return;
+      }
+      if (!canAutoPull()) return;
+      if (Date.now() - lastAutoPullAtRef.current < 10_000) return;
+      void syncNow({ reason: 'auto-pull' });
+    };
+
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+    const startPollIfVisible = () => {
+      if (pollInterval) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
+      if (document.visibilityState === 'visible') {
+        pollInterval = setInterval(() => {
+          if (document.visibilityState !== 'visible') return;
+          if (isDriveDirty()) {
+            runAutoBackupIfEligible();
+          } else if (canAutoPull()) {
+            void syncNow({ reason: 'auto-pull' });
+          }
+        }, 45_000);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        return;
+      }
+      startPollIfVisible();
+      triggerThrottledResumePull();
+    };
+
+    startPollIfVisible();
     window.addEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', triggerThrottledResumePull);
     document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
+      if (pollInterval) clearInterval(pollInterval);
       window.removeEventListener('hisab:local-data-dirty', scheduleDebouncedBackup);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', triggerThrottledResumePull);
       document.removeEventListener('visibilitychange', handleVisibility);
       cancelQueuedAutoSync();
     };
@@ -1091,6 +1463,7 @@ export default function App() {
     isManageSpacesOpen ||
     isSmsModalOpen ||
     isOcrModalOpen ||
+    isStatementModalOpen ||
     isSyncModalOpen ||
     isWidgetModalOpen ||
     isReportModalOpen ||
@@ -1151,6 +1524,15 @@ export default function App() {
               />
             </div>
           )}
+
+        {syncToastMsg && (
+          <div
+            data-testid="multi-device-sync-toast"
+            className="mb-3 bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-md text-center"
+          >
+            {syncToastMsg}
+          </div>
+        )}
 
           {cloudRestoreAvailable && !restoreBannerDismissed && transactions.length === 0 && (
             <div
@@ -1732,15 +2114,18 @@ export default function App() {
             activeWorkspaceId={activeWorkspaceId}
             onUpdateSubscription={(sub) => {
               const all = LocalStorageDB.getSubscriptions();
+              const stamped = stampRecordUpdatedAt(sub);
               const idx = all.findIndex((s) => s.id === sub.id);
-              if (idx >= 0) all[idx] = sub;
+              if (idx >= 0) all[idx] = stamped;
               LocalStorageDB.saveSubscriptions(all);
+              mutationVersionRef.current += 1;
               loadData();
             }}
             onAddSubscription={(sub) => {
               const all = LocalStorageDB.getSubscriptions();
-              all.unshift(sub);
+              all.unshift(stampRecordUpdatedAt(sub));
               LocalStorageDB.saveSubscriptions(all);
+              mutationVersionRef.current += 1;
               loadData();
             }}
             onLogTransaction={handleSaveTransaction}
@@ -2147,6 +2532,21 @@ export default function App() {
             onSyncStateChanged={syncDriveStatusSnapshot}
             milkTrackerEnabled={milkData.config.enabled}
             onToggleMilkTracker={handleToggleMilkTracker}
+            onOpenStatement={() => setIsStatementModalOpen(true)}
+            onSyncNow={(forceEmpty) => syncNow({ reason: 'manual', forceEmpty })}
+          />
+
+          <StatementModal
+            isOpen={isStatementModalOpen}
+            onClose={() => setIsStatementModalOpen(false)}
+            transactions={LocalStorageDB.getTransactions()}
+            wallets={LocalStorageDB.getWallets()}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            lang={lang}
+            onGeneratingPdfChange={(gen) => {
+              isGeneratingPdfRef.current = gen;
+            }}
           />
 
           <MilkTrackerModal

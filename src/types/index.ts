@@ -8,7 +8,7 @@ export interface Workspace {
   currencySymbol: string;
   isDefault: boolean;
   createdAt: number;
-  updatedAt: number;
+  updatedAt?: string | number;
 }
 
 export type WalletType = 'CASH' | 'BANK_ACCOUNT' | 'CREDIT_CARD' | 'UPI' | 'WALLET';
@@ -25,7 +25,7 @@ export interface Wallet {
   isExcludedFromTotal: boolean;
   isArchived: boolean;
   createdAt: number;
-  updatedAt: number;
+  updatedAt?: string | number;
 }
 
 export interface Member {
@@ -110,7 +110,7 @@ export interface Transaction {
   isSettled?: boolean; // for udhaar
   dueDate?: number; // for udhaar / bills
   createdAt: number;
-  updatedAt: number;
+  updatedAt?: string | number;
 }
 
 export type RecurrenceFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
@@ -131,6 +131,7 @@ export interface Subscription {
   notifyBeforeDays: number;
   isActive: boolean;
   createdAt: number;
+  updatedAt?: string | number;
 }
 
 export interface SyncStatus {

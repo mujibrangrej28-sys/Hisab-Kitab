@@ -7,6 +7,14 @@ import {
   saveMilkTrackerData,
   validateMilkTrackerData,
 } from './milkTracker';
+import {
+  type SyncableAppState,
+  loadDeletedRecords,
+  saveDeletedRecords,
+  loadLedgerResetAt,
+  saveLedgerResetAt,
+  saveLastCloudUpdatedAt,
+} from './multiDeviceSync';
 
 export const BRIDGE_STORAGE_KEYS = {
   URL: 'hisab_drive_bridge_url',
@@ -69,7 +77,14 @@ export interface DriveBridgePayload {
   members?: unknown[];
   categories?: unknown[];
   milkTracker?: MilkTrackerData;
+  deletedRecords?: Record<string, string>;
+  ledgerResetAt?: string;
 }
+
+export type FetchFromDriveResult =
+  | { status: 'ok'; data: DriveBridgePayload; updatedAt?: string }
+  | { status: 'empty' }
+  | { status: 'error'; error: string };
 
 export interface DriveStatusResult {
   ok: boolean;
@@ -421,6 +436,8 @@ export function buildCloudPayload(): DriveBridgePayload {
   const udhaarTxs = allTxs.filter((tx) => isUdhaarTransaction(tx));
   const milkTracker = loadMilkTrackerData();
   const customItems = readCustomItemsFromStorage();
+  const deletedRecords = loadDeletedRecords();
+  const ledgerResetAt = loadLedgerResetAt();
 
   return {
     schemaVersion: 1,
@@ -438,7 +455,83 @@ export function buildCloudPayload(): DriveBridgePayload {
     members: stripHeavyImages(state.members || []),
     categories: stripHeavyImages(state.categories || []),
     milkTracker,
+    ...(Object.keys(deletedRecords).length > 0 ? { deletedRecords } : {}),
+    ...(ledgerResetAt ? { ledgerResetAt } : {}),
   };
+}
+
+export function buildLocalSyncableState(): SyncableAppState {
+  const state = LocalStorageDB.exportDatabaseState();
+  const allTxs = Array.isArray(state.transactions) ? state.transactions : [];
+  const milkTracker = loadMilkTrackerData();
+  const customItems = readCustomItemsFromStorage();
+  const deletedRecords = loadDeletedRecords();
+  const ledgerResetAt = loadLedgerResetAt();
+
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    appMode: LocalStorageDB.getAppMode(),
+    language: LocalStorageDB.getLanguage(),
+    showMilkTracker: Boolean(milkTracker?.config?.enabled ?? true),
+    botProfile: getBotProfile(),
+    ...(customItems !== undefined ? { customItems } : {}),
+    transactions: allTxs.filter((tx) => !isUdhaarTransaction(tx)),
+    udhaar: allTxs.filter((tx) => isUdhaarTransaction(tx)),
+    spaces: state.workspaces || [],
+    wallets: state.wallets || [],
+    recurring: state.subscriptions || [],
+    members: state.members || [],
+    categories: state.categories || [],
+    milkTracker,
+    deletedRecords,
+    ...(ledgerResetAt ? { ledgerResetAt } : {}),
+  };
+}
+
+export function applyMergedStateToStorage(
+  merged: SyncableAppState,
+  options?: { nextActiveSpaceId?: string; applyUiPreferences?: boolean; cloudUpdatedAt?: string }
+): void {
+  const allTxs = [...(merged.transactions || []), ...(merged.udhaar || [])];
+
+  LocalStorageDB.importDatabaseState({
+    version: 3,
+    workspaces: merged.spaces,
+    wallets: merged.wallets,
+    members: merged.members,
+    categories: merged.categories,
+    subscriptions: merged.recurring,
+    transactions: allTxs,
+  });
+
+  LocalStorageDB.runWithoutDirty(() => {
+    if (options?.nextActiveSpaceId) {
+      LocalStorageDB.setActiveWorkspaceId(options.nextActiveSpaceId);
+    }
+    if (options?.applyUiPreferences) {
+      if (merged.appMode === 'simple' || merged.appMode === 'pro') {
+        LocalStorageDB.setAppMode(merged.appMode);
+      }
+      if (merged.language === 'en' || merged.language === 'hi') {
+        LocalStorageDB.setLanguage(merged.language);
+      }
+      if (merged.botProfile && typeof merged.botProfile === 'object') {
+        saveBotProfile(merged.botProfile as Partial<BotProfile>);
+      }
+    }
+    if (Array.isArray(merged.customItems)) {
+      writeStorage(BRIDGE_STORAGE_KEYS.CUSTOM_ITEMS, JSON.stringify(merged.customItems));
+    }
+    if (merged.milkTracker && validateMilkTrackerData(merged.milkTracker)) {
+      saveMilkTrackerData(merged.milkTracker, { markDirty: false });
+    }
+    saveDeletedRecords(merged.deletedRecords || {});
+    saveLedgerResetAt(merged.ledgerResetAt);
+    if (options?.cloudUpdatedAt) {
+      saveLastCloudUpdatedAt(options.cloudUpdatedAt);
+    }
+  });
 }
 
 export function validateBridgeBackupData(raw: unknown): raw is DriveBridgePayload {
@@ -548,6 +641,13 @@ export function applyBridgeBackupData(
     updatedAt ||
     (typeof obj.updatedAt === 'string' && obj.updatedAt) ||
     new Date().toISOString();
+  if (obj.deletedRecords && typeof obj.deletedRecords === 'object' && !Array.isArray(obj.deletedRecords)) {
+    saveDeletedRecords(obj.deletedRecords as Record<string, string>);
+  }
+  if (typeof obj.ledgerResetAt === 'string' && obj.ledgerResetAt) {
+    saveLedgerResetAt(obj.ledgerResetAt);
+  }
+  saveLastCloudUpdatedAt(finalUpdatedAt);
   clearDriveDirty(finalUpdatedAt);
   return { ok: true, entryCount: mergedTransactions.length, updatedAt: finalUpdatedAt };
 }
@@ -643,12 +743,84 @@ export async function checkDriveStatus(
   };
 }
 
-export async function uploadToDrive(
+export async function fetchFromDriveResult(
   url: string,
   pin: string,
-  forceEmpty = false,
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<FetchFromDriveResult> {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) {
+    return { status: 'error', error: 'कृपया Secret PIN डालें।' };
+  }
+  const res = await postToBridge(url, { action: 'restore', pin: cleanPin }, fetchImpl, timeoutMs);
+  if (!res.ok || !res.json) {
+    const errText = res.error || APPS_SCRIPT_BAD_RESPONSE_ERROR;
+    const isExplicitEmpty =
+      /no backup|not found|backup file not found|doesn't exist|no cloud backup|कोई बैकअप नहीं/i.test(
+        errText
+      ) && !/pin|timeout|टाइमआउट|html|apps script|network|http/i.test(errText);
+    if (isExplicitEmpty) {
+      return { status: 'empty' };
+    }
+    return { status: 'error', error: errText };
+  }
+
+  if (
+    res.json.exists === false ||
+    res.json.data === null ||
+    res.json.data === undefined
+  ) {
+    return { status: 'empty' };
+  }
+
+  const cloudData = res.json.data;
+  if (!validateBridgeBackupData(cloudData)) {
+    return {
+      status: 'error',
+      error: 'बैकअप डेटा अमान्य है — कोई लोकल डेटा नहीं बदला गया।',
+    };
+  }
+
+  const cloudUpdatedAt =
+    typeof res.json.updatedAt === 'string' && res.json.updatedAt
+      ? res.json.updatedAt
+      : cloudData.updatedAt;
+
+  return { status: 'ok', data: cloudData, updatedAt: cloudUpdatedAt };
+}
+
+export function sanitizeSyncablePayloadForCloud(state: SyncableAppState): DriveBridgePayload {
+  const deletedRecords = state.deletedRecords || {};
+  return {
+    schemaVersion: 1,
+    updatedAt: new Date().toISOString(),
+    appMode: state.appMode || LocalStorageDB.getAppMode(),
+    language: state.language || LocalStorageDB.getLanguage(),
+    showMilkTracker: Boolean(state.showMilkTracker ?? state.milkTracker?.config?.enabled ?? true),
+    botProfile: stripHeavyImages(state.botProfile || getBotProfile()),
+    ...(state.customItems !== undefined ? { customItems: state.customItems } : {}),
+    transactions: stripHeavyImages(state.transactions || []),
+    udhaar: stripHeavyImages(state.udhaar || []),
+    spaces: stripHeavyImages(state.spaces || []),
+    wallets: stripHeavyImages(state.wallets || []),
+    recurring: stripHeavyImages(state.recurring || []),
+    members: stripHeavyImages(state.members || []),
+    categories: stripHeavyImages(state.categories || []),
+    ...(state.milkTracker ? { milkTracker: state.milkTracker } : {}),
+    ...(Object.keys(deletedRecords).length > 0 ? { deletedRecords } : {}),
+    ...(state.ledgerResetAt ? { ledgerResetAt: state.ledgerResetAt } : {}),
+  };
+}
+
+export async function uploadPayloadToDrive(
+  url: string,
+  pin: string,
+  payload: DriveBridgePayload,
+  forceEmpty = false,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS,
+  options?: { skipClearDirty?: boolean }
 ): Promise<DriveUploadResult> {
   const cleanPin = (pin || '').trim();
   if (!cleanPin) {
@@ -656,11 +828,10 @@ export async function uploadToDrive(
     setLastSyncError(error);
     return { ok: false, error };
   }
-  const data = buildCloudPayload();
-  const totalEntries = data.transactions.length + data.udhaar.length;
+  const totalEntries = payload.transactions.length + payload.udhaar.length;
   const res = await postToBridge(
     url,
-    { action: 'backup', pin: cleanPin, data, forceEmpty },
+    { action: 'backup', pin: cleanPin, data: payload, forceEmpty },
     fetchImpl,
     timeoutMs
   );
@@ -672,11 +843,90 @@ export async function uploadToDrive(
   const savedAt =
     typeof res.json.updatedAt === 'string' && res.json.updatedAt
       ? res.json.updatedAt
-      : data.updatedAt;
+      : payload.updatedAt;
   const entryCount =
     typeof res.json.entryCount === 'number' ? res.json.entryCount : totalEntries;
-  clearDriveDirty(savedAt);
+  saveLastCloudUpdatedAt(savedAt);
+  if (!options?.skipClearDirty) {
+    clearDriveDirty(savedAt);
+  }
   return { ok: true, updatedAt: savedAt, entryCount };
+}
+
+export async function runSafeTwoWayPullMergePush(params: {
+  url: string;
+  pin: string;
+  forceEmpty?: boolean;
+  pullFn?: () => Promise<FetchFromDriveResult>;
+  pushFn?: (payload: DriveBridgePayload, forceEmpty: boolean) => Promise<DriveUploadResult>;
+  getLocalState: () => SyncableAppState;
+  mergeFn: (local: SyncableAppState, cloud: SyncableAppState) => {
+    mergedState: SyncableAppState;
+    localChanged: boolean;
+    cloudNeedsPush: boolean;
+  };
+  onMergedLocal?: (merged: SyncableAppState) => void;
+  shouldPushWhenEmpty?: boolean;
+}): Promise<{
+  status: 'error' | 'merged_only' | 'merged_and_pushed' | 'pushed_empty' | 'skipped';
+  error?: string;
+  pushed: boolean;
+}> {
+  const pullRes = params.pullFn
+    ? await params.pullFn()
+    : await fetchFromDriveResult(params.url, params.pin);
+
+  // CRITICAL Safety Rule #1: NEVER push when pull fails!
+  if (pullRes.status === 'error') {
+    setLastSyncError(pullRes.error);
+    return { status: 'error', error: pullRes.error, pushed: false };
+  }
+
+  const freshLocal = params.getLocalState();
+
+  if (pullRes.status === 'empty') {
+    if (params.shouldPushWhenEmpty || params.forceEmpty) {
+      const payload = sanitizeSyncablePayloadForCloud(freshLocal);
+      const up = params.pushFn
+        ? await params.pushFn(payload, Boolean(params.forceEmpty))
+        : await uploadPayloadToDrive(params.url, params.pin, payload, Boolean(params.forceEmpty));
+      if (!up.ok) {
+        return { status: 'error', error: up.error, pushed: true };
+      }
+      return { status: 'pushed_empty', pushed: true };
+    }
+    return { status: 'skipped', pushed: false };
+  }
+
+  const cloudAsSyncable = pullRes.data as unknown as SyncableAppState;
+  const mergeRes = params.mergeFn(freshLocal, cloudAsSyncable);
+  if (mergeRes.localChanged) {
+    params.onMergedLocal?.(mergeRes.mergedState);
+  }
+
+  if (mergeRes.cloudNeedsPush || params.forceEmpty) {
+    const payload = sanitizeSyncablePayloadForCloud(mergeRes.mergedState);
+    const up = params.pushFn
+      ? await params.pushFn(payload, Boolean(params.forceEmpty))
+      : await uploadPayloadToDrive(params.url, params.pin, payload, Boolean(params.forceEmpty));
+    if (!up.ok) {
+      return { status: 'error', error: up.error, pushed: true };
+    }
+    return { status: 'merged_and_pushed', pushed: true };
+  }
+
+  return { status: 'merged_only', pushed: false };
+}
+
+export async function uploadToDrive(
+  url: string,
+  pin: string,
+  forceEmpty = false,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = BRIDGE_TIMEOUT_MS
+): Promise<DriveUploadResult> {
+  const data = buildCloudPayload();
+  return uploadPayloadToDrive(url, pin, data, forceEmpty, fetchImpl, timeoutMs);
 }
 
 export async function restoreFromDrive(

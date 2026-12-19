@@ -22,6 +22,7 @@ import {
   Languages,
   Code2,
   HardDrive,
+  FileText,
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { SyncStatus, Transaction, AppMode, Language } from '../types';
@@ -110,6 +111,8 @@ interface SyncBackupModalProps {
   onSyncStateChanged?: () => void;
   milkTrackerEnabled?: boolean;
   onToggleMilkTracker?: (enabled: boolean) => void;
+  onOpenStatement?: () => void;
+  onSyncNow?: (forceEmpty?: boolean) => Promise<void>;
 }
 
 export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
@@ -143,6 +146,8 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
   onSyncStateChanged,
   milkTrackerEnabled = true,
   onToggleMilkTracker,
+  onOpenStatement,
+  onSyncNow,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() => normalizeInitialTab(initialTab));
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -944,6 +949,41 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 </div>
               )}
 
+              {/* 2b2. Account Statement Viewer & Hindi-Safe PDF */}
+              {onOpenStatement && (
+                <div
+                  data-testid="settings-general-statement-card"
+                  className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        {isHi
+                          ? 'खाता स्टेटमेंट (स्टेटमेंट देखें / PDF)'
+                          : 'Account Statement (स्टेटमेंट देखें / PDF)'}
+                      </div>
+                      <div className="text-[11px] text-slate-600 leading-snug">
+                        {isHi
+                          ? 'महीने, साल या तारीख के हिसाब से स्टेटमेंट देखें और PDF डाउनलोड करें'
+                          : 'View & download Monthly, Yearly or Custom PDF statements'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-general-open-statement-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenStatement();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isHi ? 'खोलें' : 'Open'}
+                  </button>
+                </div>
+              )}
+
               {/* 2c. Offline Hindi Voice Pack Status & Setup */}
               <div
                 data-testid="settings-offline-voice-pack-row"
@@ -1338,7 +1378,43 @@ export const SyncBackupModal: React.FC<SyncBackupModalProps> = ({
                 onReleaseSyncLock={onReleaseSyncLock}
                 onDataRestored={onDataRestored}
                 onSyncStateChanged={() => onSyncStateChanged?.()}
+                onSyncNow={onSyncNow}
               />
+
+              {/* Account Statement Card inside Backup Tab */}
+              {onOpenStatement && (
+                <div
+                  data-testid="settings-backup-statement-card"
+                  className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">
+                        {isHi
+                          ? 'खाता स्टेटमेंट (स्टेटमेंट देखें / PDF)'
+                          : 'Account Statement (स्टेटमेंट देखें / PDF)'}
+                      </div>
+                      <div className="text-[11px] text-slate-600 leading-snug">
+                        {isHi
+                          ? 'महीने, साल या तारीख के हिसाब से स्टेटमेंट देखें और PDF डाउनलोड करें'
+                          : 'View & download Monthly, Yearly or Custom PDF statements'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-backup-open-statement-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenStatement();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isHi ? 'खोलें' : 'Open'}
+                  </button>
+                </div>
+              )}
 
               {importStatus && (
                 <div

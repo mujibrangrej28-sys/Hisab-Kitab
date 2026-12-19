@@ -16,6 +16,7 @@ export interface MilkConfig {
   defaultEvening: number;
   startDate: string; // local YYYY-MM-DD
   rateHistory: MilkRateHistoryEntry[];
+  configUpdatedAt?: string; // ISO string for multi-device sync
 }
 
 export interface MilkExtraEntry {
@@ -31,12 +32,14 @@ export interface MilkDayOverride {
   note?: string;
   customRate?: number;
   extraEntries?: MilkExtraEntry[];
+  updatedAt?: string; // ISO string for multi-device sync
 }
 
 export interface MilkMonthPayment {
   paidAmount: number;
   paidAt: string; // ISO string
   transactionId?: string;
+  updatedAt?: string; // ISO string for multi-device sync
 }
 
 export interface MilkTrackerData {
@@ -265,6 +268,9 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
       if (extraEntries.length > 0) {
         entry.extraEntries = extraEntries;
       }
+      if (typeof ov.updatedAt === 'string' && ov.updatedAt.trim()) {
+        entry.updatedAt = ov.updatedAt.trim();
+      }
       overrides[dateKey] = entry;
     }
   }
@@ -283,6 +289,9 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
           typeof pm.transactionId === 'string' && pm.transactionId.trim()
             ? pm.transactionId.trim()
             : undefined,
+        ...(typeof pm.updatedAt === 'string' && pm.updatedAt.trim()
+          ? { updatedAt: pm.updatedAt.trim() }
+          : {}),
       };
     }
   }
@@ -295,6 +304,9 @@ export function sanitizeMilkTrackerData(raw: unknown, now: Date = new Date()): M
       defaultEvening: sanitizeNumberNonNeg(rawCfg.defaultEvening, 0),
       startDate,
       rateHistory,
+      ...(typeof rawCfg.configUpdatedAt === 'string' && rawCfg.configUpdatedAt.trim()
+        ? { configUpdatedAt: rawCfg.configUpdatedAt.trim() }
+        : {}),
     },
     overrides,
     payments,
@@ -596,6 +608,8 @@ export function updateMilkConfig(
     nextConfig.rateHistory = sortRateHistory(filtered);
   }
 
+  nextConfig.configUpdatedAt = new Date().toISOString();
+
   return {
     ...data,
     config: nextConfig,
@@ -639,6 +653,7 @@ export function setMilkDayOverride(
       ...(note ? { note } : {}),
       ...(customRate !== undefined ? { customRate } : {}),
       ...(extraEntries.length > 0 ? { extraEntries } : {}),
+      updatedAt: new Date().toISOString(),
     };
   }
 
@@ -672,6 +687,7 @@ export function setMilkMonthPayment(
       paidAmount,
       paidAt: payment.paidAt || new Date().toISOString(),
       ...(payment.transactionId ? { transactionId: payment.transactionId } : {}),
+      updatedAt: new Date().toISOString(),
     };
   }
   return {
