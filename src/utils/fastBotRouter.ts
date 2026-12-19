@@ -8,7 +8,7 @@ import {
   loadMilkTrackerData,
   type MilkTrackerData,
 } from './milkTracker';
-import { normalizeItemName } from './itemNameNormalizer';
+import { normalizeItemName, stripEdgePostpositions } from './itemNameNormalizer';
 
 export type FastBotActionType =
   | 'ADD_ENTRY'
@@ -613,26 +613,44 @@ export function parseLocalShopEntry(
     }
   }
 
-  // 6. Clean remaining text for Item Name (including Marwari/Hindi/offline verbs)
+  // 5b. Safe Repeated-Currency Deduplication (e.g. "₹22 के तास 22 रुपए के" -> strips repeated "22 रुपए" ONLY)
+  // NEVER strips partial digits (e.g. 220) and NEVER strips bare numbers belonging to quantity/weight.
+  if (amount && Number.isFinite(amount) && amount > 0) {
+    const amountStr = Number.isInteger(amount) ? String(amount) : String(amount);
+    const escAmt = amountStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const repeatPrefixCurrency = new RegExp(
+      `(?:^|(?<=[\\s,/+-]))(?:₹|rs\\.?|inr)\\s*${escAmt}(?=$|[\\s,./!?)₹+-])`,
+      'gi'
+    );
+    const repeatSuffixCurrency = new RegExp(
+      `(?:^|(?<=[\\s,/+-]))${escAmt}\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)(?=$|[\\s,./!?)₹+-])`,
+      'gi'
+    );
+    working = working.replace(repeatPrefixCurrency, ' ').replace(repeatSuffixCurrency, ' ');
+  }
+
+  // 6. Clean remaining text for Item Name (preserving middle postpositions in phrases like "ताश के पत्ते" / "दूध का बिल")
   const multiWordPhrases = new RegExp(
     `${LB}(?:ले\\s*आयो|लिख\\s*दे|लिख\\s*दो|जोड़\\s*दे|जोड़\\s*दो|बिल\\s*बनाओ|बिल\\s*बना\\s*दो|बिल\\s*बना|bill\\s*banao|bill\\s*bana|make\\s*(?:a\\s+)?bill|के\\s*लिए|ऐड\\s*करो)${RB}`,
     'gi'
   );
+  // Keep standalone postpositions (का/की/के/को/में/से/पर) out of global removal so edge-only trimming handles them safely
   const fillerWords = new RegExp(
-    `${LB}(?:ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|का|की|के|को|में|से|पर|लिया|ली|लिए|लियो|लायो|खरीदा|खरीदियो|खरीद्यो|दियो|दिया|लाया|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    `${LB}(?:ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|लिया|ली|लिए|लियो|लायो|खरीदा|खरीदियो|खरीद्यो|दियो|दिया|लाया|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
     'gi'
   );
   const strayUnitWords = new RegExp(
     `${LB}(?:ग्राम|ग्रा\\.?|किलोग्राम|किलो|किग्रा|लीटर|लिटर|मिलीलीटर|मिली|gms|gm|grams?|kg|kgs|kilos|kilo|ltrs|ltr|ml|pcs|g)${RB}`,
     'gi'
   );
-  const itemName = working
+  const cleanedRawItem = working
     .replace(multiWordPhrases, ' ')
     .replace(fillerWords, ' ')
     .replace(strayUnitWords, ' ')
     .replace(/[₹,.:;!?-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  const itemName = stripEdgePostpositions(cleanedRawItem);
 
   // 7. Zero-Garbage Save Guards
   const isOnlyUnitWord = itemName !== '' && Boolean(UNIT_MAP[itemName.toLowerCase()]);
@@ -1227,7 +1245,13 @@ export function buildCompactFastAiContext(params: {
   transactions: Transaction[];
   monthlyIncome: number;
   monthlyExpense: number;
+  now?: number;
 }): string {
+  const nowDate = new Date(params.now ?? Date.now());
+  const todayLocal = formatLocalYYYYMMDD(nowDate);
+  const yesterdayDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1);
+  const yesterdayLocal = formatLocalYYYYMMDD(yesterdayDate);
+
   const cashBal = params.wallets
     .filter((w) => w.type === 'CASH')
     .reduce((s, w) => s + w.initialBalance, 0);
@@ -1256,7 +1280,7 @@ export function buildCompactFastAiContext(params: {
   const last8 = params.transactions
     .slice(0, 8)
     .map((t) => {
-      const d = new Date(t.timestamp).toISOString().slice(5, 10);
+      const d = formatLocalYYYYMMDD(new Date(t.timestamp)).slice(5, 10);
       const label = t.itemName || t.vendor || t.note || t.type;
       return `${t.id}|${d}|${t.type}|₹${t.amount}|${label}`;
     })
@@ -1265,12 +1289,145 @@ export function buildCompactFastAiContext(params: {
   const spaceNames = params.workspaces.map((w) => w.name).join(', ');
 
   return [
+    `Date: today=${todayLocal}, yesterday=${yesterdayLocal} (STT: तास/ताश/टॉस=टोस्ट; no edge के/का/की in itemName)`,
     `Space:${params.workspaceName} (All:${spaceNames || params.workspaceName})`,
     `Bal: Cash=₹${cashBal}, Bank/UPI=₹${bankUpiBal}, Total=₹${cashBal + bankUpiBal}`,
     `Month: In=₹${params.monthlyIncome}, Out=₹${params.monthlyExpense}`,
     `Udhaar: Receive=₹${toReceive}, Pay=₹${toPay}${udhaarList ? ` [${udhaarList}]` : ''}`,
     `Last8:\n${last8 || 'None'}`,
   ].join('\n');
+}
+
+export interface SanitizedLayer2Tx {
+  itemName: string;
+  amount: number;
+  type: 'expense' | 'income' | 'transfer';
+  txType: 'EXPENSE' | 'INCOME' | 'TRANSFER';
+  paymentMode: 'cash' | 'upi' | 'bank' | 'card';
+  date: string; // local YYYY-MM-DD
+  timestamp: number; // local epoch MS matching date
+  spaceId: string;
+  shopName?: string;
+  updatedAt: string;
+}
+
+const BARE_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function isValidLocalYMD(ymd: string): boolean {
+  const m = BARE_YMD_RE.exec(ymd);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const check = new Date(y, mo - 1, d);
+  return check.getFullYear() === y && check.getMonth() === mo - 1 && check.getDate() === d;
+}
+
+function localYMDToEpochMs(ymd: string, nowDate: Date): number {
+  const m = BARE_YMD_RE.exec(ymd);
+  if (!m) return nowDate.getTime();
+  return new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    nowDate.getHours(),
+    nowDate.getMinutes(),
+    nowDate.getSeconds(),
+    nowDate.getMilliseconds()
+  ).getTime();
+}
+
+/**
+ * Mandatory Layer 2 Gemini transaction sanitizer gate.
+ * - Coerces amount to finite positive number (returns null otherwise).
+ * - Normalizes type (strict lowercase + enum txType) & paymentMode (default 'cash').
+ * - Fixes stale hallucinated LLM years (e.g. 2024/2025 when prompt has no 4-digit year) to local today,
+ *   while preserving valid current-year dates like yesterday when the user said "कल".
+ * - Runs stripEdgePostpositions + normalizeItemName on itemName.
+ * - Always enforces spaceId = activeSpaceId and ISO updatedAt.
+ */
+export function sanitizeLayer2Transaction(
+  rawPayload: Record<string, unknown>,
+  options: {
+    activeSpaceId: string;
+    rawQuery?: string;
+    appLang?: Language;
+    now?: number;
+  }
+): SanitizedLayer2Tx | null {
+  const amount = Number(rawPayload?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+
+  const nowDate = new Date(options.now ?? Date.now());
+  const todayLocal = formatLocalYYYYMMDD(nowDate);
+  const currentLocalYear = nowDate.getFullYear();
+  const appLang = options.appLang ?? 'hi';
+  const rawQuery = String(options.rawQuery || '');
+  const queryHasExplicitYear = /\b(19|20)\d{2}\b/.test(rawQuery);
+
+  // Type normalization (accepts rawPayload.txType OR rawPayload.type, case-insensitive)
+  const rawType = String(rawPayload?.txType ?? rawPayload?.type ?? 'expense')
+    .trim()
+    .toLowerCase();
+  let type: 'expense' | 'income' | 'transfer' = 'expense';
+  let txType: 'EXPENSE' | 'INCOME' | 'TRANSFER' = 'EXPENSE';
+  if (rawType === 'income') {
+    type = 'income';
+    txType = 'INCOME';
+  } else if (rawType === 'transfer') {
+    type = 'transfer';
+    txType = 'TRANSFER';
+  }
+
+  // Payment mode normalization
+  const rawMode = String(rawPayload?.paymentMode ?? 'cash')
+    .trim()
+    .toLowerCase();
+  let paymentMode: 'cash' | 'upi' | 'bank' | 'card' = 'cash';
+  if (rawMode === 'upi' || rawMode === 'online' || rawMode === 'gpay' || rawMode === 'phonepe' || rawMode === 'paytm') {
+    paymentMode = 'upi';
+  } else if (rawMode === 'bank') {
+    paymentMode = 'bank';
+  } else if (rawMode === 'card') {
+    paymentMode = 'card';
+  }
+
+  // Date validation & stale LLM year guard
+  const rawDateStr = typeof rawPayload?.date === 'string' ? rawPayload.date.trim() : '';
+  let finalDate = todayLocal;
+  if (isValidLocalYMD(rawDateStr)) {
+    const parsedYear = Number(rawDateStr.slice(0, 4));
+    if (parsedYear === currentLocalYear || queryHasExplicitYear) {
+      finalDate = rawDateStr;
+    }
+  } else if (/(?:^|[\s,.;:!?'"])कल(?:$|[\s,.;:!?'"])|\byesterday\b/i.test(rawQuery)) {
+    const yDate = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1);
+    finalDate = formatLocalYYYYMMDD(yDate);
+  }
+
+  // Item name normalization (edge postposition trim + Hindi STT dictionary)
+  const rawItem = String(rawPayload?.itemName || rawPayload?.vendor || rawQuery || '').trim();
+  const cleanedItem = normalizeItemName(stripEdgePostpositions(rawItem), appLang) || stripEdgePostpositions(rawItem) || 'Entry';
+  const shopName =
+    typeof rawPayload?.shopName === 'string' && rawPayload.shopName.trim()
+      ? rawPayload.shopName.trim()
+      : undefined;
+
+  return {
+    itemName: cleanedItem,
+    amount: Number(amount.toFixed(2)),
+    type,
+    txType,
+    paymentMode,
+    date: finalDate,
+    timestamp: localYMDToEpochMs(finalDate, nowDate),
+    spaceId: options.activeSpaceId,
+    shopName,
+    updatedAt: nowDate.toISOString(),
+  };
 }
 
 /**

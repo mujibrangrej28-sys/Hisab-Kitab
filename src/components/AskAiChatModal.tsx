@@ -19,6 +19,7 @@ import {
   parseCmdEndTag,
   buildCompactFastAiContext,
   findTargetTransactionsForCommand,
+  sanitizeLayer2Transaction,
   type FastBotCommand,
   type FastBotNavTab,
 } from '../utils/fastBotRouter';
@@ -215,19 +216,35 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     txType: TransactionType;
     amount: number;
     label: string;
-    paymentMode: 'CASH' | 'UPI';
+    paymentMode: 'CASH' | 'UPI' | 'BANK' | 'CARD';
     quantity?: number;
     unit?: string;
     rate?: number;
     shopName?: string;
     rawNote: string;
     isVoice?: boolean;
+    timestamp?: number;
+    updatedAt?: string;
+    spaceId?: string;
   }): Transaction | null => {
-    if (!onAddTransaction || !params.amount || params.amount <= 0) return null;
+    if (!onAddTransaction || !Number.isFinite(params.amount) || params.amount <= 0) return null;
 
     const cashWallet = wallets.find((w) => w.type === 'CASH') || wallets[0];
-    const onlineWallet = wallets.find((w) => w.type !== 'CASH') || cashWallet;
-    const chosenWallet = params.paymentMode === 'UPI' ? onlineWallet : cashWallet;
+    const bankWallet = wallets.find((w) => w.type === 'BANK_ACCOUNT');
+    const cardWallet = wallets.find((w) => w.type === 'CREDIT_CARD');
+    const onlineWallet =
+      wallets.find((w) => w.type === 'UPI' || w.type === 'WALLET') ||
+      bankWallet ||
+      wallets.find((w) => w.type !== 'CASH') ||
+      cashWallet;
+    const chosenWallet =
+      params.paymentMode === 'BANK'
+        ? bankWallet || onlineWallet
+        : params.paymentMode === 'CARD'
+          ? cardWallet || onlineWallet
+          : params.paymentMode === 'UPI'
+            ? onlineWallet
+            : cashWallet;
     const generalCat =
       categories.find((c) => c.name.toLowerCase().includes('general')) || categories[0];
 
@@ -238,13 +255,18 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     const cleanQty = params.quantity && params.quantity > 0 ? params.quantity : 1;
     const cleanUnit = normalizeTxUnit(params.unit);
     const cleanRate = params.rate && params.rate > 0 ? Number(params.rate.toFixed(2)) : cleanAmount;
+    const ts =
+      typeof params.timestamp === 'number' && Number.isFinite(params.timestamp)
+        ? params.timestamp
+        : Date.now();
+    const updatedIso = params.updatedAt || new Date().toISOString();
 
     const newTx: Transaction = {
       id: `tx-fast-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      workspaceId: workspace.id,
+      workspaceId: params.spaceId || workspace.id,
       amount: cleanAmount,
       type: params.txType,
-      timestamp: Date.now(),
+      timestamp: ts,
       walletId: chosenWallet?.id || 'w-cash',
       categoryId: generalCat?.id || 'c-general',
       vendor: params.label,
@@ -258,7 +280,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
       isSmsParsed: false,
       isSettled: isUdhaar ? false : undefined,
       createdAt: Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: updatedIso,
     };
 
     onAddTransaction(newTx);
@@ -267,7 +289,8 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
 
   const executeLayer2Command = (
     cmd: FastBotCommand,
-    rawQuery: string
+    rawQuery: string,
+    isVoice = false
   ): {
     undoTx?: ChatMessage['undoTx'];
     pendingConfirm?: PendingConfirmState;
@@ -275,26 +298,35 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
     const payload = cmd.payload || {};
 
     if (cmd.type === 'ADD_ENTRY') {
-      const amt = Math.round(Number(payload.amount) || 0);
-      const label = String(payload.itemName || payload.vendor || rawQuery).trim();
-      const txType: TransactionType =
-        payload.txType === 'INCOME' ? 'INCOME' : 'EXPENSE';
-      const mode: 'CASH' | 'UPI' =
-        String(payload.paymentMode || '').toUpperCase() === 'UPI' ? 'UPI' : 'CASH';
-      const shopName =
-        typeof payload.shopName === 'string' && payload.shopName.trim()
-          ? payload.shopName.trim()
-          : undefined;
+      const sanitized = sanitizeLayer2Transaction(payload, {
+        activeSpaceId: workspace.id,
+        rawQuery,
+        appLang: lang,
+      });
+      if (!sanitized) return {};
+
+      const mode: 'CASH' | 'UPI' | 'BANK' | 'CARD' =
+        sanitized.paymentMode === 'upi'
+          ? 'UPI'
+          : sanitized.paymentMode === 'bank'
+            ? 'BANK'
+            : sanitized.paymentMode === 'card'
+              ? 'CARD'
+              : 'CASH';
       const created = createAndSaveEntry({
-        txType,
-        amount: amt,
-        label,
+        txType: sanitized.txType,
+        amount: sanitized.amount,
+        label: sanitized.itemName,
         paymentMode: mode,
-        shopName,
+        shopName: sanitized.shopName,
         rawNote: rawQuery,
+        isVoice,
+        timestamp: sanitized.timestamp,
+        updatedAt: sanitized.updatedAt,
+        spaceId: sanitized.spaceId,
       });
       if (created) {
-        return { undoTx: { id: created.id, label: `₹${created.amount} ${label}` } };
+        return { undoTx: { id: created.id, label: `₹${created.amount} ${sanitized.itemName}` } };
       }
       return {};
     }
@@ -540,7 +572,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
         if (res.ok && res.text) {
           const parsed = parseCmdEndTag(res.text);
           const extra = parsed.command
-            ? executeLayer2Command(parsed.command, clean)
+            ? executeLayer2Command(parsed.command, clean, isVoice)
             : {};
 
           const finalReply =
@@ -970,7 +1002,7 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
               <span className="text-[11px] font-bold text-amber-900 truncate">
-                माइक शुरू हो रहा है... / Starting...
+                माइक खुल रहा है... / Starting mic...
               </span>
             </div>
             <button

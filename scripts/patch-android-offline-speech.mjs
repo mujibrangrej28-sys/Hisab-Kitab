@@ -82,12 +82,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 )
 public class OfflineSpeechPlugin extends Plugin {
     private static final long RETRY_RELEASE_DELAY_MS = 150L;
+    private static final long BUSY_RETRY_DELAY_MS = 300L;
+    private static final long READY_WATCHDOG_MS = 3500L;
     private static final long RMS_THROTTLE_MS = 140L;
     private static final long SUPPORT_CHECK_TIMEOUT_MS = 3000L;
 
     private SpeechRecognizer activeRecognizer = null;
     private boolean isCancelledByUser = false;
     private boolean hasCapturedPartial = false;
+    private boolean didReceiveReady = false;
+    private boolean emittedStarted = false;
+    private boolean hasRetriedBusy = false;
     private int activeSessionId = 0;
     private int fallbackStage = 0; // 0 = onDevice(primary), 1 = standard+preferOffline(primary), 2 = standard+preferOffline(fallbackLang)
     private long lastRmsEmitTimeMs = 0L;
@@ -95,6 +100,7 @@ public class OfflineSpeechPlugin extends Plugin {
     private String fallbackLanguage = "en-IN";
     private boolean currentPreferOffline = true;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable readyWatchdogRunnable = null;
 
     @Override
     protected void handleOnDestroy() {
@@ -102,6 +108,7 @@ public class OfflineSpeechPlugin extends Plugin {
         runOnUi(() -> {
             isCancelledByUser = true;
             activeSessionId += 1;
+            clearReadyWatchdog();
             destroyActiveRecognizer();
         });
     }
@@ -114,7 +121,15 @@ public class OfflineSpeechPlugin extends Plugin {
         }
     }
 
+    private void clearReadyWatchdog() {
+        if (readyWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(readyWatchdogRunnable);
+            readyWatchdogRunnable = null;
+        }
+    }
+
     private void destroyActiveRecognizer() {
+        clearReadyWatchdog();
         if (activeRecognizer != null) {
             try {
                 activeRecognizer.cancel();
@@ -178,6 +193,16 @@ public class OfflineSpeechPlugin extends Plugin {
         notifyListeners("listeningState", obj);
     }
 
+    private void emitStartedOnce(final int mySessionId) {
+        if (mySessionId != activeSessionId || isCancelledByUser) return;
+        didReceiveReady = true;
+        clearReadyWatchdog();
+        if (!emittedStarted) {
+            emittedStarted = true;
+            emitState("started");
+        }
+    }
+
     private void emitSpeechError(int code, String message) {
         JSObject obj = new JSObject();
         obj.put("code", code);
@@ -203,6 +228,7 @@ public class OfflineSpeechPlugin extends Plugin {
     }
 
     private void scheduleStageFallback(final int mySessionId, final int nextStage, final boolean useOnDevice, final String targetLang) {
+        clearReadyWatchdog();
         destroyActiveRecognizer();
         mainHandler.postDelayed(() -> {
             if (mySessionId != activeSessionId || isCancelledByUser) {
@@ -213,8 +239,55 @@ public class OfflineSpeechPlugin extends Plugin {
         }, RETRY_RELEASE_DELAY_MS);
     }
 
-    private void handleStageFailure(final int mySessionId, final int errorCode, final String errorMessage) {
+    private void scheduleBusyRetry(final int mySessionId, final boolean useOnDevice, final String targetLang) {
+        clearReadyWatchdog();
+        destroyActiveRecognizer();
+        mainHandler.postDelayed(() -> {
+            if (mySessionId != activeSessionId || isCancelledByUser) {
+                return;
+            }
+            startRecognizerStage(mySessionId, useOnDevice, targetLang);
+        }, BUSY_RETRY_DELAY_MS);
+    }
+
+    private void scheduleReadyWatchdog(final int mySessionId, final boolean useOnDevice, final String targetLang) {
+        clearReadyWatchdog();
+        readyWatchdogRunnable = () -> {
+            readyWatchdogRunnable = null;
+            if (mySessionId != activeSessionId || isCancelledByUser || didReceiveReady) {
+                return;
+            }
+            if (!hasRetriedBusy) {
+                hasRetriedBusy = true;
+                scheduleBusyRetry(mySessionId, useOnDevice, targetLang);
+            } else {
+                destroyActiveRecognizer();
+                emitSpeechError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY, "Microphone busy — please tap again");
+                emitState("stopped");
+            }
+        };
+        mainHandler.postDelayed(readyWatchdogRunnable, READY_WATCHDOG_MS);
+    }
+
+    private void handleStageFailure(
+        final int mySessionId,
+        final boolean useOnDevice,
+        final String targetLang,
+        final int errorCode,
+        final String errorMessage
+    ) {
+        clearReadyWatchdog();
         if (mySessionId != activeSessionId || isCancelledByUser) {
+            return;
+        }
+
+        // Single clean retry on ERROR_RECOGNIZER_BUSY (8) or ERROR_AUDIO (3) before emitting any error
+        if (
+            !hasRetriedBusy &&
+            (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || errorCode == SpeechRecognizer.ERROR_AUDIO)
+        ) {
+            hasRetriedBusy = true;
+            scheduleBusyRetry(mySessionId, useOnDevice, targetLang);
             return;
         }
 
@@ -265,7 +338,7 @@ public class OfflineSpeechPlugin extends Plugin {
 
         SpeechRecognizer recognizer;
         try {
-            if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (currentPreferOffline && useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
             } else {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(context);
@@ -281,15 +354,22 @@ public class OfflineSpeechPlugin extends Plugin {
         }
 
         activeRecognizer = recognizer;
+        didReceiveReady = false;
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override
             public void onReadyForSpeech(Bundle params) {
+                clearReadyWatchdog();
                 if (mySessionId != activeSessionId || isCancelledByUser) return;
-                emitState("started");
+                emitStartedOnce(mySessionId);
             }
 
             @Override
-            public void onBeginningOfSpeech() {}
+            public void onBeginningOfSpeech() {
+                clearReadyWatchdog();
+                if (mySessionId != activeSessionId || isCancelledByUser) return;
+                // Safety fallback if an OEM fires onBeginningOfSpeech before onReadyForSpeech
+                emitStartedOnce(mySessionId);
+            }
 
             @Override
             public void onRmsChanged(float rmsdB) {
@@ -310,12 +390,14 @@ public class OfflineSpeechPlugin extends Plugin {
 
             @Override
             public void onError(int error) {
+                clearReadyWatchdog();
                 if (mySessionId != activeSessionId || isCancelledByUser) return;
-                handleStageFailure(mySessionId, error, readableErrorReason(error));
+                handleStageFailure(mySessionId, useOnDevice, targetLang, error, readableErrorReason(error));
             }
 
             @Override
             public void onResults(Bundle results) {
+                clearReadyWatchdog();
                 if (mySessionId != activeSessionId || isCancelledByUser) {
                     destroyActiveRecognizer();
                     return;
@@ -333,6 +415,7 @@ public class OfflineSpeechPlugin extends Plugin {
 
             @Override
             public void onPartialResults(Bundle partialResults) {
+                clearReadyWatchdog();
                 if (mySessionId != activeSessionId || isCancelledByUser) return;
                 ArrayList<String> matches = partialResults != null
                     ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -341,6 +424,7 @@ public class OfflineSpeechPlugin extends Plugin {
                     ? matches.get(0).trim()
                     : "";
                 if (!best.isEmpty()) {
+                    emitStartedOnce(mySessionId);
                     hasCapturedPartial = true;
                     emitMatchesEvent("partialResults", best, matches);
                 }
@@ -353,12 +437,15 @@ public class OfflineSpeechPlugin extends Plugin {
         Intent intent = buildRecognitionIntent(targetLang, currentPreferOffline);
         try {
             recognizer.startListening(intent);
+            // Do NOT emit "started" here — wait strictly for hardware onReadyForSpeech
+            scheduleReadyWatchdog(mySessionId, useOnDevice, targetLang);
         } catch (Throwable t) {
+            clearReadyWatchdog();
             if (mySessionId != activeSessionId || isCancelledByUser) {
                 destroyActiveRecognizer();
                 return;
             }
-            handleStageFailure(mySessionId, SpeechRecognizer.ERROR_CLIENT, "startListening failed: " + t.getMessage());
+            handleStageFailure(mySessionId, useOnDevice, targetLang, SpeechRecognizer.ERROR_CLIENT, "startListening failed: " + t.getMessage());
         }
     }
 
@@ -376,8 +463,12 @@ public class OfflineSpeechPlugin extends Plugin {
         final boolean preferOffline = call.getBoolean("preferOffline", true);
 
         runOnUi(() -> {
+            clearReadyWatchdog();
             isCancelledByUser = false;
             hasCapturedPartial = false;
+            didReceiveReady = false;
+            emittedStarted = false;
+            hasRetriedBusy = false;
             lastRmsEmitTimeMs = 0L;
             final int mySessionId = ++activeSessionId;
 
@@ -399,6 +490,7 @@ public class OfflineSpeechPlugin extends Plugin {
     @PluginMethod
     public void stopListening(PluginCall call) {
         runOnUi(() -> {
+            clearReadyWatchdog();
             if (activeRecognizer != null) {
                 try {
                     activeRecognizer.stopListening();
@@ -413,6 +505,7 @@ public class OfflineSpeechPlugin extends Plugin {
         runOnUi(() -> {
             isCancelledByUser = true;
             activeSessionId += 1;
+            clearReadyWatchdog();
             destroyActiveRecognizer();
             emitState("stopped");
             call.resolve();

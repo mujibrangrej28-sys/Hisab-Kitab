@@ -140,6 +140,8 @@ const PHRASE_ENTRIES: Array<[string, DictEntry]> = [
   ['सरसो तेल', { hi: 'सरसों तेल' }],
   ['सरसों का तेल', { hi: 'सरसों तेल' }],
   ['देशी घी', { hi: 'देसी घी' }],
+  ['तास के पत्ते', { hi: 'ताश के पत्ते' }],
+  ['ताश के पत्ते', { hi: 'ताश के पत्ते' }],
 ];
 
 // Single-word dictionary (Hinglish + Marwari -> always Hindi; Pure English -> HI in hi mode, Title Case EN in en mode)
@@ -437,8 +439,9 @@ const WORD_ENTRIES: Record<string, DictEntry> = {
   bread: { hi: 'ब्रेड', en: 'Bread' },
   bred: { hi: 'ब्रेड', en: 'Bread' },
   rusk: { hi: 'रस्क', en: 'Rusk' },
-  tost: { hi: 'रस्क' },
-  toast: { hi: 'रस्क', en: 'Toast' },
+  tost: { hi: 'टोस्ट' },
+  toss: { hi: 'टोस्ट' },
+  toast: { hi: 'टोस्ट', en: 'Toast' },
   maggi: { hi: 'मैगी' },
   maggie: { hi: 'मैगी' },
   noodles: { hi: 'मैगी', en: 'Noodles' },
@@ -515,9 +518,50 @@ const WORD_ENTRIES: Record<string, DictEntry> = {
   bijli: { hi: 'बिजली' },
   gas: { hi: 'गैस', en: 'Gas' },
 
-  // === Devanagari Common Typo Fixes ===
+  // === Devanagari Common Typo & Hindi/Rajasthani STT Fixes ===
+  'तास': { hi: 'टोस्ट' },
+  'ताश': { hi: 'टोस्ट' },
+  'टॉस': { hi: 'टोस्ट' },
+  'टोस': { hi: 'टोस्ट' },
+  'टोस्ट': { hi: 'टोस्ट' },
+  'टौस्ट': { hi: 'टोस्ट' },
+  'छास': { hi: 'छाछ' },
+  'छाच': { hi: 'छाछ' },
+  'लसण': { hi: 'लहसुन' },
+  'लसन': { hi: 'लहसुन' },
+  'धणिया': { hi: 'धनिया' },
+  'लूण': { hi: 'नमक' },
+  'लुण': { hi: 'नमक' },
+  'कचोरी': { hi: 'कचौरी' },
+  'कचौड़ी': { hi: 'कचौरी' },
+  'समोशा': { hi: 'समोसा' },
+  'सर्फ': { hi: 'सर्फ़' },
+  'सरफ': { hi: 'सर्फ़' },
+  'माचीस': { hi: 'माचिस' },
+  'माचिश': { hi: 'माचिस' },
+  'अगरबती': { hi: 'अगरबत्ती' },
+  'मोमबती': { hi: 'मोमबत्ती' },
+  'विस्कीट': { hi: 'बिस्किट' },
+  'बरेड': { hi: 'ब्रेड' },
+  'ब्रैड': { hi: 'ब्रेड' },
+  'डलिया': { hi: 'दलिया' },
+  'पोवा': { hi: 'पोहा' },
+  'बेशन': { hi: 'बेसन' },
+  'सुजी': { hi: 'सूजी' },
+  'पनिर': { hi: 'पनीर' },
+  'जिरा': { hi: 'जीरा' },
+  'सक्कर': { hi: 'शक्कर' },
+  'सकर': { hi: 'शक्कर' },
   'शकर': { hi: 'शक्कर' },
   'शकर्र': { hi: 'शक्कर' },
+  'गुड': { hi: 'गुड़' },
+  'अटा': { hi: 'आटा' },
+  'आट्टा': { hi: 'आटा' },
+  'मेदा': { hi: 'मैदा' },
+  'मेगी': { hi: 'मैगी' },
+  'मॅगी': { hi: 'मैगी' },
+  'नमकिन': { hi: 'नमकीन' },
+  'जलेबि': { hi: 'जलेबी' },
   'आलु': { hi: 'आलू' },
   'दुध': { hi: 'दूध' },
   'टमातर': { hi: 'टमाटर' },
@@ -638,26 +682,57 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const EDGE_POSTPOSITIONS = new Set([
+  'के', 'का', 'की', 'को', 'में', 'से', 'पर', 'वाला', 'वाली', 'वाले', 'लिए',
+]);
+
+const TOAST_STT_WORDS = new Set([
+  'तास', 'ताश', 'टॉस', 'टोस', 'टोस्ट', 'टौस्ट', 'tost', 'toss', 'toast',
+]);
+
+/**
+ * Trims ONLY leading and trailing standalone Hindi postpositions using Unicode-safe whitespace boundaries.
+ * Preserves middle phrases like "दूध का बिल" and "ताश के पत्ते" untouched.
+ */
+export function stripEdgePostpositions(rawText: string): string {
+  const tokens = String(rawText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  while (tokens.length > 0 && EDGE_POSTPOSITIONS.has(tokens[0])) {
+    tokens.shift();
+  }
+  while (tokens.length > 0 && EDGE_POSTPOSITIONS.has(tokens[tokens.length - 1])) {
+    tokens.pop();
+  }
+  return tokens.join(' ');
+}
+
 /**
  * Deterministic, 100% offline grocery item name normalizer & Hinglish-to-Hindi converter.
  * - Hinglish & Marwari words -> ALWAYS clean Hindi Devanagari (`sakar` -> `शक्कर`, `aalu` -> `आलू`).
  * - Pure English grocery words -> Hindi Devanagari in `'hi'` mode, Title Case English in `'en'` mode.
- * - Already-Devanagari typos -> clean Hindi Devanagari (`आलु` -> `आलू`, `शकर` -> `शक्कर`).
- * - Fuzzy Levenshtein runs ONLY on ASCII tokens length >= 5 with matching first char,
- *   never touching person/custom names (`ramesh`, `meera`, `rani`, `chanda`).
+ * - Already-Devanagari typos & STT mishearings -> clean Hindi Devanagari (`तास/ताश/टॉस` -> `टोस्ट`).
+ * - Guard: preserves playing cards (`ताश के पत्ते` / `पत्ते` / `पत्ता` / `cards`) untouched.
+ * - Trims ONLY edge postpositions (`के तास` -> `टोस्ट`), preserving middle postpositions (`दूध का बिल`).
  */
 export function normalizeItemName(
   rawName: string,
   appLang: NormalizerLang = 'hi'
 ): string {
-  const trimmed = String(rawName || '').replace(/\s+/g, ' ').trim();
+  const trimmed = stripEdgePostpositions(String(rawName || '').replace(/\s+/g, ' ').trim());
   if (!trimmed) return '';
+
+  const isPlayingCardsPhrase = /(?:पत्ते|पत्ता|\bcards?\b)/i.test(trimmed);
 
   // Fast exact full-string lookup first (handles multi-word phrases & exact single words)
   const fullLower = trimmed.toLowerCase();
-  const directWord = WORD_ENTRIES[fullLower];
-  if (directWord) {
-    return resolveEntry(directWord, appLang);
+  if (!(isPlayingCardsPhrase && TOAST_STT_WORDS.has(fullLower))) {
+    const directWord = WORD_ENTRIES[fullLower];
+    if (directWord) {
+      return resolveEntry(directWord, appLang);
+    }
   }
   for (const [phrase, entry] of SORTED_PHRASES) {
     if (fullLower === phrase) {
@@ -689,6 +764,9 @@ export function normalizeItemName(
     if (tok.startsWith('\uE000') && tok.endsWith('\uE001')) return tok;
 
     const lower = tok.toLowerCase();
+    if (isPlayingCardsPhrase && TOAST_STT_WORDS.has(lower)) {
+      return tok;
+    }
     const exact = WORD_ENTRIES[lower];
     if (exact) {
       return resolveEntry(exact, appLang);
@@ -702,10 +780,12 @@ export function normalizeItemName(
     return tok;
   });
 
-  // Step 3: Restore phrase placeholders and clean whitespace
-  return tokens
-    .join(' ')
-    .replace(/\uE000(\d+)\uE001/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // Step 3: Restore phrase placeholders, trim any remaining edge postpositions, and clean whitespace
+  return stripEdgePostpositions(
+    tokens
+      .join(' ')
+      .replace(/\uE000(\d+)\uE001/g, (_m, idxStr: string) => placeholders[Number(idxStr)] ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }

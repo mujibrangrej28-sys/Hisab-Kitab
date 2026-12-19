@@ -6,7 +6,7 @@ import {
   type OfflineSupportInfo,
   type VoiceErrorMeta,
 } from '../utils/voiceInput';
-import { stopSpeakingAsync } from '../utils/ttsEngine';
+import { isTtsSpeaking, stopSpeakingAsync } from '../utils/ttsEngine';
 import { unlockSpeechSynthesis } from '../utils/botSpeech';
 
 export type SharedVoicePhase = 'idle' | 'starting' | 'listening';
@@ -37,6 +37,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
   const startingRef = useRef(false);
   const submittedRef = useRef(false);
   const cancelledByUserRef = useRef(false);
+  const jsSessionIdRef = useRef(0);
   const callbacksRef = useRef(options);
   callbacksRef.current = options;
 
@@ -81,6 +82,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
   }, []);
 
   const cancelVoiceImmediate = useCallback(() => {
+    jsSessionIdRef.current += 1;
     cancelledByUserRef.current = true;
     submittedRef.current = true;
     startingRef.current = false;
@@ -92,6 +94,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
 
   const startVoice = useCallback(async (language = 'hi-IN') => {
     if (startingRef.current || stopMicRef.current) return;
+    const myJsSessionId = ++jsSessionIdRef.current;
     startingRef.current = true;
     submittedRef.current = false;
     cancelledByUserRef.current = false;
@@ -104,38 +107,49 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
     unlockSpeechSynthesis();
 
     let sessionEnded = false;
-    let listeningStarted = false;
+    const isActive = () =>
+      myJsSessionId === jsSessionIdRef.current &&
+      !sessionEnded &&
+      !cancelledByUserRef.current;
 
     try {
       const stop = await startVoiceRecognition({
         language,
-        preStopAudio: stopSpeakingAsync,
+        preStopAudio: async () => {
+          const wasSpeaking = isTtsSpeaking();
+          await stopSpeakingAsync();
+          return wasSpeaking;
+        },
         onStarting: () => {
-          if (!sessionEnded && !cancelledByUserRef.current) {
+          if (isActive()) {
             setVoicePhase('starting');
           }
         },
         onStart: () => {
-          if (!sessionEnded && !cancelledByUserRef.current) {
-            listeningStarted = true;
-            startingRef.current = false;
-            setVoicePhase('listening');
+          if (!isActive()) {
+            // Late hardware started after cancel -> immediately kill native mic
+            cancelActiveVoiceRecognition();
+            return;
           }
+          startingRef.current = false;
+          setVoicePhase('listening');
         },
         onPartialResult: (partial) => {
-          if (!sessionEnded && !cancelledByUserRef.current) {
+          if (isActive()) {
             callbacksRef.current.onPartialResult?.(partial);
           }
         },
         onRmsChange: (rmsDb) => {
-          if (!sessionEnded && !cancelledByUserRef.current) {
+          if (isActive()) {
             // Normalize typical Android RMS dB range (-2 .. 10) into 0 .. 1
             const norm = Math.max(0, Math.min(1, (rmsDb + 2) / 12));
             setRmsLevel(norm);
           }
         },
         onResult: (finalText) => {
-          if (submittedRef.current || cancelledByUserRef.current) return;
+          if (myJsSessionId !== jsSessionIdRef.current || submittedRef.current || cancelledByUserRef.current) {
+            return;
+          }
           submittedRef.current = true;
           sessionEnded = true;
           startingRef.current = false;
@@ -148,6 +162,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
           }
         },
         onError: (err: string, meta?: VoiceErrorMeta) => {
+          if (myJsSessionId !== jsSessionIdRef.current) return;
           sessionEnded = true;
           startingRef.current = false;
           stopMicRef.current = null;
@@ -160,6 +175,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
           }
         },
         onFallbackToKeyboard: () => {
+          if (myJsSessionId !== jsSessionIdRef.current) return;
           sessionEnded = true;
           startingRef.current = false;
           stopMicRef.current = null;
@@ -170,6 +186,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
           }
         },
         onEnd: () => {
+          if (myJsSessionId !== jsSessionIdRef.current) return;
           sessionEnded = true;
           startingRef.current = false;
           stopMicRef.current = null;
@@ -177,14 +194,12 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
           setVoicePhase('idle');
         },
       });
-      if (!sessionEnded && !cancelledByUserRef.current) {
+      if (isActive()) {
+        // Keep stopMicRef & 'starting' phase alive while waiting for genuine native onReadyForSpeech
         stopMicRef.current = stop;
-        if (!listeningStarted) {
-          setVoicePhase((prev) => (prev === 'starting' ? 'idle' : prev));
-          stopMicRef.current = null;
-        }
       }
     } catch (err) {
+      if (myJsSessionId !== jsSessionIdRef.current) return;
       sessionEnded = true;
       stopMicRef.current = null;
       setRmsLevel(0);
@@ -198,7 +213,9 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
         );
       }
     } finally {
-      startingRef.current = false;
+      if (myJsSessionId === jsSessionIdRef.current) {
+        startingRef.current = false;
+      }
     }
   }, []);
 

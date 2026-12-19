@@ -63,6 +63,19 @@ let testNativePlatformOverride: boolean | null = null;
 let testNativePluginOverride: NativeTextToSpeechPlugin | null = null;
 let activePlaybackToken = 0;
 let activeWebFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let isCurrentlySpeaking = false;
+
+export function isTtsSpeaking(): boolean {
+  if (isCurrentlySpeaking) return true;
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      return Boolean(window.speechSynthesis.speaking);
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 export function getBotVoiceLang(): BotVoiceLang {
   if (inMemoryVoiceLang) return inMemoryVoiceLang;
@@ -281,6 +294,7 @@ function clearWebFallbackTimer(): void {
 
 export function stopSpeaking(): void {
   activePlaybackToken += 1;
+  isCurrentlySpeaking = false;
   clearWebFallbackTimer();
 
   if (isNativePlatformActive()) {
@@ -304,6 +318,7 @@ export function stopSpeaking(): void {
 
 export async function stopSpeakingAsync(): Promise<void> {
   activePlaybackToken += 1;
+  isCurrentlySpeaking = false;
   clearWebFallbackTimer();
 
   if (isNativePlatformActive()) {
@@ -367,12 +382,14 @@ function speakWithWebSpeech(
       finished = true;
       clearWebFallbackTimer();
       if (token === activePlaybackToken) {
+        isCurrentlySpeaking = false;
         options?.onEnd?.();
       }
     };
 
     utterance.onstart = () => {
       if (token === activePlaybackToken) {
+        isCurrentlySpeaking = true;
         options?.onStart?.();
       }
     };
@@ -389,6 +406,7 @@ function speakWithWebSpeech(
       finish();
     };
 
+    isCurrentlySpeaking = true;
     options?.onStart?.();
     synth.cancel();
     synth.resume?.();
@@ -456,6 +474,7 @@ export async function speakText(
       0.95
     );
 
+    isCurrentlySpeaking = true;
     options?.onStart?.();
 
     try {
@@ -473,6 +492,7 @@ export async function speakText(
 
       await nativePlugin.speak(speakPayload);
       if (token === activePlaybackToken) {
+        isCurrentlySpeaking = false;
         options?.onEnd?.();
       }
       return true;

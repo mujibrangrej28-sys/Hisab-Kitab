@@ -63,7 +63,7 @@ export interface VoiceListenOptions {
   onError?: (err: string, meta?: VoiceErrorMeta) => void;
   onFallbackToKeyboard?: () => void;
   onEnd?: () => void;
-  preStopAudio?: () => Promise<void>;
+  preStopAudio?: () => Promise<boolean | void> | boolean | void;
   preStartDelayMs?: number;
   retryDelayMs?: number;
   inactivityTimeoutMs?: number;
@@ -374,8 +374,11 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     const plugin = getNativeSpeechPlugin();
     const isOfflineNow =
       typeof navigator !== 'undefined' && navigator.onLine === false;
+    // Unify BOTH Online (preferOffline: false) and Offline (preferOffline: true) on OfflineSpeechPlugin.
+    // Preserve unit-test override behavior when a test injects ONLY testNativePluginOverride.
     const shouldUseOfflineNative =
-      Boolean(testOfflinePluginOverride) || (isOfflineNow && !testNativePluginOverride);
+      Boolean(testOfflinePluginOverride) || !testNativePluginOverride;
+    const preferOfflineFlag = isOfflineNow;
 
     let latestTranscript = '';
     let startedEmitted = false;
@@ -545,26 +548,40 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         return () => {};
       }
 
-      // 1b. Pure-native offline SpeechRecognizer branch (when device is offline on Android APK)
+      // 1b. Unified pure-native SpeechRecognizer branch (BOTH Online & Offline on Android APK)
       if (offlinePlugin) {
         if (preStopAudio) {
-          await withTimeout(Promise.resolve().then(() => preStopAudio()), CLEANUP_TIMEOUT_MS);
+          let wasSpeaking = false;
+          try {
+            const ret = await Promise.race([
+              Promise.resolve().then(() => preStopAudio()),
+              new Promise<void>((resolve) => setTimeout(resolve, CLEANUP_TIMEOUT_MS)),
+            ]);
+            wasSpeaking = ret === true;
+          } catch {
+            wasSpeaking = false;
+          }
+          // Smart TTS audio-focus release: wait 350ms ONLY if TTS was actively speaking
+          if (wasSpeaking) {
+            await delay(350);
+          }
         }
         await withTimeout(Promise.resolve().then(() => offlinePlugin.cancelListening()), CLEANUP_TIMEOUT_MS);
-        if (isStale()) return () => {};
+        if (isStale() || cancelledByUser) return () => {};
         if (typeof offlinePlugin.removeAllListeners === 'function') {
           await withTimeout(Promise.resolve().then(() => offlinePlugin.removeAllListeners!()), CLEANUP_TIMEOUT_MS);
         }
 
-        // Refresh support info quickly (bounded) so error 7 knows whether Hindi pack is installed
-        const supportInfo =
-          getLastKnownOfflineSupport() ||
-          (await Promise.race([
-            checkOfflineSpeechSupport(),
-            new Promise<OfflineSupportInfo | null>((resolve) =>
-              setTimeout(() => resolve(null), 600)
-            ),
-          ]));
+        // Refresh support info quickly (bounded) when offline so error 7 knows whether Hindi pack is installed
+        const supportInfo = preferOfflineFlag
+          ? getLastKnownOfflineSupport() ||
+            (await Promise.race([
+              checkOfflineSpeechSupport(),
+              new Promise<OfflineSupportInfo | null>((resolve) =>
+                setTimeout(() => resolve(null), 600)
+              ),
+            ]))
+          : getLastKnownOfflineSupport();
         const hiInstalled = Boolean(supportInfo?.hiInstalled);
         const isEn = language.toLowerCase().startsWith('en');
         const permDeniedMsg = isEn ? MIC_PERMISSION_DENIED_MSG_EN : MIC_PERMISSION_DENIED_MSG_HI;
@@ -575,6 +592,13 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         };
 
         let gotAnyPartial = false;
+        let readyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearReadyFallbackTimer = () => {
+          if (readyFallbackTimer) {
+            clearTimeout(readyFallbackTimer);
+            readyFallbackTimer = null;
+          }
+        };
 
         const armZeroPartialTimeout = () => {
           if (zeroPartialTimer) clearTimeout(zeroPartialTimer);
@@ -583,21 +607,29 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
               finalized = true;
               isStartingNativeLock = false;
               activeCancelHandler = null;
+              clearReadyFallbackTimer();
               cleanupListeners();
               try {
                 void offlinePlugin.cancelListening().catch(() => {});
               } catch {
                 // ignore
               }
-              const errPayload = getOfflineVoiceErrorPayload(
-                hiInstalled ? 7 : 13,
-                language,
-                hiInstalled
-              );
-              onError?.(errPayload.message, {
-                offlinePackNeeded: errPayload.offlinePackNeeded,
-                code: hiInstalled ? 7 : 13,
-              });
+              if (preferOfflineFlag) {
+                const errPayload = getOfflineVoiceErrorPayload(
+                  hiInstalled ? 7 : 13,
+                  language,
+                  hiInstalled
+                );
+                onError?.(errPayload.message, {
+                  offlinePackNeeded: errPayload.offlinePackNeeded,
+                  code: hiInstalled ? 7 : 13,
+                });
+              } else {
+                onError?.(
+                  isEn ? OFFLINE_NO_SPEECH_MATCH_EN : OFFLINE_NO_SPEECH_MATCH_HI,
+                  { offlinePackNeeded: false, code: 7 }
+                );
+              }
               onFallbackToKeyboard?.();
               onEnd?.();
             }
@@ -605,11 +637,22 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         };
 
         const stateSub = await offlinePlugin.addListener('listeningState', (data: { status?: string }) => {
-          if (isStale()) return;
           if (data?.status === 'started') {
+            clearReadyFallbackTimer();
+            // If a late "started" arrives right after user cancelled/started typing, kill hardware mic immediately
+            if (isStale() || cancelledByUser) {
+              try {
+                void offlinePlugin.cancelListening().catch(() => {});
+              } catch {
+                // ignore
+              }
+              return;
+            }
             emitStartedOnce();
             armZeroPartialTimeout();
           } else if (data?.status === 'stopped') {
+            clearReadyFallbackTimer();
+            if (isStale()) return;
             finalize(latestTranscript);
           }
         });
@@ -630,6 +673,8 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
             if (isStale() || cancelledByUser) return;
             const partial = extractBestText(data);
             if (partial) {
+              clearReadyFallbackTimer();
+              emitStartedOnce();
               gotAnyPartial = true;
               if (zeroPartialTimer) {
                 clearTimeout(zeroPartialTimer);
@@ -646,6 +691,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         const finalSub = await offlinePlugin.addListener(
           'finalResults',
           (data: { matches?: string[]; text?: string }) => {
+            clearReadyFallbackTimer();
             if (isStale() || cancelledByUser) return;
             const best = extractBestText(data) || latestTranscript;
             if (best) {
@@ -657,9 +703,29 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         );
         listenerHandles.push(finalSub);
 
+        const tryOnlinePopupFallback = async (): Promise<boolean> => {
+          if (preferOfflineFlag || isStale() || cancelledByUser) return false;
+          try {
+            const res = await plugin.start({
+              language,
+              maxResults: 3,
+              partialResults: false,
+              popup: true,
+              prompt: STAGE2_POPUP_PROMPT,
+            });
+            if (isStale() || cancelledByUser) return true;
+            const matched = (res as { matches?: string[] } | void)?.matches?.[0]?.trim() || '';
+            finalize(matched || latestTranscript);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
         const errSub = await offlinePlugin.addListener(
           'speechError',
           (data: { code?: number; message?: string }) => {
+            clearReadyFallbackTimer();
             if (isStale() || cancelledByUser) return;
             const code = Number(data?.code ?? -1);
             const rawMsg = String(data?.message || '').trim();
@@ -667,6 +733,31 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
               finalize(latestTranscript);
               return;
             }
+
+            // Last-resort online-only popup:true fallback on error 3 (AUDIO), 5 (CLIENT), or 8 (BUSY)
+            if (
+              !preferOfflineFlag &&
+              !testOfflinePluginOverride &&
+              (code === 3 || code === 5 || code === 8)
+            ) {
+              void tryOnlinePopupFallback().then((handled) => {
+                if (handled || finalized || cancelledByUser) return;
+                finalized = true;
+                isStartingNativeLock = false;
+                activeCancelHandler = null;
+                cleanupListeners();
+                onError?.(
+                  isEn
+                    ? `Microphone busy — please tap again (${rawMsg || code})`
+                    : `माइक व्यस्त है — कृपया फिर से टैप करें (${rawMsg || code})`,
+                  { offlinePackNeeded: false, code }
+                );
+                onFallbackToKeyboard?.();
+                onEnd?.();
+              });
+              return;
+            }
+
             finalized = true;
             isStartingNativeLock = false;
             activeCancelHandler = null;
@@ -674,7 +765,7 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
             if (/permission/i.test(rawMsg) || code === 9) {
               onError?.(permDeniedMsg, { offlinePackNeeded: false, code: 9 });
-            } else {
+            } else if (preferOfflineFlag || code === 12 || code === 13) {
               const effectiveHiInstalled =
                 getLastKnownOfflineSupport()?.hiInstalled ?? hiInstalled;
               const errPayload = getOfflineVoiceErrorPayload(code, language, effectiveHiInstalled);
@@ -682,6 +773,18 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
                 offlinePackNeeded: errPayload.offlinePackNeeded,
                 code,
               });
+            } else if (code === 7 || code === 6) {
+              onError?.(
+                isEn ? OFFLINE_NO_SPEECH_MATCH_EN : OFFLINE_NO_SPEECH_MATCH_HI,
+                { offlinePackNeeded: false, code }
+              );
+            } else {
+              onError?.(
+                isEn
+                  ? rawMsg || 'Could not start microphone — please tap again.'
+                  : `माइक शुरू नहीं हो सका — ${rawMsg || 'कृपया फिर से कोशिश करें।'}`,
+                { offlinePackNeeded: false, code }
+              );
             }
             onFallbackToKeyboard?.();
             onEnd?.();
@@ -690,14 +793,47 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         listenerHandles.push(errSub);
 
         const fallbackLanguage = isEn ? 'hi-IN' : 'en-IN';
-        await offlinePlugin.startListening({ language, fallbackLanguage, preferOffline: true });
-        if (isStale()) {
+        await offlinePlugin.startListening({
+          language,
+          fallbackLanguage,
+          preferOffline: preferOfflineFlag,
+        });
+        if (isStale() || cancelledByUser) {
+          clearReadyFallbackTimer();
           cleanupListeners();
+          try {
+            void offlinePlugin.cancelListening().catch(() => {});
+          } catch {
+            // ignore
+          }
           return () => {};
         }
-        emitStartedOnce();
-        armZeroPartialTimeout();
+        // Do NOT fake emitStartedOnce() here! Wait strictly for genuine hardware onReadyForSpeech.
+        // Safety JS backstop (8s, > native 3.5s watchdog + 300ms retry + 3.5s second attempt)
+        readyFallbackTimer = setTimeout(() => {
+          readyFallbackTimer = null;
+          if (!finalized && !cancelledByUser && !startedEmitted) {
+            finalized = true;
+            isStartingNativeLock = false;
+            activeCancelHandler = null;
+            cleanupListeners();
+            try {
+              void offlinePlugin.cancelListening().catch(() => {});
+            } catch {
+              // ignore
+            }
+            onError?.(
+              isEn
+                ? 'Microphone busy — please tap again.'
+                : 'माइक व्यस्त है — कृपया फिर से टैप करें।',
+              { offlinePackNeeded: false, code: 8 }
+            );
+            onFallbackToKeyboard?.();
+            onEnd?.();
+          }
+        }, 8500);
         return () => {
+          clearReadyFallbackTimer();
           stopAndFinalize();
         };
       }
