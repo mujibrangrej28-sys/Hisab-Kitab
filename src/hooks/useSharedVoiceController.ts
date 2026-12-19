@@ -52,10 +52,12 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
     startingRef.current = true;
     submittedRef.current = false;
     setVoiceError(null);
+    setVoicePhase('starting');
     callbacksRef.current.onBeforeStart?.();
     unlockSpeechSynthesis();
 
     let sessionEnded = false;
+    let listeningStarted = false;
 
     try {
       const stop = await startVoiceRecognition({
@@ -66,6 +68,7 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
         },
         onStart: () => {
           if (!sessionEnded) {
+            listeningStarted = true;
             startingRef.current = false;
             setVoicePhase('listening');
           }
@@ -108,13 +111,20 @@ export function useSharedVoiceController(options: UseSharedVoiceControllerOption
       });
       if (!sessionEnded) {
         stopMicRef.current = stop;
+        if (!listeningStarted) {
+          // If startVoiceRecognition returned a no-op without firing callbacks, unlock cleanly
+          setVoicePhase((prev) => (prev === 'starting' ? 'idle' : prev));
+          stopMicRef.current = null;
+        }
       }
-    } catch {
+    } catch (err) {
       sessionEnded = true;
-      startingRef.current = false;
       stopMicRef.current = null;
       setVoicePhase('idle');
-      setVoiceError('माइक शुरू नहीं हो सका (Could not start microphone)');
+      const detail = err instanceof Error && err.message.trim() ? `: ${err.message.trim()}` : '';
+      setVoiceError(`माइक शुरू नहीं हो सका${detail}`);
+    } finally {
+      startingRef.current = false;
     }
   }, []);
 

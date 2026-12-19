@@ -1116,7 +1116,7 @@ test('ttsEngine routes native Android TTS and Web Speech with language & male/fe
   }
 });
 
-test('voiceInput uses strict silent headless mode on native Android (popup: false, partialResults: true, maxResults: 3), retries once, and reports bilingual mic errors inline', async () => {
+test('voiceInput uses 2-stage native strategy (popup:false -> popup:true fallback), ignores OEM false-negative available(), and reports exact inline errors', async () => {
   const {
     startVoiceRecognition,
     setVoiceInputOverridesForTest,
@@ -1128,13 +1128,16 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
     partialResults?: boolean;
     popup?: boolean;
     maxResults?: number;
+    prompt?: string;
   }> = [];
   const listeners = new Map<string, (data: unknown) => void>();
   let permissionResult: 'granted' | 'denied' = 'granted';
   let checkPermResult: 'granted' | 'denied' | 'prompt' = 'prompt';
   let isAvailable = true;
   let stopCalled = 0;
-  let failFirstStart = false;
+  let failStage1 = false;
+  let failStage2 = false;
+  let stage2Matches: string[] = [];
   let startAttempts = 0;
 
   setVoiceInputOverridesForTest({
@@ -1157,8 +1160,14 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
       start: async (opts) => {
         startAttempts += 1;
         startCalls.push(opts);
-        if (failFirstStart && startAttempts === 1) {
+        if (failStage1 && startAttempts === 1) {
           throw new Error('Recognizer busy');
+        }
+        if (failStage2 && opts.popup === true) {
+          throw new Error('Activity unavailable');
+        }
+        if (opts.popup === true) {
+          return { matches: stage2Matches };
         }
         return { matches: [] };
       },
@@ -1170,7 +1179,7 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
   });
 
   try {
-    // 1. Streaming partialResults + stopped listeningState submits once with popup strictly false
+    // 1. Stage 1 silent mode + streaming partialResults + single-submit guard
     const partials: string[] = [];
     const results: string[] = [];
     const errors: string[] = [];
@@ -1203,15 +1212,12 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
     assert.equal(startCalls[0].partialResults, true);
     assert.equal(startCalls[0].maxResults, 3);
     assert.equal(startCalls[0].language, 'hi-IN');
-
-    // 1 pre-start stop() clears any stale native recognizer before starting cleanly
     assert.equal(stopCalled, 1);
 
     listeners.get('partialResults')?.({ matches: ['100 ग्राम'] });
     listeners.get('partialResults')?.({ matches: ['100 ग्राम टमाटर 80 रुपये किलो'] });
     assert.deepEqual(partials, ['100 ग्राम', '100 ग्राम टमाटर 80 रुपये किलो']);
 
-    // Simulate duplicate stopped events — must submit and stop only once
     stopFn();
     listeners.get('listeningState')?.({ status: 'stopped' });
     assert.equal(stopCalled, 2);
@@ -1219,13 +1225,14 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
     assert.equal(endedCount, 1);
     assert.equal(errors.length, 0);
 
-    // 2. Automatic 1-shot retry when first start() throws
-    failFirstStart = true;
+    // 2. Stage 1 fails -> automatic Stage 2 popup:true fallback submits result.matches[0]
+    failStage1 = true;
+    stage2Matches = ['2 किलो आलू 60 रुपये'];
     startAttempts = 0;
     checkPermResult = 'granted';
     const retryResults: string[] = [];
     const retryErrors: string[] = [];
-    const stopRetry = await startVoiceRecognition({
+    await startVoiceRecognition({
       language: 'hi-IN',
       preStartDelayMs: 0,
       retryDelayMs: 0,
@@ -1233,13 +1240,48 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
       onError: (e) => retryErrors.push(e),
     });
     assert.equal(startAttempts, 2);
+    assert.equal(startCalls[startCalls.length - 1].popup, true);
+    assert.equal(startCalls[startCalls.length - 1].partialResults, false);
     assert.equal(retryErrors.length, 0);
-    listeners.get('partialResults')?.({ matches: ['2 किलो आलू 60 रुपये'] });
-    stopRetry();
     assert.deepEqual(retryResults, ['2 किलो आलू 60 रुपये']);
-    failFirstStart = false;
 
-    // 3. Permission denied shows bilingual inline error and NEVER starts popup dialog
+    // 3. Both Stage 1 & Stage 2 fail -> surfaces exact native error message
+    failStage2 = true;
+    startAttempts = 0;
+    const bothFailErrors: string[] = [];
+    await startVoiceRecognition({
+      language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
+      onResult: () => {},
+      onError: (e) => bothFailErrors.push(e),
+    });
+    assert.equal(bothFailErrors.length, 1);
+    assert.match(bothFailErrors[0], /Activity unavailable/);
+    assert.match(bothFailErrors[0], /Recognizer busy/);
+    failStage1 = false;
+    failStage2 = false;
+
+    // 4. available() returning false does NOT hard-abort (OEM false-negative protection)
+    isAvailable = false;
+    const prevAvailCalls = startCalls.length;
+    const availResults: string[] = [];
+    const availErrors: string[] = [];
+    const stopAvail = await startVoiceRecognition({
+      language: 'hi-IN',
+      preStartDelayMs: 0,
+      retryDelayMs: 0,
+      onResult: (r) => availResults.push(r),
+      onError: (e) => availErrors.push(e),
+    });
+    assert.equal(startCalls.length, prevAvailCalls + 1);
+    assert.equal(availErrors.length, 0);
+    listeners.get('partialResults')?.({ matches: ['50 दूध'] });
+    stopAvail();
+    assert.deepEqual(availResults, ['50 दूध']);
+    isAvailable = true;
+
+    // 5. Permission denied shows exact Settings guidance and NEVER calls start()
     checkPermResult = 'prompt';
     permissionResult = 'denied';
     const prevStartCount = startCalls.length;
@@ -1251,23 +1293,9 @@ test('voiceInput uses strict silent headless mode on native Android (popup: fals
       onResult: () => {},
       onError: (e) => deniedErrors.push(e),
     });
-    assert.equal(startCalls.length, prevStartCount); // never called start again
+    assert.equal(startCalls.length, prevStartCount);
     assert.equal(deniedErrors.length, 1);
-    assert.match(deniedErrors[0], /Allow Mic Permission|माइक की अनुमति/i);
-
-    // 4. Unavailable speech recognition service reports bilingual inline error cleanly
-    permissionResult = 'granted';
-    isAvailable = false;
-    const availErrors: string[] = [];
-    await startVoiceRecognition({
-      language: 'hi-IN',
-      preStartDelayMs: 0,
-      retryDelayMs: 0,
-      onResult: () => {},
-      onError: (e) => availErrors.push(e),
-    });
-    assert.equal(availErrors.length, 1);
-    assert.match(availErrors[0], /Google Voice unavailable|Google Voice उपलब्ध नहीं/i);
+    assert.match(deniedErrors[0], /Settings > Apps > Hisab Kitab > Permissions/);
   } finally {
     resetVoiceInputForTest();
   }

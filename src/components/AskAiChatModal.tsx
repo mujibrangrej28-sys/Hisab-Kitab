@@ -116,6 +116,10 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
   const {
     isStarting,
     isListening,
+    voiceError,
+    setVoiceError,
+    startVoice,
+    stopVoice,
     cancelVoiceImmediate,
     toggleVoice,
   } = useSharedVoiceController({
@@ -956,6 +960,84 @@ export const AskAiChatModal: React.FC<AskAiChatModalProps> = ({
           ))}
           <div ref={messagesEndRef} />
         </div>
+
+        {/* Honest Starting / Listening / Error Banners right above Quick Chips */}
+        {isStarting && (
+          <div
+            data-testid="voice-starting-banner"
+            className="px-3 py-1.5 border-t border-amber-200 bg-amber-50 flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+              <span className="text-[11px] font-bold text-amber-900 truncate">
+                माइक शुरू हो रहा है... / Starting...
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={stopVoice}
+              className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {isListening && (
+          <div
+            data-testid="voice-listening-banner"
+            className="px-3 py-1.5 border-t border-rose-200 bg-rose-50 flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping shrink-0" />
+              <span className="text-[11px] font-bold text-rose-900 truncate">
+                {question.trim()
+                  ? question
+                  : lang === 'hi'
+                  ? 'सुन रहा हूँ... बोलिए'
+                  : 'Listening... speak now'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold animate-pulse shrink-0 cursor-pointer"
+            >
+              ⏹️ Stop
+            </button>
+          </div>
+        )}
+
+        {voiceError && (
+          <div
+            data-testid="chat-voice-error-banner"
+            role="alert"
+            className="px-3 py-2 border-t border-rose-300 bg-rose-50 flex items-center justify-between gap-2 shrink-0 text-[11px] font-bold text-rose-800"
+          >
+            <span className="flex-1 leading-snug break-words">{voiceError}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="chat-voice-retry-btn"
+                onClick={() => {
+                  setVoiceError(null);
+                  void startVoice('hi-IN');
+                }}
+                className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => setVoiceError(null)}
+                aria-label="Dismiss voice error"
+                className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 4 Quick-Tap Action Pills */}
         <div className="px-3.5 py-2 border-t border-slate-100 bg-white flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">

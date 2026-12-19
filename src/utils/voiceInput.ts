@@ -46,9 +46,31 @@ let testNativePluginOverride: NativeSpeechRecognitionPlugin | null = null;
 let activeSessionToken = 0;
 let isStartingNativeLock = false;
 
+const CLEANUP_TIMEOUT_MS = 500;
+const MIC_PERMISSION_DENIED_MSG =
+  'माइक की अनुमति बंद है — Settings > Apps > Hisab Kitab > Permissions में Microphone Allow करें';
+const STAGE2_POPUP_PROMPT = 'बोलिए... (जैसे: 2 किलो आलू 60 रुपये)';
+
 function delay(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs = CLEANUP_TIMEOUT_MS): Promise<void> {
+  return Promise.race([
+    promise.then(() => undefined, () => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = String((err as { message?: unknown }).message || '').trim();
+    if (msg) return msg;
+  }
+  return fallback;
 }
 
 function isNativePlatformActive(): boolean {
@@ -93,15 +115,19 @@ export function resetVoiceInputForTest(): void {
 }
 
 /**
- * Unified Silent In-App Voice Recognition Controller:
- * - Native Android APK (`@capacitor-community/speech-recognition`, strictly `popup: false`, `partialResults: true`, `maxResults: 3`):
- *   1. Checks hardware availability & permissions (`checkPermissions` -> `requestPermissions`).
- *   2. Stops active TTS & stale recognizer, waits 200ms to release audio focus cleanly.
- *   3. Removes old listeners before registering `partialResults` & `listeningState`.
- *   4. Transitions to `onStart` ONLY when `listeningState: 'started'` or `start()` resolves.
- *   5. Retries once (`stop()` -> 250ms -> `start()`) if the recognizer is busy.
- *   6. Enforces an 8s inactivity watchdog (reset on every partial result) + 20s hard cap.
- *   7. Protects transcript submission with a strict single-submit guard per session.
+ * Bulletproof 2-Stage Native Voice Recognition Controller (Android 11–16 & Web):
+ * - Native Android (`@capacitor-community/speech-recognition`):
+ *   1. Immediately signals `onStarting` for instant tap feedback.
+ *   2. Checks permissions via `checkPermissions()` -> `requestPermissions()` inside `try/catch`;
+ *      reports exact Settings path if denied.
+ *   3. Checks `available()` for diagnostics ONLY — NEVER hard-aborts on OEM false negatives.
+ *   4. Guards ALL pre-start cleanup calls (`preStopAudio`, `stop`, `removeAllListeners`) with a
+ *      500ms timeout so hanging native bridges can NEVER freeze the mic button.
+ *   5. Stage 1 (Silent In-App): `popup: false, partialResults: true, maxResults: 3`.
+ *   6. Stage 2 (Auto Native Dialog Fallback): if Stage 1 throws ANY error, waits 250ms, stops
+ *      stale recognizer, and retries with `popup: true, partialResults: false`, submitting
+ *      `result.matches[0]` cleanly.
+ *   7. If BOTH stages fail, surfaces the exact native error message via `onError`.
  */
 export async function startVoiceRecognition(options: VoiceListenOptions): Promise<() => void> {
   const {
@@ -186,7 +212,11 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
 
     const stopAndFinalize = () => {
       if (finalized) return;
-      void plugin.stop().catch(() => {});
+      try {
+        void plugin.stop().catch(() => {});
+      } catch {
+        // ignore
+      }
       if (stopFallbackTimer) clearTimeout(stopFallbackTimer);
       stopFallbackTimer = setTimeout(() => {
         finalize(latestTranscript);
@@ -220,58 +250,70 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
     const isStale = () => sessionToken !== activeSessionToken || finalized;
 
     try {
-      // 1. Check hardware availability first
-      const avail = await plugin.available();
-      if (isStale()) {
-        isStartingNativeLock = false;
-        return () => {};
-      }
-      if (!avail?.available) {
-        isStartingNativeLock = false;
-        onError?.('इस फोन में Google Voice उपलब्ध नहीं है (Google Voice unavailable)');
-        onFallbackToKeyboard?.();
-        onEnd?.();
-        return () => {};
-      }
-
-      // 2. Check existing permissions, then request only if not granted
-      let granted = false;
-      if (typeof plugin.checkPermissions === 'function') {
-        const checked = await plugin.checkPermissions().catch(() => ({ speechRecognition: '' }));
-        granted = checked?.speechRecognition === 'granted';
-      }
-      if (!granted) {
-        const permStatus = await plugin.requestPermissions();
-        granted = permStatus?.speechRecognition === 'granted';
-      }
-      if (isStale()) {
-        isStartingNativeLock = false;
-        return () => {};
-      }
-      if (!granted) {
-        isStartingNativeLock = false;
-        onError?.('माइक की अनुमति दें (Allow Mic Permission)');
-        onFallbackToKeyboard?.();
-        onEnd?.();
-        return () => {};
-      }
-
-      // Signal brief "Starting..." state before touching audio focus
+      // Immediate feedback on tap before awaiting permissions/cleanup
       onStarting?.();
 
-      // 3. Release TTS audio focus & stop any stale recognizer session cleanly
-      if (preStopAudio) {
-        await preStopAudio().catch(() => {});
+      // 1. Safe permission check -> request only if not already granted
+      let granted = false;
+      if (typeof plugin.checkPermissions === 'function') {
+        try {
+          const checked = await plugin.checkPermissions();
+          granted = checked?.speechRecognition === 'granted';
+        } catch (permCheckErr) {
+          console.warn('[voiceInput] checkPermissions failed:', permCheckErr);
+        }
       }
-      await plugin.stop().catch(() => {});
-      await delay(preStartDelayMs);
+      if (!granted) {
+        try {
+          const permStatus = await plugin.requestPermissions();
+          granted = permStatus?.speechRecognition === 'granted';
+        } catch (permReqErr) {
+          const msg = extractErrorMessage(permReqErr, MIC_PERMISSION_DENIED_MSG);
+          finalized = true;
+          onError?.(`${MIC_PERMISSION_DENIED_MSG} (${msg})`);
+          onFallbackToKeyboard?.();
+          onEnd?.();
+          return () => {};
+        }
+      }
       if (isStale()) {
-        isStartingNativeLock = false;
+        return () => {};
+      }
+      if (!granted) {
+        finalized = true;
+        onError?.(MIC_PERMISSION_DENIED_MSG);
+        onFallbackToKeyboard?.();
+        onEnd?.();
         return () => {};
       }
 
-      // 4. Remove old listeners BEFORE registering fresh listeners
-      await plugin.removeAllListeners?.().catch(() => {});
+      // 2. Diagnostic availability check ONLY (NEVER hard-abort on OEM false negatives)
+      try {
+        const avail = await plugin.available();
+        if (!avail?.available) {
+          console.warn('[voiceInput] SpeechRecognition.available() returned false; attempting start anyway.');
+        }
+      } catch (availErr) {
+        console.warn('[voiceInput] SpeechRecognition.available() threw:', availErr);
+      }
+      if (isStale()) {
+        return () => {};
+      }
+
+      // 3. Timeout-guarded cleanup so hanging TTS/recognizer stop promises NEVER freeze the mic
+      if (preStopAudio) {
+        await withTimeout(Promise.resolve().then(() => preStopAudio()), CLEANUP_TIMEOUT_MS);
+      }
+      await withTimeout(Promise.resolve().then(() => plugin.stop()), CLEANUP_TIMEOUT_MS);
+      await delay(preStartDelayMs);
+      if (isStale()) {
+        return () => {};
+      }
+
+      // 4. Remove old listeners safely (500ms timeout guard) before registering fresh listeners
+      if (typeof plugin.removeAllListeners === 'function') {
+        await withTimeout(Promise.resolve().then(() => plugin.removeAllListeners!()), CLEANUP_TIMEOUT_MS);
+      }
 
       const partialHandle = await plugin.addListener(
         'partialResults',
@@ -300,33 +342,54 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       );
       listenerHandles.push(stateHandle);
 
-      // 5. Start native headless recognizer with 1 automatic retry if busy
-      const invokeStart = () =>
-        plugin.start({
+      // 5. 2-Stage Native Start Strategy
+      let startRes: { matches?: string[] } | void;
+      let usedPopupFallback = false;
+      let stage1Error: unknown = null;
+
+      try {
+        // Stage 1: Preferred silent in-app mode
+        startRes = await plugin.start({
           language,
           maxResults: 3,
           partialResults: true,
           popup: false,
         });
+      } catch (err1) {
+        stage1Error = err1;
+        console.warn('[voiceInput] Stage 1 (popup:false) failed, falling back to Stage 2 (popup:true):', err1);
 
-      let startRes: { matches?: string[] } | void;
-      try {
-        startRes = await invokeStart();
-      } catch {
-        // One clean automatic retry on busy recognizer — ignore synthetic stopped event from cleanup stop()
+        // Stage 2: Automatic native dialog fallback (ignore synthetic stopped event from cleanup stop)
         isRetrying = true;
-        await plugin.stop().catch(() => {});
+        await withTimeout(Promise.resolve().then(() => plugin.stop()), CLEANUP_TIMEOUT_MS);
         await delay(retryDelayMs);
         isRetrying = false;
+
         if (isStale()) {
           cleanupListeners();
-          isStartingNativeLock = false;
           return () => {};
         }
-        startRes = await invokeStart();
+
+        try {
+          usedPopupFallback = true;
+          startRes = await plugin.start({
+            language,
+            maxResults: 3,
+            partialResults: false,
+            popup: true,
+            prompt: STAGE2_POPUP_PROMPT,
+          });
+        } catch (err2) {
+          const msg2 = extractErrorMessage(err2, 'Native speech dialog failed');
+          const msg1 = extractErrorMessage(stage1Error, '');
+          const combined =
+            msg1 && msg1 !== msg2
+              ? `माइक शुरू नहीं हो सका: ${msg2} (${msg1})`
+              : `माइक शुरू नहीं हो सका: ${msg2}`;
+          throw new Error(combined);
+        }
       }
 
-      isStartingNativeLock = false;
       if (isStale()) {
         cleanupListeners();
         return () => {};
@@ -335,8 +398,13 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
       // Emit started once if plugin didn't emit listeningState:'started' before resolving
       emitStartedOnce();
 
-      // Fallback capture if device returns final matches directly on resolve
+      // Capture final matches returned directly on resolve (common for popup: true)
       const returnedMatch = (startRes as { matches?: string[] } | void)?.matches?.[0]?.trim();
+      if (usedPopupFallback) {
+        finalize(returnedMatch || latestTranscript);
+        return () => {};
+      }
+
       if (returnedMatch && !finalized) {
         latestTranscript = returnedMatch;
         onPartialResult?.(returnedMatch);
@@ -347,19 +415,15 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         stopAndFinalize();
       };
     } catch (err: unknown) {
-      isStartingNativeLock = false;
       cleanupListeners();
       finalized = true;
-      const errMsg =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string'
-          ? err
-          : 'माइक शुरू नहीं हो सका (Could not start microphone)';
+      const errMsg = extractErrorMessage(err, 'माइक शुरू नहीं हो सका (Could not start microphone)');
       onError?.(errMsg);
       onFallbackToKeyboard?.();
       onEnd?.();
       return () => {};
+    } finally {
+      isStartingNativeLock = false;
     }
   }
 
@@ -377,10 +441,10 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
   }
 
   try {
-    if (preStopAudio) {
-      await preStopAudio().catch(() => {});
-    }
     onStarting?.();
+    if (preStopAudio) {
+      await withTimeout(Promise.resolve().then(() => preStopAudio()), CLEANUP_TIMEOUT_MS);
+    }
 
     const recognition = new WebSpeechRecognition();
     recognition.continuous = true;
@@ -458,8 +522,15 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         finalizeSpeech();
       } else if (!finalized) {
         finalized = true;
-        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
-          onError?.('माइक की अनुमति दें (Allow Mic Permission)');
+        const code = String(ev?.error || '');
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          onError?.(MIC_PERMISSION_DENIED_MSG);
+        } else if (code === 'audio-capture') {
+          onError?.('माइक उपलब्ध नहीं है या किसी दूसरे ऐप में चल रहा है (No microphone found)');
+        } else if (code === 'network') {
+          onError?.('वॉइस पहचान के लिए इंटरनेट कनेक्शन चेक करें (Network error)');
+        } else if (code && code !== 'aborted' && code !== 'no-speech') {
+          onError?.(`माइक एरर: ${code}`);
         }
         onFallbackToKeyboard?.();
         onEnd?.();
@@ -496,8 +567,8 @@ export async function startVoiceRecognition(options: VoiceListenOptions): Promis
         }
       }
     };
-  } catch {
-    onError?.('माइक शुरू नहीं हो सका (Could not start microphone)');
+  } catch (err) {
+    onError?.(extractErrorMessage(err, 'माइक शुरू नहीं हो सका (Could not start microphone)'));
     onFallbackToKeyboard?.();
     onEnd?.();
     return () => {};

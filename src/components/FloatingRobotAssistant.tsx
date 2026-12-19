@@ -823,6 +823,35 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
 
   return (
     <>
+      {/* High-z-index floating mic error pill above Home floating mic when drawer is closed */}
+      {!isOpen && !hideSideMic && voiceError && (
+        <div
+          data-testid="home-voice-error-pill"
+          role="alert"
+          className="fixed bottom-[8.25rem] right-3 z-50 max-w-[260px] rounded-xl bg-rose-50 border border-rose-300 shadow-lg px-2.5 py-2 flex items-start gap-2 text-[11px] font-bold text-rose-800"
+        >
+          <span className="flex-1 leading-snug break-words">{voiceError}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleSideMicTap}
+              data-testid="home-voice-retry-btn"
+              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceError(null)}
+              aria-label="Dismiss voice error"
+              className="text-rose-500 hover:text-rose-800 px-0.5 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ONE Compact Fixed Side Voice Mic Button (Stationary Icon-Only, Auto-Hides when Sheet/Modal Open) */}
       {!isOpen && !hideSideMic && (
         <button
@@ -1337,12 +1366,12 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                 {isStarting && (
                   <div
                     data-testid="voice-starting-banner"
-                    className="px-3 py-1.5 border-t border-slate-200 bg-slate-100 flex items-center justify-between gap-2 shrink-0"
+                    className="px-3 py-1.5 border-t border-amber-200 bg-amber-50 flex items-center justify-between gap-2 shrink-0"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-                      <span className="text-[11px] font-bold text-slate-800 truncate">
-                        {lang === 'hi' ? 'माइक शुरू हो रहा है...' : 'Starting...'}
+                      <span className="text-[11px] font-bold text-amber-900 truncate">
+                        माइक शुरू हो रहा है... / Starting...
                       </span>
                     </div>
                     <button
@@ -1384,17 +1413,31 @@ export const FloatingRobotAssistant: React.FC<FloatingRobotAssistantProps> = ({
                 {voiceError && (
                   <div
                     data-testid="chat-voice-error-banner"
-                    className="px-3 py-1.5 border-t border-rose-200 bg-rose-50 flex items-center justify-between gap-2 shrink-0 text-[10px] font-bold text-rose-700"
+                    role="alert"
+                    className="px-3 py-2 border-t border-rose-300 bg-rose-50 flex items-center justify-between gap-2 shrink-0 text-[11px] font-bold text-rose-800"
                   >
-                    <span className="truncate">{voiceError}</span>
-                    <button
-                      type="button"
-                      onClick={() => setVoiceError(null)}
-                      aria-label="Dismiss voice error"
-                      className="text-rose-500 hover:text-rose-800 shrink-0 cursor-pointer"
-                    >
-                      ✕
-                    </button>
+                    <span className="flex-1 leading-snug break-words">{voiceError}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="chat-voice-retry-btn"
+                        onClick={() => {
+                          setVoiceError(null);
+                          void startVoice(voiceLang === 'en' ? 'en-IN' : 'hi-IN');
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVoiceError(null)}
+                        aria-label="Dismiss voice error"
+                        className="text-rose-500 hover:text-rose-800 px-1 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
                   </div>
                 )}
 
