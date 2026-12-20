@@ -20,12 +20,14 @@ import { formatIndianCurrency, formatDate } from '../utils/formatters';
 import { ImageCompressor } from '../utils/imageCompressor';
 import { getTranslation } from '../utils/i18n';
 import { formatUnitShort } from '../utils/localHisabAI';
+import { getMemberShortBadge, type MemberProfile } from '../utils/memberOptions';
 
 interface TransactionListViewProps {
   transactions: Transaction[];
   categories: Category[];
   wallets: Wallet[];
   members: Member[];
+  memberProfiles?: MemberProfile[];
   lang?: Language;
   onEditTransaction?: (tx: Transaction) => void;
   onDeleteTransaction?: (id: string) => void;
@@ -56,6 +58,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
   categories,
   wallets,
   members,
+  memberProfiles = [],
   lang = 'en',
   onEditTransaction,
   onUndoDelete,
@@ -69,6 +72,7 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('ALL');
   const [selectedTypeFilter, setSelectedTypeFilter] = useState('ALL');
+  const [selectedPaidByFilter, setSelectedPaidByFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const [viewingReceipt, setViewingReceipt] = useState<ReceiptFileRecord | null>(null);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
@@ -90,6 +94,25 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
     }
     if (selectedTypeFilter !== 'ALL' && tx.type !== selectedTypeFilter) {
       return false;
+    }
+    if (selectedPaidByFilter !== 'ALL') {
+      const targetLower = selectedPaidByFilter.toLowerCase();
+      const txPaidByName = (tx.paidBy || memberMap.get(tx.paidByMemberId || '')?.name || '')
+        .trim()
+        .toLowerCase();
+      const profileMatch = memberProfiles.find(
+        (p) => p.name.trim().toLowerCase() === targetLower
+      );
+      const idMatch =
+        profileMatch &&
+        Boolean(
+          tx.paidByMemberId &&
+            (tx.paidByMemberId === profileMatch.id ||
+              tx.paidByMemberId.endsWith(`-${profileMatch.id}`))
+        );
+      if (txPaidByName !== targetLower && !idMatch) {
+        return false;
+      }
     }
     if (startDate) {
       const startMs = new Date(startDate).getTime();
@@ -251,6 +274,31 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
               <option value="UDHAAR_TAKEN">Udhaar Taken</option>
             </select>
 
+            {/* Paid By Member Filter */}
+            {memberProfiles.length > 0 && (
+              <select
+                value={selectedPaidByFilter}
+                onChange={(e) => {
+                  setSelectedPaidByFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                data-testid="ledger-paidby-filter"
+                className="flex-1 min-w-[104px] sm:flex-none sm:w-auto px-2.5 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-700"
+              >
+                <option value="ALL">
+                  {lang === 'hi' ? 'सभी सदस्य' : 'All Members'}
+                </option>
+                {memberProfiles.map((p) => {
+                  const badge = getMemberShortBadge(p.name, memberProfiles);
+                  return (
+                    <option key={p.id} value={p.name}>
+                      {badge && badge !== p.name ? `${badge} · ${p.name}` : p.name}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+
             {/* Advanced Filters Toggle */}
             <button
               type="button"
@@ -369,18 +417,39 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                 ? walletMap.get(tx.destinationWalletId)
                 : undefined;
               const payer = memberMap.get(tx.paidByMemberId || '');
+              const payerFullName = tx.paidBy || payer?.name;
+              const paidByBadge =
+                !tx.type.startsWith('UDHAAR_') && tx.type !== 'TRANSFER'
+                  ? getMemberShortBadge(payerFullName, memberProfiles)
+                  : '';
               const beneficiary = memberMap.get(tx.boughtForMemberId || '');
               const isIncome = tx.type === 'INCOME' || tx.type === 'UDHAAR_TAKEN';
               const isTransfer = tx.type === 'TRANSFER';
+              const isSingleItem = Boolean(tx.items && tx.items.length === 1);
+              const isMultiItem = Boolean(tx.items && tx.items.length > 1);
+              const displayTitle = isSingleItem
+                ? tx.items![0].itemName || tx.itemName || tx.vendor || 'Entry'
+                : tx.itemName ||
+                  tx.vendor ||
+                  (lang === 'hi' ? cat?.hindiName || cat?.name : cat?.name) ||
+                  (isTransfer ? 'Wallet Transfer' : 'Expense');
+              const singleQty = isSingleItem ? tx.items![0].quantity : tx.quantity;
+              const singleUnit = isSingleItem ? tx.items![0].unit : tx.unit;
+              const showSingleQtyPill =
+                !isTransfer &&
+                !isMultiItem &&
+                typeof singleQty === 'number' &&
+                singleQty > 0 &&
+                !(singleQty === 1 && (!singleUnit || singleUnit === 'pcs'));
 
               return (
                 <div
                   key={tx.id}
-                  className="px-4 sm:px-5 py-3.5 flex items-center justify-between hover:bg-slate-50/70 transition-colors gap-3"
+                  className="px-4 sm:px-5 py-3.5 flex items-start justify-between hover:bg-slate-50/70 transition-colors gap-3"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      className={`w-9 h-9 mt-0.5 rounded-xl flex items-center justify-center shrink-0 ${
                         isTransfer
                           ? 'bg-blue-100 text-blue-700'
                           : isIncome
@@ -397,24 +466,14 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                       )}
                     </div>
 
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-bold text-slate-900 truncate">
-                          {tx.vendor || cat?.name || (isTransfer ? 'Wallet Transfer' : 'Expense')}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start gap-2 flex-wrap">
+                        <span className="text-[13px] sm:text-sm font-semibold text-slate-900 leading-snug break-words line-clamp-2">
+                          {displayTitle}
                         </span>
                         {tx.shopName && (
-                          <span className="text-[10px] text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md font-semibold">
-                            🏪 {tx.shopName}
-                          </span>
-                        )}
-                        {tx.isVoiceLogged && (
-                          <span className="text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.2 rounded-md font-medium">
-                            Voice AI
-                          </span>
-                        )}
-                        {tx.isSmsParsed && (
-                          <span className="text-[10px] text-blue-600 bg-blue-50 px-1.5 py-0.2 rounded-md font-medium">
-                            Bank SMS
+                          <span className="text-[10px] text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md font-semibold whitespace-nowrap shrink-0">
+                            {tx.shopName}
                           </span>
                         )}
                         {tx.receiptImagePath && (
@@ -446,70 +505,79 @@ export const TransactionListView: React.FC<TransactionListViewProps> = ({
                         )}
                       </div>
 
-                      {tx.items && tx.items.length > 0 && (
+                      {isMultiItem && tx.items && (
                         <div className="flex flex-wrap items-center gap-1 mt-1">
                           {tx.items.map((it) => (
                             <span
                               key={it.id}
                               className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200"
                             >
-                              {it.itemName} {it.quantity}
+                              {it.itemName} {it.quantity}{' '}
                               {formatUnitShort(it.unit, lang)} (₹{it.amount})
                             </span>
                           ))}
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 truncate">
-                        <span>{formatDate(tx.timestamp, 'short')}</span>
-                        <span>·</span>
-                        <span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 mt-1">
+                        <span className="whitespace-nowrap">
+                          {formatDate(tx.timestamp, 'short')}
+                        </span>
+                        {showSingleQtyPill && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[10px] whitespace-nowrap font-mono">
+                            {singleQty} {formatUnitShort(singleUnit, lang)}
+                          </span>
+                        )}
+                        {tx.billingPeriod && tx.billingPeriod.trim() && (
+                          <span
+                            data-testid={`ledger-tx-billing-period-${tx.id}`}
+                            className="bg-amber-50 text-amber-800 border border-amber-200 font-semibold px-1.5 py-0.5 rounded text-[11px] whitespace-nowrap"
+                          >
+                            {tx.billingPeriod.trim()}
+                          </span>
+                        )}
+                        {paidByBadge && (
+                          <span
+                            data-testid={`ledger-tx-paidby-badge-${tx.id}`}
+                            className="bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold px-1.5 py-0.5 rounded text-[11px] whitespace-nowrap"
+                          >
+                            {paidByBadge}
+                          </span>
+                        )}
+                        <span className="text-slate-400">
                           {isTransfer
                             ? `${wallet?.name || 'Source'} → ${destWallet?.name || 'Destination'}`
-                            : `${cat?.name || 'Category'} · ${wallet?.name || 'Cash'}`}
+                            : `${lang === 'hi' ? cat?.hindiName || cat?.name || 'सामान्य' : cat?.name || 'Category'} · ${wallet?.name || 'Cash'}`}
                         </span>
-                        {payer && (
-                          <>
-                            <span>·</span>
-                            <span className="text-slate-700 font-medium">By: {payer.name}</span>
-                          </>
-                        )}
                         {beneficiary && (
-                          <>
-                            <span>·</span>
-                            <span className="text-slate-500">For: {beneficiary.name}</span>
-                          </>
+                          <span className="text-slate-500">
+                            For: {beneficiary.name}
+                          </span>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right">
-                      <span
-                        className={`text-sm font-bold font-mono tabular-nums ${
-                          isTransfer
-                            ? 'text-blue-600'
-                            : isIncome
-                            ? 'text-emerald-600'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {isTransfer ? '⇄' : isIncome ? '+' : '-'} {formatIndianCurrency(tx.amount)}
-                      </span>
-                      {tx.note && (
-                        <span className="block text-[11px] text-slate-400 max-w-[140px] truncate">
-                          {tx.note}
-                        </span>
-                      )}
-                    </div>
+                  {/* Right Column: ONLY crisp amount + Edit pencil (never tx.note) */}
+                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                    <span
+                      className={`text-sm font-bold font-mono tabular-nums whitespace-nowrap ${
+                        isTransfer
+                          ? 'text-blue-600'
+                          : isIncome
+                          ? 'text-emerald-600'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      {isTransfer ? '⇄' : isIncome ? '+' : '-'} {formatIndianCurrency(tx.amount)}
+                    </span>
 
                     {onEditTransaction && (
                       <button
                         type="button"
                         onClick={() => onEditTransaction(tx)}
                         title={getTranslation(lang, 'editEntry')}
-                        aria-label={`Edit ${tx.vendor || cat?.name || 'entry'}`}
+                        aria-label={`Edit ${displayTitle}`}
                         className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />

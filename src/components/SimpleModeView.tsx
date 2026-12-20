@@ -42,12 +42,13 @@ interface SimpleModeViewProps {
   onOpenPendingBillScan?: () => void;
 }
 
-type SimpleUnit = 'kg' | 'gm' | 'Pcs' | 'Ltr';
+type SimpleUnit = 'kg' | 'gm' | 'Pcs' | 'Pkt' | 'Ltr';
 
 const SIMPLE_UNITS: Array<{ value: SimpleUnit; labelEn: string; labelHi: string }> = [
   { value: 'kg', labelEn: 'kg', labelHi: 'kg (किलो)' },
   { value: 'gm', labelEn: 'gm', labelHi: 'gm (ग्राम)' },
   { value: 'Pcs', labelEn: 'Pcs', labelHi: 'Pcs (पीस)' },
+  { value: 'Pkt', labelEn: 'Pkt', labelHi: 'Pkt (पैकेट)' },
   { value: 'Ltr', labelEn: 'Ltr', labelHi: 'Ltr (लीटर)' },
 ];
 
@@ -55,12 +56,14 @@ function toSimpleUnit(raw?: string): SimpleUnit {
   const u = (raw || '').trim().toLowerCase();
   if (u === 'gm') return 'gm';
   if (u === 'ltr' || u === 'ml') return 'Ltr';
+  if (u === 'pkt' || u === 'packet' || u === 'packets' || u === 'पैकेट') return 'Pkt';
   if (u === 'pcs' || u === 'bag') return 'Pcs';
   return 'kg';
 }
 
 function toStoredItemUnit(u: SimpleUnit): ItemUnit {
   if (u === 'Pcs') return 'pcs';
+  if (u === 'Pkt') return 'pkt';
   if (u === 'Ltr') return 'ltr';
   return u;
 }
@@ -68,6 +71,7 @@ function toStoredItemUnit(u: SimpleUnit): ItemUnit {
 function formatDisplayUnit(unit?: string): string {
   const u = (unit || '').trim().toLowerCase();
   if (u === 'pcs') return 'Pcs';
+  if (u === 'pkt' || u === 'packet' || u === 'packets') return 'pkt';
   if (u === 'ltr') return 'Ltr';
   if (u === 'gm') return 'gm';
   if (u === 'kg') return 'kg';

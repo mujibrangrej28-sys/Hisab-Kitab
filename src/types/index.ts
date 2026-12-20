@@ -72,7 +72,7 @@ export interface ReceiptFileRecord {
 }
 
 
-export type ItemUnit = 'kg' | 'gm' | 'ltr' | 'ml' | 'pcs' | 'bag';
+export type ItemUnit = 'kg' | 'gm' | 'ltr' | 'ml' | 'pcs' | 'pkt' | 'bag';
 
 export interface ItemizedLineItem {
   id: string;
@@ -105,6 +105,7 @@ export interface Transaction {
   items?: ItemizedLineItem[];
   counterpartyPhone?: string;
   note?: string;
+  billingPeriod?: string;
   receiptImagePath?: string;
   isVoiceLogged: boolean;
   isSmsParsed: boolean;

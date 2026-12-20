@@ -288,7 +288,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
       unit: parsedUnit,
       rate: parsedRate,
       items: parsedItems,
-      note: parsedNote,
+      note: '',
       isVoiceLogged: true,
       isSmsParsed: false,
       isSettled: false,
@@ -369,7 +369,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
         unit: parsed.unit ?? undefined,
         rate: parsed.rate ?? undefined,
         items: parsed.items,
-        note: trimmed,
+        note: '',
         isVoiceLogged: false,
         isSmsParsed: false,
         isSettled:
@@ -528,7 +528,7 @@ export const VoiceAiOverlay: React.FC<VoiceAiOverlayProps> = ({
           quantity: act.quantity,
           unit: act.unit,
           rate: act.rate,
-          note: clean,
+          note: '',
           isVoiceLogged: false,
           isSmsParsed: false,
           isSettled:

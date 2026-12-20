@@ -8,12 +8,18 @@ import {
   loadMilkTrackerData,
   type MilkTrackerData,
 } from './milkTracker';
-import { normalizeItemName, stripEdgePostpositions } from './itemNameNormalizer';
+import { normalizeItemName, sanitizePureItemName, stripEdgePostpositions } from './itemNameNormalizer';
 import {
   extractMemberRolesFromText,
+  getDefaultPaidByName,
   resolveMemberAliasToFullName,
   type MemberProfile,
 } from './memberOptions';
+import {
+  extractBillingPeriodFromText,
+  hasExplicitPaymentDay,
+  stripMonthFromItemName,
+} from './billingPeriodParser';
 
 export type FastBotActionType =
   | 'ADD_ENTRY'
@@ -54,6 +60,7 @@ export interface FastBotLocalInput {
   now?: number;
   memberProfiles?: MemberProfile[];
   boughtForExtras?: string[];
+  defaultPaidByMemberId?: string;
 }
 
 export interface OfflineBillCardItem {
@@ -114,6 +121,7 @@ export interface ParsedVoiceEntry {
   missingReason?: string;
   paidBy?: string;
   boughtFor?: string;
+  billingPeriod?: string;
 }
 
 // Unicode-safe boundaries (NEVER use JS \b around Devanagari words)
@@ -143,13 +151,13 @@ const UNIT_MAP: Record<string, string> = {
   'लीटर': 'Ltr', 'लिटर': 'Ltr', 'litres': 'Ltr', 'liters': 'Ltr', 'litre': 'Ltr', 'liter': 'Ltr', 'ltrs': 'Ltr', 'ltr': 'Ltr', 'l': 'Ltr',
   'मिलीलीटर': 'ml', 'मिली': 'ml', 'ml': 'ml',
   'पीस': 'Pcs', 'नग': 'Pcs', 'pieces': 'Pcs', 'piece': 'Pcs', 'pcs': 'Pcs', 'pc': 'Pcs',
-  'पैकेट': 'Pkt', 'packets': 'Pkt', 'packet': 'Pkt', 'pkt': 'Pkt',
+  'पैकेट': 'Pkt', 'पैकिट': 'Pkt', 'पैक': 'Pkt', 'packets': 'Pkt', 'packet': 'Pkt', 'pkts': 'Pkt', 'pkt': 'Pkt', 'packs': 'Pkt', 'pack': 'Pkt',
   'कट्टा': 'Bag', 'बोरी': 'Bag', 'बैग': 'Bag', 'bags': 'Bag', 'bag': 'Bag',
   'दर्जन': 'Dozen', 'dozen': 'Dozen', 'doz': 'Dozen',
 };
 
 const UNIT_PATTERN = Object.keys(UNIT_MAP).sort((a, b) => b.length - a.length).join('|');
-const ASCII_UNIT_PATTERN = 'kgs|kg|kilos|kilo|grams|gram|gms|gm|g|litres|liters|litre|liter|ltrs|ltr|l|ml|pieces|piece|pcs|pc|packets|packet|pkt|bags|bag|dozen|doz';
+const ASCII_UNIT_PATTERN = 'kgs|kg|kilos|kilo|grams|gram|gms|gm|g|litres|liters|litre|liter|ltrs|ltr|l|ml|pieces|piece|pcs|pc|packets|packet|pkts|pkt|packs|pack|bags|bag|dozen|doz';
 const NUM_WORD_PATTERN = Object.keys(HINDI_NUM_WORDS).sort((a, b) => b.length - a.length).join('|');
 const WEIGHT_CONTEXT_UNITS = '(?:पाव|पाइया|पावा|पव्वा|किलो|किग्रा|किलोग्राम|ग्राम|लीटर|लिटर|सौ|हजार|दर्जन|धड़ी|मन|कट्टा|बोरी|बैग|kg|kgs|kilo|gm|g|ltr|litre|liter|dozen)';
 const CLOCK_WEIGHT_UNITS = '(?:पाव|किलो|किग्रा|किलोग्राम|kg|kgs|kilo|लीटर|लिटर|ltr|litre|liter|दर्जन|dozen)';
@@ -191,6 +199,28 @@ function normalizeDigits(input: string): string {
     new RegExp(`${LB_CAP}(\\d+)[oO](?=\\s|$|kg|kilo|gm|g|ltr|litre|liter|rs|₹)`, 'gi'),
     '$1$20'
   );
+
+  // Step 2b: Standalone Hindi-script English count words (Unicode-bounded so "वनस्पति घी" is untouched)
+  const hindiScriptEnglishCounts: Array<[string, string]> = [
+    ['वन', '1'],
+    ['टू', '2'],
+    ['थ्री', '3'],
+    ['फ़ोर', '4'],
+    ['फोर', '4'],
+    ['फ़ाइव', '5'],
+    ['फाइव', '5'],
+    ['सिक्स', '6'],
+    ['सेवन', '7'],
+    ['एट', '8'],
+    ['नाइन', '9'],
+    ['टेन', '10'],
+  ];
+  for (const [word, digit] of hindiScriptEnglishCounts) {
+    s = s.replace(
+      new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, 'gu'),
+      digit
+    );
+  }
 
   // Step 3: Context-Aware STT Mishearing Fixes
   // "डेट/डेड/डेढ/देढ़/dedh" -> "डेढ़" ONLY when followed by whitespace + unit/weight/scale word
@@ -513,7 +543,12 @@ export function parseLocalShopEntry(
           options.boughtForExtras
         )
       : { cleanedText: normalizedInput, matchedPaidBy: undefined, matchedBoughtFor: undefined };
-  const text = roleExtraction.cleanedText;
+  const roleText = roleExtraction.cleanedText;
+  if (!roleText) return { status: 'not_entry' };
+
+  // 0b. Extract monthly billing period AFTER member roles & BEFORE nonEntryPattern/qty/amount
+  const billingExtraction = extractBillingPeriodFromText(roleText);
+  const text = billingExtraction.cleanedText;
   if (!text) return { status: 'not_entry' };
 
   // 1. Do not intercept questions, navigation, Udhaar, or income commands
@@ -559,16 +594,19 @@ export function parseLocalShopEntry(
 
   // 4. Disambiguate Per-Unit Rate vs Total Price on the remaining text
   let explicitRate: number | undefined;
-  const rateUnitPattern = '(?:किलोग्राम|किलो|किग्रा|kgs|kg|kilos|kilo|लीटर|लिटर|litres|liters|litre|liter|ltrs|ltr|दर्जन|dozen|doz|पीस|pcs)';
+  const rateUnitPattern = '(?:किलोग्राम|किलो|किग्रा|kgs|kg|kilos|kilo|लीटर|लिटर|litres|liters|litre|liter|ltrs|ltr|दर्जन|dozen|doz|पैकेट|पैकिट|पैक|packets|packet|pkts|pkt|packs|pack|पीस|नग|pcs|pc)';
+  const rateCurrencyWords = '(?:रुपये|रुपए|रूपये|रुपीस|रुपीज़|रुपीज|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|₹|rs\\.?)';
   const explicitRateRegex = new RegExp(
-    `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
-      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|₹|rs\\.?)\\s*(?:प्रति|पर|per|\\/|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
-      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr)${RB})`,
+    `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:\\/|प्रति|पर|per|each|@|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
+      `(?:(?:₹|rs\\.?|inr)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:प्रति|पर|per|each|@)(?:\\s+${rateCurrencyWords})?${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*${rateCurrencyWords}\\s*(?:प्रति|पर|per|each|\\/|के भाव|भाव|वाला)?\\s*${rateUnitPattern}${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*${rateCurrencyWords}\\s*(?:प्रति|पर|per|each|@)(?:\\s+${rateCurrencyWords})?${RB})|` +
+      `(?:${LB}(\\d+(?:\\.\\d+)?)\\s*(?:के भाव|रुपये भाव|per\\s*kg|\\/kg|\\/ltr|\\/pkt|प्रति|पर|per|each)${RB})`,
     'i'
   );
   const rateMatch = working.match(explicitRateRegex);
   if (rateMatch) {
-    const rNum = rateMatch[1] || rateMatch[2] || rateMatch[3];
+    const rNum = rateMatch[1] || rateMatch[2] || rateMatch[3] || rateMatch[4] || rateMatch[5];
     if (rNum) {
       explicitRate = parseFloat(rNum);
       working = working.replace(rateMatch[0], ' ');
@@ -608,7 +646,7 @@ export function parseLocalShopEntry(
     );
     const currencySuffixMatch = !currencyPrefixMatch
       ? working.match(
-          new RegExp(`(?<!:)${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)${RB}`, 'i')
+          new RegExp(`(?<!:)${LB}(\\d+(?:\\.\\d+)?)\\s*(?:रुपये|रुपए|रूपये|रुपीस|रुपीज़|रुपीज|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)${RB}`, 'i')
         )
       : null;
 
@@ -650,7 +688,7 @@ export function parseLocalShopEntry(
       'gi'
     );
     const repeatSuffixCurrency = new RegExp(
-      `(?:^|(?<=[\\s,/+-]))${escAmt}\\s*(?:रुपये|रुपए|रूपये|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)(?=$|[\\s,./!?)₹+-])`,
+      `(?:^|(?<=[\\s,/+-]))${escAmt}\\s*(?:रुपये|रुपए|रूपये|रुपीस|रुपीज़|रुपीज|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|₹)(?=$|[\\s,./!?)₹+-])`,
       'gi'
     );
     working = working.replace(repeatPrefixCurrency, ' ').replace(repeatSuffixCurrency, ' ');
@@ -663,7 +701,7 @@ export function parseLocalShopEntry(
   );
   // Keep standalone postpositions (का/की/के/को/में/से/पर) out of global removal so edge-only trimming handles them safely
   const fillerWords = new RegExp(
-    `${LB}(?:ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|रुपये|रुपए|रूपये|रुपया|रु\\.?|लिया|ली|लिए|लिये|लियो|लायो|खरीदा|खरीदी|खरीदे|खरीदियो|खरीद्यो|दियो|दिया|लाया|लाए|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
+    `${LB}(?:ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|rs\\.?|रुपये|रुपए|रूपये|रुपीस|रुपीज़|रुपीज|रुपया|रु\\.?|लिया|ली|लिए|लिये|लियो|लायो|खरीदा|खरीदी|खरीदे|खरीदियो|खरीद्यो|दियो|दिया|लाया|लाए|लिखो|जोड़ो|डालो|खर्च|खर्चा|खरच|भाव|रेट|add|paid|spent|bought|for|of|₹)${RB}`,
     'gi'
   );
   const strayUnitWords = new RegExp(
@@ -677,7 +715,9 @@ export function parseLocalShopEntry(
     .replace(/[₹,.:;!?-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const itemName = stripEdgePostpositions(cleanedRawItem);
+  const itemName = sanitizePureItemName(cleanedRawItem, {
+    extractedUnit: hasQtyUnit ? unit : undefined,
+  });
 
   // 7. Zero-Garbage Save Guards
   const isOnlyUnitWord = itemName !== '' && Boolean(UNIT_MAP[itemName.toLowerCase()]);
@@ -732,6 +772,7 @@ export function parseLocalShopEntry(
     weightLabel: wt.label,
     ...(roleExtraction.matchedPaidBy ? { paidBy: roleExtraction.matchedPaidBy } : {}),
     ...(roleExtraction.matchedBoughtFor ? { boughtFor: roleExtraction.matchedBoughtFor } : {}),
+    ...(billingExtraction.billingPeriod ? { billingPeriod: billingExtraction.billingPeriod } : {}),
   };
 }
 
@@ -1064,6 +1105,10 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
           boughtForExtras: input.boughtForExtras,
         }
       : undefined;
+  const defaultPaidByName =
+    input.memberProfiles && input.memberProfiles.length > 0
+      ? getDefaultPaidByName(input.memberProfiles, input.defaultPaidByMemberId)
+      : undefined;
   const fullRoleExtraction = memberOpts
     ? extractMemberRolesFromText(raw, memberOpts.memberProfiles, memberOpts.boughtForExtras)
     : { cleanedText: raw, matchedPaidBy: undefined, matchedBoughtFor: undefined };
@@ -1077,8 +1122,12 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
 
   const multi = parseMultiItemEntries(input.query || '', input.lang, memberOpts);
   if (multi.items.length >= 2) {
-    const roleSuffix = formatRoleSuffix(multi.paidBy, multi.boughtFor);
-    const breakdown = multi.items
+    const resolvedMultiPaidBy = multi.paidBy || defaultPaidByName;
+    const multiItemsWithPaidBy = resolvedMultiPaidBy
+      ? multi.items.map((it) => (it.paidBy ? it : { ...it, paidBy: resolvedMultiPaidBy }))
+      : multi.items;
+    const roleSuffix = formatRoleSuffix(resolvedMultiPaidBy, multi.boughtFor);
+    const breakdown = multiItemsWithPaidBy
       .map((it) => {
         const hasUnit = !(it.quantity === 1 && it.unit === 'Pcs');
         const qtyStr = hasUnit ? ` (${it.quantity} ${it.unit})` : '';
@@ -1088,33 +1137,33 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
 
     if (multi.isBillRequest) {
       const reply = isHi
-        ? `🧾 बिल तैयार (${multi.items.length} सामान${roleSuffix}) — कुल: ${formatIndianCurrency(multi.grandTotal)}`
-        : `🧾 Bill Ready (${multi.items.length} items${roleSuffix}) — Grand Total: ${formatIndianCurrency(multi.grandTotal)}`;
+        ? `🧾 बिल तैयार (${multiItemsWithPaidBy.length} सामान${roleSuffix}) — कुल: ${formatIndianCurrency(multi.grandTotal)}`
+        : `🧾 Bill Ready (${multiItemsWithPaidBy.length} items${roleSuffix}) — Grand Total: ${formatIndianCurrency(multi.grandTotal)}`;
       return {
         handled: true,
         reply,
         billCard: {
           title: isHi ? 'ऑफलाइन बिल' : 'Offline Bill',
-          items: multi.items,
+          items: multiItemsWithPaidBy,
           grandTotal: multi.grandTotal,
         },
       };
     }
 
     const reply = isHi
-      ? `✅ ${multi.items.length} आइटम जुड़ गए${roleSuffix} — कुल: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`
-      : `✅ Saved ${multi.items.length} items${roleSuffix} — Total: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`;
+      ? `✅ ${multiItemsWithPaidBy.length} आइटम जुड़ गए${roleSuffix} — कुल: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`
+      : `✅ Saved ${multiItemsWithPaidBy.length} items${roleSuffix} — Total: ${formatIndianCurrency(multi.grandTotal)}\n${breakdown}`;
     return {
       handled: true,
       reply,
       undoable: true,
-      batchItems: multi.items,
+      batchItems: multiItemsWithPaidBy,
       action: {
         type: 'ADD_BATCH_ENTRIES',
         payload: {
-          items: multi.items,
+          items: multiItemsWithPaidBy,
           grandTotal: multi.grandTotal,
-          ...(multi.paidBy ? { paidBy: multi.paidBy } : {}),
+          ...(resolvedMultiPaidBy ? { paidBy: resolvedMultiPaidBy } : {}),
           ...(multi.boughtFor ? { boughtFor: multi.boughtFor } : {}),
         },
       },
@@ -1149,13 +1198,15 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
         const paymentMode: 'CASH' | 'UPI' =
           parsed.paymentMode === 'upi' ? 'UPI' : 'CASH';
         const modeLabel = paymentMode === 'UPI' ? 'UPI' : 'Cash';
-        const matchedPaidBy = parsed.paidBy || fullRoleExtraction.matchedPaidBy;
+        const matchedPaidBy =
+          parsed.paidBy || fullRoleExtraction.matchedPaidBy || defaultPaidByName;
         const matchedBoughtFor = parsed.boughtFor || fullRoleExtraction.matchedBoughtFor;
         const roleSuffix = formatRoleSuffix(matchedPaidBy, matchedBoughtFor);
+        const periodSuffix = parsed.billingPeriod ? ` · ${parsed.billingPeriod}` : '';
         const hasQtyUnit = !(parsed.quantity === 1 && parsed.unit === 'Pcs');
         const qtyLabel = hasQtyUnit
-          ? ` (${parsed.quantity} ${parsed.unit} · ${modeLabel}${roleSuffix})`
-          : ` (${modeLabel}${roleSuffix})`;
+          ? ` (${parsed.quantity} ${parsed.unit}${periodSuffix} · ${modeLabel}${roleSuffix})`
+          : ` (${modeLabel}${periodSuffix}${roleSuffix})`;
         return {
           handled: true,
           reply: `✅ ₹${parsed.amount} ${parsed.itemName}${qtyLabel} जुड़ गया`,
@@ -1172,6 +1223,7 @@ export function routeLayer1Local(input: FastBotLocalInput): Layer1RouteResult {
               paymentMode,
               ...(matchedPaidBy ? { paidBy: matchedPaidBy } : {}),
               ...(matchedBoughtFor ? { boughtFor: matchedBoughtFor } : {}),
+              ...(parsed.billingPeriod ? { billingPeriod: parsed.billingPeriod } : {}),
             },
           },
         };
@@ -1344,6 +1396,7 @@ export function buildCompactFastAiContext(params: {
   now?: number;
   memberProfiles?: MemberProfile[];
   boughtForExtras?: string[];
+  defaultPaidByMemberId?: string;
 }): string {
   const nowDate = new Date(params.now ?? Date.now());
   const todayLocal = formatLocalYYYYMMDD(nowDate);
@@ -1396,10 +1449,16 @@ export function buildCompactFastAiContext(params: {
       ? `ForTargets: ${params.boughtForExtras.join(', ')}`
       : '';
 
+  const defaultPaidBy =
+    params.memberProfiles && params.memberProfiles.length > 0
+      ? getDefaultPaidByName(params.memberProfiles, params.defaultPaidByMemberId)
+      : undefined;
+
   return [
-    `Date: today=${todayLocal}, yesterday=${yesterdayLocal} (STT: तास/ताश/टॉस=टोस्ट; no edge के/का/की in itemName)`,
+    `Date: today=${todayLocal}, yesterday=${yesterdayLocal} (STT: तास/ताश/टॉस=टोस्ट; pure itemName only, no ₹/prices/edge के-का-की; pkt unit for पैकेट; note=""; Monthly bills e.g. "नवंबर महीने का दूध का बिल": pure itemName/items[0].name="दूध", billingPeriod="नवंबर बिल", date=today unless explicit payment day like कल or 15 नवंबर को)`,
     `Space:${params.workspaceName} (All:${spaceNames || params.workspaceName})`,
     ...(memberSummary ? [memberSummary] : []),
+    ...(defaultPaidBy ? [`DefaultPaidBy: ${defaultPaidBy}`] : []),
     ...(boughtForSummary ? [boughtForSummary] : []),
     `Bal: Cash=₹${cashBal}, Bank/UPI=₹${bankUpiBal}, Total=₹${cashBal + bankUpiBal}`,
     `Month: In=₹${params.monthlyIncome}, Out=₹${params.monthlyExpense}`,
@@ -1420,6 +1479,8 @@ export interface SanitizedLayer2Tx {
   shopName?: string;
   paidBy?: string;
   boughtFor?: string;
+  billingPeriod?: string;
+  items?: Array<Record<string, unknown>>;
   updatedAt: string;
 }
 
@@ -1468,6 +1529,7 @@ export function sanitizeLayer2Transaction(
     now?: number;
     memberProfiles?: MemberProfile[];
     boughtForExtras?: string[];
+    defaultPaidByMemberId?: string;
   }
 ): SanitizedLayer2Tx | null {
   const amount = Number(rawPayload?.amount);
@@ -1509,10 +1571,62 @@ export function sanitizeLayer2Transaction(
     paymentMode = 'card';
   }
 
-  // Date validation & stale LLM year guard
+  // Billing period rescue from user prompt, rawPayload.billingPeriod, itemName, and items[]
+  const queryBilling = extractBillingPeriodFromText(rawQuery);
+  const rawBillingPeriod =
+    typeof rawPayload?.billingPeriod === 'string' && rawPayload.billingPeriod.trim()
+      ? rawPayload.billingPeriod.trim()
+      : undefined;
+  const hasBillHint =
+    /(?:^|[^\p{L}\p{N}])(?:बिल|bill)(?=$|[^\p{L}\p{N}])/iu.test(rawQuery) ||
+    Boolean(rawBillingPeriod && /बिल|bill/i.test(rawBillingPeriod));
+  let billingPeriod: string | undefined = rawBillingPeriod || queryBilling.billingPeriod;
+
+  // Item name normalization (month strip + pure item name sanitization + edge postposition trim + Hindi STT dictionary)
+  const rawItem = String(rawPayload?.itemName || rawPayload?.vendor || rawQuery || '').trim();
+  const rawUnitHint =
+    typeof rawPayload?.unit === 'string' && rawPayload.unit.trim() ? rawPayload.unit.trim() : undefined;
+  const strippedItemMonth = stripMonthFromItemName(rawItem, hasBillHint);
+  if (!billingPeriod && strippedItemMonth.extractedPeriod) {
+    billingPeriod = strippedItemMonth.extractedPeriod;
+  }
+  const pureRaw = sanitizePureItemName(strippedItemMonth.cleanedName, { extractedUnit: rawUnitHint });
+  const cleanedItem =
+    normalizeItemName(pureRaw, appLang) || stripEdgePostpositions(pureRaw) || 'Entry';
+
+  // Sanitize rawPayload.items[] labels (handles BOTH itemName and name keys returned by Gemini)
+  let sanitizedItems: Array<Record<string, unknown>> | undefined;
+  if (Array.isArray(rawPayload?.items)) {
+    sanitizedItems = rawPayload.items.map((rawIt) => {
+      if (!rawIt || typeof rawIt !== 'object') return rawIt as Record<string, unknown>;
+      const obj = rawIt as Record<string, unknown>;
+      const rawLineLabel = String(obj.itemName ?? obj.name ?? '').trim();
+      const lineUnit =
+        typeof obj.unit === 'string' && obj.unit.trim() ? obj.unit.trim() : rawUnitHint;
+      const lineMonth = stripMonthFromItemName(rawLineLabel, hasBillHint);
+      if (!billingPeriod && lineMonth.extractedPeriod) {
+        billingPeriod = lineMonth.extractedPeriod;
+      }
+      const linePure = sanitizePureItemName(lineMonth.cleanedName, { extractedUnit: lineUnit });
+      const lineClean =
+        normalizeItemName(linePure, appLang) || stripEdgePostpositions(linePure) || cleanedItem;
+      return {
+        ...obj,
+        ...(typeof obj.itemName === 'string' ? { itemName: lineClean } : {}),
+        ...(typeof obj.name === 'string' ? { name: lineClean } : {}),
+        ...(typeof obj.itemName !== 'string' && typeof obj.name !== 'string'
+          ? { itemName: lineClean }
+          : {}),
+      };
+    });
+  }
+
+  // Date validation & stale LLM year guard + Today-Date Lock for monthly bills
   const rawDateStr = typeof rawPayload?.date === 'string' ? rawPayload.date.trim() : '';
   let finalDate = todayLocal;
-  if (isValidLocalYMD(rawDateStr)) {
+  if (billingPeriod && !hasExplicitPaymentDay(rawQuery)) {
+    finalDate = todayLocal;
+  } else if (isValidLocalYMD(rawDateStr)) {
     const parsedYear = Number(rawDateStr.slice(0, 4));
     if (parsedYear === currentLocalYear || queryHasExplicitYear) {
       finalDate = rawDateStr;
@@ -1522,9 +1636,6 @@ export function sanitizeLayer2Transaction(
     finalDate = formatLocalYYYYMMDD(yDate);
   }
 
-  // Item name normalization (edge postposition trim + Hindi STT dictionary)
-  const rawItem = String(rawPayload?.itemName || rawPayload?.vendor || rawQuery || '').trim();
-  const cleanedItem = normalizeItemName(stripEdgePostpositions(rawItem), appLang) || stripEdgePostpositions(rawItem) || 'Entry';
   const shopName =
     typeof rawPayload?.shopName === 'string' && rawPayload.shopName.trim()
       ? rawPayload.shopName.trim()
@@ -1546,7 +1657,7 @@ export function sanitizeLayer2Transaction(
       resolveMemberAliasToFullName(rawPaidBy, options.memberProfiles, options.boughtForExtras) ||
       queryRoles.matchedPaidBy ||
       (rawPaidBy || undefined) ||
-      options.memberProfiles[0]?.name;
+      getDefaultPaidByName(options.memberProfiles, options.defaultPaidByMemberId);
 
     boughtFor =
       resolveMemberAliasToFullName(rawBoughtFor, options.memberProfiles, options.boughtForExtras) ||
@@ -1566,6 +1677,8 @@ export function sanitizeLayer2Transaction(
     shopName,
     ...(paidBy ? { paidBy } : {}),
     ...(boughtFor ? { boughtFor } : {}),
+    ...(billingPeriod ? { billingPeriod } : {}),
+    ...(sanitizedItems ? { items: sanitizedItems } : {}),
     updatedAt: nowDate.toISOString(),
   };
 }

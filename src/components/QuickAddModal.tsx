@@ -31,6 +31,9 @@ import {
   saveMemberProfiles,
   loadBoughtForExtras,
   saveBoughtForExtras,
+  loadDefaultPaidByMemberId,
+  saveDefaultPaidByMemberId,
+  getDefaultPaidByName,
   buildSafeSelectOptions,
   findMemberIdByNameOrAlias,
   type MemberProfile,
@@ -85,8 +88,10 @@ interface QuickAddModalProps {
   externalCalcPrice?: { amount: number; seq: number } | null;
   memberProfiles?: MemberProfile[];
   boughtForExtras?: string[];
+  defaultPaidByMemberId?: string;
   onChangeMemberProfiles?: (next: MemberProfile[]) => void;
   onChangeBoughtForExtras?: (next: string[]) => void;
+  onChangeDefaultPaidByMemberId?: (id: string) => void;
 }
 
 export const QuickAddModal: React.FC<QuickAddModalProps> = ({
@@ -109,8 +114,10 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   externalCalcPrice,
   memberProfiles: propMemberProfiles,
   boughtForExtras: propBoughtForExtras,
+  defaultPaidByMemberId: propDefaultPaidByMemberId,
   onChangeMemberProfiles,
   onChangeBoughtForExtras,
+  onChangeDefaultPaidByMemberId,
 }) => {
   const isHi = lang === 'hi';
 
@@ -126,6 +133,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [addedItems, setAddedItems] = useState<ItemizedLineItem[]>([]);
   const [shopName, setShopName] = useState<string>('');
   const [note, setNote] = useState<string>('');
+  const [billingPeriod, setBillingPeriod] = useState<string>('');
 
   // Date State
   const [datePreset, setDatePreset] = useState<'TODAY' | 'YESTERDAY' | 'CUSTOM'>('TODAY');
@@ -145,13 +153,17 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
   const [localBoughtForExtras, setLocalBoughtForExtras] = useState<string[]>(() =>
     propBoughtForExtras && propBoughtForExtras.length > 0 ? propBoughtForExtras : loadBoughtForExtras()
   );
+  const [localDefaultPaidById, setLocalDefaultPaidById] = useState<string | undefined>(() =>
+    propDefaultPaidByMemberId ?? loadDefaultPaidByMemberId()
+  );
   const effectiveProfiles =
     propMemberProfiles && propMemberProfiles.length > 0 ? propMemberProfiles : localMemberProfiles;
   const effectiveBoughtForExtras =
     propBoughtForExtras && propBoughtForExtras.length > 0 ? propBoughtForExtras : localBoughtForExtras;
+  const effectiveDefaultPaidById = propDefaultPaidByMemberId ?? localDefaultPaidById;
 
   const [selectedPaidByName, setSelectedPaidByName] = useState<string>(
-    () => effectiveProfiles[0]?.name || 'Self (You)'
+    () => getDefaultPaidByName(effectiveProfiles, effectiveDefaultPaidById) || 'Self (You)'
   );
   const [selectedBoughtForName, setSelectedBoughtForName] = useState<string>(
     () => effectiveBoughtForExtras[0] || 'Entire Household'
@@ -201,6 +213,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     members,
     profiles: effectiveProfiles,
     extras: effectiveBoughtForExtras,
+    defaultPaidById: effectiveDefaultPaidById,
   });
   latestListsRef.current = {
     wallets,
@@ -208,6 +221,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     members,
     profiles: effectiveProfiles,
     extras: effectiveBoughtForExtras,
+    defaultPaidById: effectiveDefaultPaidById,
   };
 
   useEffect(() => {
@@ -223,6 +237,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       members: curMembers,
       profiles: curProfiles,
       extras: curExtras,
+      defaultPaidById: curDefaultPaidById,
     } = latestListsRef.current;
 
     if (editingTransaction) {
@@ -242,6 +257,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         editTab === 'TRANSFER' ||
           Boolean(editingTransaction.shopName) ||
           Boolean(editingTransaction.note) ||
+          Boolean(editingTransaction.billingPeriod) ||
           Boolean(editingTransaction.items && editingTransaction.items.length > 1)
       );
       setCustomWalletName('');
@@ -271,6 +287,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
 
       setShopName(editingTransaction.shopName || '');
       setNote(editingTransaction.note || '');
+      setBillingPeriod(editingTransaction.billingPeriod || '');
       setDatePreset('CUSTOM');
       setCustomDateStr(new Date(editingTransaction.timestamp).toISOString().split('T')[0]);
       setSelectedWalletId(editingTransaction.walletId || getFallbackWalletId(curWallets));
@@ -328,6 +345,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       );
       setShopName(initialPrefill.shopName || '');
       setNote(initialPrefill.note || '');
+      setBillingPeriod('');
       setDatePreset('TODAY');
       setCustomDateStr(new Date().toISOString().split('T')[0]);
       setSelectedWalletId(initialPrefill.walletId || getFallbackWalletId(curWallets));
@@ -355,6 +373,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     setAmountExpr('');
     setShopName('');
     setNote('');
+    setBillingPeriod('');
     setDatePreset('TODAY');
     setCustomDateStr(new Date().toISOString().split('T')[0]);
     setSelectedWalletId((prev) =>
@@ -362,7 +381,9 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
     );
     setDestinationWalletId(curWallets[1]?.id || curWallets[0]?.id || '');
     setSelectedCategoryId(getFallbackCategoryId(curCategories, 'EXPENSE'));
-    setSelectedPaidByName(curProfiles[0]?.name || 'Self (You)');
+    setSelectedPaidByName(
+      getDefaultPaidByName(curProfiles, curDefaultPaidById) || 'Self (You)'
+    );
     setSelectedBoughtForName(curExtras[0] || 'Entire Household');
   }, [isOpen, editingTransaction, initialPrefill]);
 
@@ -680,7 +701,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       categoryId: finalCategoryId,
       paidByMemberId,
       boughtForMemberId,
-      paidBy: selectedPaidByName || effectiveProfiles[0]?.name,
+      paidBy: selectedPaidByName || getDefaultPaidByName(effectiveProfiles, effectiveDefaultPaidById),
       boughtFor: selectedBoughtForName || undefined,
       vendor: cleanVendor,
       shopName: cleanShop || undefined,
@@ -692,6 +713,7 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
       counterpartyPhone: editingTransaction?.counterpartyPhone,
       dueDate: editingTransaction?.dueDate,
       note: note.trim() || itemizedSummary || undefined,
+      billingPeriod: billingPeriod.trim() || undefined,
       isVoiceLogged: editingTransaction?.isVoiceLogged || false,
       isSmsParsed: editingTransaction?.isSmsParsed || false,
       isSettled: editingTransaction?.isSettled || false,
@@ -1094,6 +1116,25 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
                 </div>
               </div>
 
+              {/* Optional Billing Period / Month Bill */}
+              {activeTab !== 'TRANSFER' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    {isHi
+                      ? 'महीने का बिल — वैकल्पिक (Bill Month / Period)'
+                      : 'Bill Month / Period (महीने का बिल — वैकल्पिक)'}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="quick-add-billing-period-input"
+                    value={billingPeriod}
+                    onChange={(e) => setBillingPeriod(e.target.value)}
+                    placeholder={isHi ? 'जैसे: नवंबर बिल' : 'e.g. Nov Bill'}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-slate-800"
+                  />
+                </div>
+              )}
+
               {/* Payment Mode / Wallet & Category */}
               {activeTab === 'TRANSFER' ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1449,7 +1490,20 @@ export const QuickAddModal: React.FC<QuickAddModalProps> = ({
         lang={lang}
         memberProfiles={effectiveProfiles}
         boughtForExtras={effectiveBoughtForExtras}
+        defaultPaidByMemberId={effectiveDefaultPaidById}
         onClose={() => setManageNamesOpen(false)}
+        onChangeDefaultPaidByMemberId={(id) => {
+          if (onChangeDefaultPaidByMemberId) {
+            onChangeDefaultPaidByMemberId(id);
+          } else {
+            const savedId = saveDefaultPaidByMemberId(id, { markDirty: true });
+            setLocalDefaultPaidById(savedId);
+          }
+          if (!editingTransaction) {
+            const match = effectiveProfiles.find((p) => p.id === id);
+            if (match) setSelectedPaidByName(match.name);
+          }
+        }}
         onChangeProfiles={(next, meta) => {
           if (onChangeMemberProfiles) {
             onChangeMemberProfiles(next);

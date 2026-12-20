@@ -28,6 +28,7 @@ export const MEMBER_STORAGE_KEYS = {
   PROFILES: 'hisab_member_profiles',
   BOUGHT_FOR_EXTRAS: 'hisab_bought_for_extras',
   UPDATED_AT: 'hisab_member_profiles_updated_at',
+  DEFAULT_PAID_BY_ID: 'hisab_default_paid_by_id',
 } as const;
 
 export const MANAGE_NAMES_SENTINEL = '__MANAGE_NAMES__';
@@ -62,6 +63,16 @@ const RESERVED_ALIAS_TOKENS = new Set([
   'upi',
   'am',
   'pm',
+]);
+
+const STANDALONE_GROCERY_UNIT_STOP_TOKENS = new Set([
+  'kg', 'kgs', 'kilo', 'kilos', 'gm', 'gms', 'gram', 'grams', 'ltr', 'ltrs', 'liter', 'litre',
+  'ml', 'pc', 'pcs', 'piece', 'pieces', 'pkt', 'pkts', 'pack', 'packs', 'packet', 'packets',
+  'bag', 'bags', 'dozen', 'doz', 'rs', 'inr', 'rupee', 'rupees', 'rupaye',
+  'किलो', 'किग्रा', 'ग्राम', 'लीटर', 'लिटर', 'मिली', 'पीस', 'नग', 'पैकेट', 'पैकिट', 'पैक', 'बोरी', 'कट्टा', 'दर्जन',
+  'दूध', 'आलू', 'प्याज', 'टमाटर', 'शक्कर', 'चीनी', 'नमक', 'तेल', 'घी', 'दाल', 'चावल', 'आटा', 'सब्जी', 'सब्ज़ी',
+  'चाय', 'पनीर', 'दही', 'रोटी', 'पेन', 'ब्रेड', 'टोस्ट', 'बिस्किट', 'साबुन', 'दवाई', 'रुपये', 'रुपए', 'रुपीस', 'रुपया', 'रु',
+  'आज', 'कल', 'कुल', 'बिल', 'खर्च', 'हिसाब', 'उधार', 'कैश', 'नकद',
 ]);
 
 const LATIN_TO_DEVANAGARI_LETTER: Record<string, string[]> = {
@@ -288,6 +299,92 @@ export function saveMemberProfilesUpdatedAt(isoTimestamp?: string): void {
 
 export function hasCustomMemberProfilesStored(): boolean {
   return Boolean(readStorage(MEMBER_STORAGE_KEYS.PROFILES));
+}
+
+export function loadDefaultPaidByMemberId(): string | undefined {
+  const raw = readStorage(MEMBER_STORAGE_KEYS.DEFAULT_PAID_BY_ID);
+  const trimmed = raw ? raw.trim() : '';
+  return trimmed || undefined;
+}
+
+export function saveDefaultPaidByMemberId(
+  id: string | undefined,
+  options?: { updatedAt?: string; markDirty?: boolean }
+): string | undefined {
+  const clean = id ? id.trim() : '';
+  if (!clean) {
+    removeStorage(MEMBER_STORAGE_KEYS.DEFAULT_PAID_BY_ID);
+  } else {
+    writeStorage(MEMBER_STORAGE_KEYS.DEFAULT_PAID_BY_ID, clean);
+  }
+  if (options?.markDirty !== false) {
+    const ts = options?.updatedAt || new Date().toISOString();
+    saveMemberProfilesUpdatedAt(ts);
+  } else if (options?.updatedAt) {
+    saveMemberProfilesUpdatedAt(options.updatedAt);
+  }
+  return clean || undefined;
+}
+
+/**
+ * Returns the explicit default Paid By member's full name if valid,
+ * falling back safely to the first available member profile.
+ */
+export function getDefaultPaidByName(
+  memberProfiles: MemberProfile[],
+  defaultPaidByMemberId?: string | null
+): string | undefined {
+  if (!Array.isArray(memberProfiles) || memberProfiles.length === 0) return undefined;
+  const targetId = (defaultPaidByMemberId || '').trim();
+  if (targetId) {
+    const found = memberProfiles.find((p) => p.id === targetId);
+    if (found?.name) return found.name;
+  }
+  return memberProfiles[0]?.name;
+}
+
+/**
+ * Returns a crisp short display badge for a Paid By member:
+ * 1. First explicit alias (uppercased for ASCII, kept intact for Devanagari)
+ * 2. Up to 3 uppercase initials if ASCII name has 2+ words (e.g. "MUJIBUR RAHMAN RANGREJ" -> "MRR")
+ * 3. First complete word without slicing Devanagari matras (e.g. "चाचा जी" -> "चाचा")
+ */
+export function getMemberShortBadge(
+  paidByName: string | undefined | null,
+  memberProfiles: MemberProfile[] = []
+): string {
+  const rawName = (paidByName || '').trim();
+  if (!rawName) return '';
+
+  const lower = rawName.toLowerCase();
+  const profile = memberProfiles.find(
+    (p) =>
+      p.name.trim().toLowerCase() === lower ||
+      p.aliases.some((a) => a.trim().toLowerCase() === lower)
+  );
+
+  if (profile && Array.isArray(profile.aliases) && profile.aliases.length > 0) {
+    const firstAlias = (profile.aliases[0] || '').trim();
+    if (firstAlias) {
+      return /^[\x00-\x7F]+$/.test(firstAlias) ? firstAlias.toUpperCase() : firstAlias;
+    }
+  }
+
+  const displaySource = (profile?.name || rawName).trim();
+  const words = displaySource.split(/\s+/).filter(Boolean);
+  const isAsciiOnly = /^[\x00-\x7F]+$/.test(displaySource.replace(/[()]/g, ''));
+  if (isAsciiOnly && words.length >= 2) {
+    const initials = words
+      .map((w) => w.replace(/[^A-Za-z0-9]/g, '')[0] || '')
+      .filter(Boolean)
+      .slice(0, 3)
+      .join('')
+      .toUpperCase();
+    if (initials.length >= 2) return initials;
+  }
+
+  // Return complete first word so Devanagari combining matras are never broken
+  return words[0] || displaySource;
 }
 
 function makeMemberId(name: string, existing: MemberProfile[]): string {
@@ -751,6 +848,66 @@ export function extractMemberRolesFromText(
             'iu'
           )
       );
+    }
+  }
+
+  // --- Standalone Start/End Alias Fallback ---
+  // Only runs when no explicit Paid By phrase matched AND sentence is NOT Udhaar (guarded above).
+  // Matches explicit aliases (+ auto-expanded Latin/Devanagari acronym forms) at start (^) or end ($).
+  if (!matchedPaidBy && memberProfiles.length > 0) {
+    const aliasOnlyCandidates: AliasCandidate[] = [];
+    const seenAliasKeys = new Set<string>();
+    const pushAliasCand = (canonicalName: string, rawText: string, pattern: string, sortLen: number) => {
+      const key = `${canonicalName}::${pattern}`;
+      if (seenAliasKeys.has(key)) return;
+      seenAliasKeys.add(key);
+      aliasOnlyCandidates.push({ canonicalName, rawText, pattern, sortLen });
+    };
+
+    for (const profile of memberProfiles) {
+      if (!profile?.name || !Array.isArray(profile.aliases)) continue;
+      for (const alias of profile.aliases) {
+        const trimmed = (alias || '').trim();
+        if (trimmed.length < 2) continue;
+        const aliasLower = trimmed.toLowerCase();
+        if (RESERVED_ALIAS_TOKENS.has(aliasLower) || STANDALONE_GROCERY_UNIT_STOP_TOKENS.has(aliasLower)) {
+          continue;
+        }
+        pushAliasCand(profile.name, trimmed, escapeRegExp(trimmed), trimmed.length);
+        const strippedAcronym = trimmed.replace(/[\s.\-]/g, '');
+        if (/^[A-Za-z]{2,6}$/.test(strippedAcronym)) {
+          const expanded = expandLatinAcronymToDevanagariPatterns(strippedAcronym);
+          for (const pat of expanded) {
+            pushAliasCand(profile.name, trimmed, pat, Math.max(trimmed.length, strippedAcronym.length));
+          }
+        }
+      }
+    }
+
+    aliasOnlyCandidates.sort((a, b) => b.sortLen - a.sortLen);
+    const trimmedWorking = tidyCleanedText(working);
+
+    for (const c of aliasOnlyCandidates) {
+      // Check end of trimmed text first ("50 रुपये आलू ए बी आर", "100 रुपये शक्कर MRR")
+      const endRe = new RegExp(`(?:^|\\s)${UB_START}(?:${c.pattern})\\.?\\s*$`, 'iu');
+      if (endRe.test(trimmedWorking)) {
+        const remainder = tidyCleanedText(trimmedWorking.replace(endRe, ' '));
+        if (remainder.length > 0) {
+          matchedPaidBy = c.canonicalName;
+          working = remainder;
+          break;
+        }
+      }
+      // Check start of trimmed text ("एम आर आर 50 रुपये आलू", "MRR 50 rs potato")
+      const startRe = new RegExp(`^\\s*(?:${c.pattern})\\.?${UB_END}(?:\\s|$)`, 'iu');
+      if (startRe.test(trimmedWorking)) {
+        const remainder = tidyCleanedText(trimmedWorking.replace(startRe, ' '));
+        if (remainder.length > 0) {
+          matchedPaidBy = c.canonicalName;
+          working = remainder;
+          break;
+        }
+      }
     }
   }
 

@@ -51,7 +51,7 @@ const KEYPAD_ROWS: Array<Array<{ label: string; value: string; kind: 'fn' | 'op'
   ],
 ];
 
-export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
+export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = React.memo(({
   isOpen,
   lang,
   initialAmount,
@@ -198,13 +198,13 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 transition-opacity duration-150"
       role="dialog"
       aria-modal="true"
-      aria-label="Shop Calculator"
+      aria-label="Hisab Kitab Calculator"
       data-testid="shop-calculator-modal"
     >
-      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md shadow-lg border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 bg-slate-50/90 shrink-0">
           <div className="flex items-center gap-2">
@@ -213,7 +213,7 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-black text-slate-900">
-                {isHi ? 'दुकान कैलकुलेटर' : 'Shop Calculator'}
+                {isHi ? 'हिसाब किताब कैलकुलेटर' : 'Hisab Kitab Calculator'}
               </h3>
               <p className="text-[11px] text-slate-500">
                 {isHi ? 'पाव-किलो भाव और तेज़ जोड़-घटाव' : 'Quick Paav rates & shop arithmetic'}
@@ -289,9 +289,9 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
                     setSelectedChip(chip);
                     applyPaavRateToExpression(chip, ratePerKg);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-colors shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-colors shrink-0 cursor-pointer touch-manipulation ${
                     active
-                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
                       : 'bg-white text-slate-700 border-emerald-200 hover:bg-emerald-100/70'
                   }`}
                 >
@@ -320,7 +320,7 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
                 type="button"
                 data-testid={`calc-key-${btn.value}`}
                 onClick={() => handleKeyPress(btn.value)}
-                className={`h-12 rounded-xl text-lg flex items-center justify-center active:scale-[0.97] transition-all cursor-pointer ${style}`}
+                className={`h-12 rounded-xl text-lg flex items-center justify-center active:opacity-80 cursor-pointer touch-manipulation select-none ${style}`}
               >
                 {btn.value === 'BACK' ? <Delete className="w-5 h-5" /> : btn.label}
               </button>
@@ -334,7 +334,7 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
             type="button"
             data-testid="calc-close-btn"
             onClick={onClose}
-            className="py-3 px-4 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm cursor-pointer"
+            className="py-3 px-4 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm cursor-pointer touch-manipulation"
           >
             {isHi ? 'बंद करें' : 'Close'}
           </button>
@@ -347,7 +347,7 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
                 onApplyAmount(finalNumericAmount);
               }
             }}
-            className="py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+            className="py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-sm cursor-pointer touch-manipulation"
           >
             <Check className="w-4 h-4 stroke-[2.6]" />
             <span className="truncate">
@@ -358,4 +358,6 @@ export const ShopCalculatorModal: React.FC<ShopCalculatorModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+ShopCalculatorModal.displayName = 'ShopCalculatorModal';

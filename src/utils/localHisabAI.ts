@@ -25,10 +25,17 @@ export const UNIT_OPTIONS: {
   { value: 'ml', labelHi: 'मिली', labelEn: 'ml (Millilitre)', shortHi: 'मिली', shortEn: 'ml' },
   {
     value: 'pcs',
-    labelHi: 'नग / पैकेट',
-    labelEn: 'Pcs / Packet',
+    labelHi: 'नग / पीस',
+    labelEn: 'Pcs (Piece)',
     shortHi: 'नग',
     shortEn: 'Pcs',
+  },
+  {
+    value: 'pkt',
+    labelHi: 'पैकेट',
+    labelEn: 'Pkt / पैकेट',
+    shortHi: 'पैकेट',
+    shortEn: 'pkt',
   },
   {
     value: 'bag',
@@ -103,6 +110,7 @@ export function calculatePriceFromRate(
 export function getRateColumnLabel(unit: ItemUnit, _lang: Language = 'en'): string {
   if (unit === 'kg' || unit === 'gm') return 'Rate (₹/kg)';
   if (unit === 'ltr' || unit === 'ml') return 'Rate (₹/Ltr)';
+  if (unit === 'pkt') return 'Rate (₹/Pkt)';
   return 'Rate (₹/Pc)';
 }
 
@@ -283,8 +291,12 @@ const UNIT_PATTERNS: { unit: ItemUnit; regex: RegExp }[] = [
     regex: /^(?:bori|katta|bag|bags|dozen|darjan|doz|peti|crate|बोरी|कट्टा|दर्जन|पेटी)$/i,
   },
   {
+    unit: 'pkt',
+    regex: /^(?:packet|packets|pkt|pkts|pack|packs|पैकेट|पैकिट|पैक)$/i,
+  },
+  {
     unit: 'pcs',
-    regex: /^(?:packet|packets|pkt|pkts|nag|piece|pieces|pcs|pc|pouch|bottle|box|dabba|नग|पैकेट|पीस|बोतल|डिब्बा|पाउच)$/i,
+    regex: /^(?:nag|piece|pieces|pcs|pc|pouch|bottle|box|dabba|नग|पीस|बोतल|डिब्बा|पाउच)$/i,
   },
 ];
 

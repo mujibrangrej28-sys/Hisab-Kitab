@@ -709,6 +709,119 @@ export function stripEdgePostpositions(rawText: string): string {
   return tokens.join(' ');
 }
 
+const PURE_NAME_CURRENCY_WORDS =
+  '(?:रुपये|रुपए|रूपये|रुपीस|रुपीज़|रुपीज|रुपया|रु\\.?|ruppes|rupes|rupis|rupaye|rupaiye|rupay|rupees?|rupee|inr|rs\\.?|₹)';
+const PURE_NAME_PKT_WORDS =
+  '(?:पैकेट|पैकिट|पैक|packets?|pkts?|pkt|packs?)';
+const PURE_NAME_UNIT_WORDS =
+  '(?:किलोग्राम|किलो|किग्रा|ग्राम|ग्रा\\.?|लीटर|लिटर|मिलीलीटर|मिली|पैकेट|पैकिट|पैक|पीस|नग|बोरी|कट्टा|दर्जन|kgs?|kilos?|gms?|grams?|litres?|liters?|ltrs?|ml|packets?|pkts?|pkt|packs?|pieces?|pcs?|pc|bags?|dozen|doz)';
+const PURE_NAME_COUNT_WORDS =
+  '(?:वन|टू|थ्री|फोर|फ़ोर|फाइव|फ़ाइव|सिक्स|सेवन|एट|नाइन|टेन)';
+
+/**
+ * Strips leaked prices, currency symbols/words, per-unit rate phrases, standalone
+ * Hindi-script English count words, orphaned extracted unit words, and edge postpositions.
+ * Preserves legitimate phrases like "दूध पैकेट" (when extractedUnit !== 'pkt'),
+ * "वनस्पति घी", "ताश के पत्ते", and "दूध का बिल".
+ */
+export function sanitizePureItemName(
+  rawName: string,
+  options?: { extractedUnit?: string }
+): string {
+  let s = String(rawName || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+
+  // Remove rate expressions like "@ 25", "₹25 पर पैकेट", "25 प्रति किलो", "पर रुपीस", "के भाव"
+  s = s
+    .replace(new RegExp(`(?:^|\\s)@\\s*\\d+(?:\\.\\d+)?(?=$|\\s)`, 'gi'), ' ')
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))(?:₹|rs\\.?|inr)\\s*\\d+(?:\\.\\d+)?\\s*(?:प्रति|पर|per|each|\\/)?\\s*(?:${PURE_NAME_UNIT_WORDS}|${PURE_NAME_CURRENCY_WORDS})?(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    )
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))\\d+(?:\\.\\d+)?\\s*${PURE_NAME_CURRENCY_WORDS}\\s*(?:प्रति|पर|per|each|\\/)?\\s*(?:${PURE_NAME_UNIT_WORDS}|${PURE_NAME_CURRENCY_WORDS})?(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    )
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))\\d+(?:\\.\\d+)?\\s*(?:के\\s*भाव|भाव\\s*से|प्रति\\s*${PURE_NAME_UNIT_WORDS}|पर\\s*${PURE_NAME_UNIT_WORDS}|per\\s*${PURE_NAME_UNIT_WORDS}|\\/${PURE_NAME_UNIT_WORDS})(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    )
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))(?:प्रति|पर|per|each)\\s+${PURE_NAME_CURRENCY_WORDS}(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    )
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))\\d+(?:\\.\\d+)?\\s*${PURE_NAME_UNIT_WORDS}(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    )
+    .replace(
+      new RegExp(
+        `(?:^|(?<=\\s))(?:के\\s*भाव|भाव\\s*से|लिखो|लिख\\s*दो|जोड़ो|जोड़\\s*दो|डालो|ऐड\\s*करो|बनाओ)(?=$|[\\s,.;:!?])`,
+        'gi'
+      ),
+      ' '
+    );
+
+  // Remove any remaining standalone currency words/symbols & lone numbers
+  s = s
+    .replace(
+      new RegExp(`(?:^|(?<=\\s))${PURE_NAME_CURRENCY_WORDS}(?=$|[\\s,.;:!?])`, 'gi'),
+      ' '
+    )
+    .replace(/(?:^|(?<=\s))₹(?=$|\s)/g, ' ')
+    .replace(/₹\s*\d+(?:\.\d+)?/g, ' ')
+    .replace(/(?:^|(?<=\s))\/-(?=$|\s)/g, ' ')
+    .replace(/(?:^|(?<=\s))\d+(?:\.\d+)?(?=$|\s)/g, ' ')
+    .replace(
+      new RegExp(`(?<![\\p{L}\\p{N}])${PURE_NAME_COUNT_WORDS}(?![\\p{L}\\p{N}])`, 'gu'),
+      ' '
+    );
+
+  // Remove orphaned unit words ONLY when matching the already-extracted unit (e.g. pkt)
+  // so legitimate item names like "दूध पैकेट" (when unit is not 'pkt') stay intact.
+  const extUnit = (options?.extractedUnit || '').trim().toLowerCase();
+  if (extUnit === 'pkt' || extUnit === 'packet' || extUnit === 'packets') {
+    s = s.replace(
+      new RegExp(`(?<![\\p{L}\\p{N}])${PURE_NAME_PKT_WORDS}(?![\\p{L}\\p{N}])`, 'giu'),
+      ' '
+    );
+  } else if (extUnit === 'kg' || extUnit === 'gm') {
+    s = s.replace(
+      /(?<![\p{L}\p{N}])(?:किलोग्राम|किलो|किग्रा|ग्राम|ग्रा\.?|kgs?|kilos?|gms?|grams?)(?![\p{L}\p{N}])/giu,
+      ' '
+    );
+  } else if (extUnit === 'ltr' || extUnit === 'ml') {
+    s = s.replace(
+      /(?<![\p{L}\p{N}])(?:लीटर|लिटर|मिलीलीटर|मिली|litres?|liters?|ltrs?|ml)(?![\p{L}\p{N}])/giu,
+      ' '
+    );
+  }
+
+  s = s
+    .replace(/[₹,.:;!?/|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return stripEdgePostpositions(s);
+}
+
 /**
  * Deterministic, 100% offline grocery item name normalizer & Hinglish-to-Hindi converter.
  * - Hinglish & Marwari words -> ALWAYS clean Hindi Devanagari (`sakar` -> `शक्कर`, `aalu` -> `आलू`).

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Home,
   HandCoins,
@@ -130,6 +130,9 @@ import {
   saveMemberProfiles,
   loadBoughtForExtras,
   saveBoughtForExtras,
+  loadDefaultPaidByMemberId,
+  saveDefaultPaidByMemberId,
+  getMemberShortBadge,
   syncMemberProfilesToWorkspaceMembers,
 } from './utils/memberOptions';
 
@@ -193,6 +196,10 @@ export default function App() {
   const [boughtForExtras, setBoughtForExtras] = useState<string[]>(() =>
     loadBoughtForExtras()
   );
+  const [defaultPaidByMemberId, setDefaultPaidByMemberId] = useState<string | undefined>(() =>
+    loadDefaultPaidByMemberId()
+  );
+  const [selectedMemberFilter, setSelectedMemberFilter] = useState<string>('all');
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -271,6 +278,10 @@ export default function App() {
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [calculatorInitialAmount, setCalculatorInitialAmount] = useState<string>('');
   const [calculatorSource, setCalculatorSource] = useState<'header' | 'quickAdd' | 'simple'>('header');
+  const calculatorSourceRef = useRef<'header' | 'quickAdd' | 'simple'>(calculatorSource);
+  calculatorSourceRef.current = calculatorSource;
+  const appModeRef = useRef<AppMode>(appMode);
+  appModeRef.current = appMode;
   const [quickAddExternalCalcPrice, setQuickAddExternalCalcPrice] = useState<{
     amount: number;
     seq: number;
@@ -362,6 +373,7 @@ export default function App() {
     setMembers(LocalStorageDB.getMembers(activeId));
     setMemberProfiles(loadMemberProfiles());
     setBoughtForExtras(loadBoughtForExtras());
+    setDefaultPaidByMemberId(loadDefaultPaidByMemberId());
     setCategories(LocalStorageDB.getCategories(activeId));
     setTransactions(LocalStorageDB.getTransactions(activeId));
     setSubscriptions(LocalStorageDB.getSubscriptions(activeId));
@@ -787,6 +799,19 @@ export default function App() {
     const saved = saveMemberProfiles(nextProfiles, { updatedAt: nowIso, markDirty: true });
     setMemberProfiles(saved);
 
+    // If the currently saved default member was deleted, reassign to first remaining member
+    if (
+      defaultPaidByMemberId &&
+      !saved.some((p) => p.id === defaultPaidByMemberId) &&
+      saved[0]?.id
+    ) {
+      const nextDefaultId = saveDefaultPaidByMemberId(saved[0].id, {
+        updatedAt: nowIso,
+        markDirty: true,
+      });
+      setDefaultPaidByMemberId(nextDefaultId);
+    }
+
     // Keep workspace Member records aligned so existing Family Khata / Reports / CSV stay connected
     const allMembers = LocalStorageDB.getMembers();
     const wsId = activeWorkspaceIdRef.current;
@@ -803,6 +828,25 @@ export default function App() {
     }
     setSyncStatus(LocalStorageDB.getSyncStatus());
   };
+
+  const handleChangeDefaultPaidByMemberId = (id: string) => {
+    const nowIso = new Date().toISOString();
+    const savedId = saveDefaultPaidByMemberId(id, { updatedAt: nowIso, markDirty: true });
+    setDefaultPaidByMemberId(savedId);
+    mutationVersionRef.current += 1;
+    recordRealMutation(Boolean(cloudRestoreAvailableRef.current), nowIso);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hisab:local-data-dirty'));
+    }
+    setSyncStatus(LocalStorageDB.getSyncStatus());
+  };
+
+  useEffect(() => {
+    if (selectedMemberFilter === 'all') return;
+    if (!memberProfiles.some((p) => p.id === selectedMemberFilter)) {
+      setSelectedMemberFilter('all');
+    }
+  }, [memberProfiles, selectedMemberFilter]);
 
   const handleChangeBoughtForExtras = (nextExtras: string[]) => {
     const nowIso = new Date().toISOString();
@@ -1484,10 +1528,40 @@ export default function App() {
     return list;
   }, [scopedTransactions, lang]);
 
-  // Financial calculations scoped strictly to active Space & selected period
-  const totalBalance = scopedWallets
-    .filter((w) => !w.isExcludedFromTotal)
-    .reduce((acc, w) => acc + w.initialBalance, 0);
+  // Financial calculations scoped strictly to active Space, selected period & Paid By member filter
+  const totalBalance = useMemo(
+    () =>
+      scopedWallets
+        .filter((w) => !w.isExcludedFromTotal)
+        .reduce((acc, w) => acc + w.initialBalance, 0),
+    [scopedWallets]
+  );
+
+  const activeFilterProfile = useMemo(
+    () =>
+      selectedMemberFilter === 'all'
+        ? null
+        : memberProfiles.find((p) => p.id === selectedMemberFilter) || null,
+    [selectedMemberFilter, memberProfiles]
+  );
+
+  const filteredScopedTransactions = useMemo(() => {
+    if (!activeFilterProfile) return scopedTransactions;
+    const targetName = activeFilterProfile.name.trim().toLowerCase();
+    const aliasSet = new Set(activeFilterProfile.aliases.map((a) => a.trim().toLowerCase()));
+    const matchingMemberIds = new Set<string>([activeFilterProfile.id]);
+    for (const m of scopedMembers) {
+      if (m.name.trim().toLowerCase() === targetName) {
+        matchingMemberIds.add(m.id);
+      }
+    }
+    return scopedTransactions.filter((t) => {
+      if (t.paidByMemberId && matchingMemberIds.has(t.paidByMemberId)) return true;
+      const paidByStr = (t.paidBy || '').trim().toLowerCase();
+      if (!paidByStr) return false;
+      return paidByStr === targetName || aliasSet.has(paidByStr);
+    });
+  }, [activeFilterProfile, scopedTransactions, scopedMembers]);
 
   const periodTransactions = useMemo(() => {
     if (selectedPeriod.month === -1) return scopedTransactions;
@@ -1497,15 +1571,100 @@ export default function App() {
     });
   }, [scopedTransactions, selectedPeriod]);
 
-  const monthlyExpense = periodTransactions
-    .filter((t) => t.type === 'EXPENSE')
-    .reduce((acc, t) => acc + t.amount, 0);
+  const filteredPeriodTransactions = useMemo(() => {
+    if (selectedPeriod.month === -1) return filteredScopedTransactions;
+    return filteredScopedTransactions.filter((t) => {
+      const d = new Date(t.timestamp);
+      return d.getMonth() === selectedPeriod.month && d.getFullYear() === selectedPeriod.year;
+    });
+  }, [filteredScopedTransactions, selectedPeriod]);
 
-  const monthlyIncome = periodTransactions
-    .filter((t) => t.type === 'INCOME')
-    .reduce((acc, t) => acc + t.amount, 0);
+  const monthlyExpense = useMemo(
+    () =>
+      filteredPeriodTransactions
+        .filter((t) => t.type === 'EXPENSE')
+        .reduce((acc, t) => acc + t.amount, 0),
+    [filteredPeriodTransactions]
+  );
+
+  const monthlyIncome = useMemo(
+    () =>
+      filteredPeriodTransactions
+        .filter((t) => t.type === 'INCOME')
+        .reduce((acc, t) => acc + t.amount, 0),
+    [filteredPeriodTransactions]
+  );
+
+  const displayedBalance = activeFilterProfile ? monthlyIncome - monthlyExpense : totalBalance;
+
+  const handleCloseCalculator = useCallback(() => {
+    setIsCalculatorOpen(false);
+  }, []);
+
+  const handleApplyCalculatorAmount = useCallback((amt: number) => {
+    const seq = Date.now();
+    setIsCalculatorOpen(false);
+    const src = calculatorSourceRef.current;
+    if (src === 'quickAdd') {
+      setQuickAddExternalCalcPrice({ amount: amt, seq });
+      return;
+    }
+    if (src === 'simple') {
+      setSimpleExternalCalcPrice({ amount: amt, mode: 'apply', seq });
+      return;
+    }
+    if (appModeRef.current === 'simple') {
+      setSimpleSubTab('HOME');
+      setSimpleExternalCalcPrice({ amount: amt, mode: 'open', seq });
+    } else {
+      setEditingTransaction(null);
+      setManualEntryPrefill({ amount: amt });
+      setIsQuickAddOpen(true);
+    }
+  }, []);
 
   const isHi = lang === 'hi';
+
+  const paidByFilterBar =
+    memberProfiles.length > 0 ? (
+      <div
+        data-testid="home-paid-by-filter-bar"
+        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+      >
+        <button
+          type="button"
+          data-testid="paid-by-filter-all"
+          onClick={() => setSelectedMemberFilter('all')}
+          className={`shrink-0 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+            selectedMemberFilter === 'all'
+              ? 'bg-emerald-700 text-white border-emerald-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          {isHi ? 'सभी (All)' : 'All (सभी)'}
+        </button>
+        {memberProfiles.map((profile) => {
+          const isSelected = selectedMemberFilter === profile.id;
+          const badge = getMemberShortBadge(profile.name, memberProfiles);
+          return (
+            <button
+              key={profile.id}
+              type="button"
+              data-testid={`paid-by-filter-${profile.id}`}
+              onClick={() => setSelectedMemberFilter(profile.id)}
+              title={profile.name}
+              className={`shrink-0 whitespace-nowrap px-3 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                isSelected
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {badge}
+            </button>
+          );
+        })}
+      </div>
+    ) : null;
   const hasAnyOverlayModalOpen =
     isCalculatorOpen ||
     isQuickAddOpen ||
@@ -1622,6 +1781,7 @@ export default function App() {
               categories={scopedCategories}
               wallets={scopedWallets}
               members={scopedMembers}
+              memberProfiles={memberProfiles}
               lang={lang}
               onEditTransaction={openEditTransactionModal}
               onDeleteTransaction={handleDeleteTransaction}
@@ -1637,13 +1797,15 @@ export default function App() {
               onOpenReport={() => setIsReportModalOpen(true)}
             />
           ) : (
-            <SimpleModeView
-              transactions={scopedTransactions}
-              wallets={scopedWallets}
-              categories={scopedCategories}
-              members={scopedMembers}
-              activeWorkspaceId={activeWorkspaceId}
-              lang={lang}
+            <div className="space-y-3">
+              {paidByFilterBar}
+              <SimpleModeView
+                transactions={filteredScopedTransactions}
+                wallets={scopedWallets}
+                categories={scopedCategories}
+                members={scopedMembers}
+                activeWorkspaceId={activeWorkspaceId}
+                lang={lang}
               onSaveTransaction={handleSaveTransaction}
               onUpdateTransaction={handleUpdateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
@@ -1661,6 +1823,7 @@ export default function App() {
               pendingBillScansCount={isAppOnline ? pendingBillScansCount : 0}
               onOpenPendingBillScan={handleOpenPendingBillScan}
             />
+            </div>
           )
         ) : (
           <>
@@ -1699,6 +1862,9 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                {/* Paid By Member Filter Bar */}
+                {paidByFilterBar}
 
                 {/* 1. Spent-First Hero Summary Card (This Month Spent on Top, Received & Balance underneath) */}
                 <div
@@ -1771,10 +1937,10 @@ export default function App() {
                       </span>
                       <span
                         className={`text-xs sm:text-sm font-black font-mono tabular-nums shrink-0 whitespace-nowrap ${
-                          totalBalance >= 0 ? 'text-emerald-700' : 'text-slate-900'
+                          displayedBalance >= 0 ? 'text-emerald-700' : 'text-slate-900'
                         }`}
                       >
-                        {hideBalance ? '••••' : formatIndianCurrency(totalBalance)}
+                        {hideBalance ? '••••' : formatIndianCurrency(displayedBalance)}
                       </span>
                     </div>
                   </div>
@@ -2086,10 +2252,13 @@ export default function App() {
 
                 {/* 4. Clean Recent Shop Items List */}
                 <RecentTransactionsPreview
-                  transactions={scopedTransactions}
+                  transactions={filteredScopedTransactions}
                   categories={scopedCategories}
                   wallets={scopedWallets}
                   members={scopedMembers}
+                  memberProfiles={memberProfiles}
+                  activeSpaceId={activeWorkspaceId}
+                  selectedMemberFilter={selectedMemberFilter}
                   lang={lang}
                   onViewAll={() => setCurrentTab('transactions')}
                   onAddManualEntry={openManualAddModal}
@@ -2107,6 +2276,7 @@ export default function App() {
             categories={scopedCategories}
             wallets={scopedWallets}
             members={scopedMembers}
+            memberProfiles={memberProfiles}
             lang={lang}
             onEditTransaction={openEditTransactionModal}
             onDeleteTransaction={handleDeleteTransaction}
@@ -2351,36 +2521,18 @@ export default function App() {
             externalCalcPrice={quickAddExternalCalcPrice}
             memberProfiles={memberProfiles}
             boughtForExtras={boughtForExtras}
+            defaultPaidByMemberId={defaultPaidByMemberId}
             onChangeMemberProfiles={handleChangeMemberProfiles}
             onChangeBoughtForExtras={handleChangeBoughtForExtras}
+            onChangeDefaultPaidByMemberId={handleChangeDefaultPaidByMemberId}
           />
 
           <ShopCalculatorModal
             isOpen={isCalculatorOpen}
             lang={lang}
             initialAmount={calculatorInitialAmount}
-            onClose={() => setIsCalculatorOpen(false)}
-            onApplyAmount={(amt) => {
-              const seq = Date.now();
-              setIsCalculatorOpen(false);
-              if (calculatorSource === 'quickAdd') {
-                setQuickAddExternalCalcPrice({ amount: amt, seq });
-                return;
-              }
-              if (calculatorSource === 'simple') {
-                setSimpleExternalCalcPrice({ amount: amt, mode: 'apply', seq });
-                return;
-              }
-              // Opened from Header: open the appropriate Add Item form pre-filled with amt
-              if (appMode === 'simple') {
-                setSimpleSubTab('HOME');
-                setSimpleExternalCalcPrice({ amount: amt, mode: 'open', seq });
-              } else {
-                setEditingTransaction(null);
-                setManualEntryPrefill({ amount: amt });
-                setIsQuickAddOpen(true);
-              }
-            }}
+            onClose={handleCloseCalculator}
+            onApplyAmount={handleApplyCalculatorAmount}
           />
 
           {/* Google-Style Voice AI + Ask Hisab AI Bottom Overlay */}
@@ -2423,6 +2575,7 @@ export default function App() {
             members={scopedMembers}
             memberProfiles={memberProfiles}
             boughtForExtras={boughtForExtras}
+            defaultPaidByMemberId={defaultPaidByMemberId}
             transactions={scopedTransactions}
             lang={lang}
             milkData={milkData}

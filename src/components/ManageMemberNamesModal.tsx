@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Pencil, Trash2, Check, Users, Target } from 'lucide-react';
+import { X, Plus, Pencil, Trash2, Check, Users, Target, Star } from 'lucide-react';
 import type { Language } from '../types';
 import {
   addMemberProfile,
@@ -17,9 +17,11 @@ interface ManageMemberNamesModalProps {
   lang: Language;
   memberProfiles: MemberProfile[];
   boughtForExtras: string[];
+  defaultPaidByMemberId?: string;
   onClose: () => void;
   onChangeProfiles: (next: MemberProfile[], meta?: { addedName?: string; deletedName?: string }) => void;
   onChangeExtras: (next: string[], meta?: { addedName?: string; deletedName?: string }) => void;
+  onChangeDefaultPaidByMemberId?: (id: string) => void;
 }
 
 export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
@@ -28,9 +30,11 @@ export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
   lang,
   memberProfiles,
   boughtForExtras,
+  defaultPaidByMemberId,
   onClose,
   onChangeProfiles,
   onChangeExtras,
+  onChangeDefaultPaidByMemberId,
 }) => {
   const isHi = lang === 'hi';
   const [activeTab, setActiveTab] = useState<'people' | 'boughtFor'>(initialTab);
@@ -86,6 +90,11 @@ export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
     onChangeProfiles(res.profiles);
   };
 
+  const effectiveDefaultId =
+    defaultPaidByMemberId && memberProfiles.some((p) => p.id === defaultPaidByMemberId)
+      ? defaultPaidByMemberId
+      : memberProfiles[0]?.id;
+
   const handleDeleteMember = (id: string, name: string) => {
     const res = deleteMemberProfile(memberProfiles, id);
     if (!res.ok) {
@@ -97,6 +106,9 @@ export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
     setFormError(null);
     if (editingMemberId === id) setEditingMemberId(null);
     onChangeProfiles(res.profiles, { deletedName: name });
+    if (id === effectiveDefaultId && res.profiles[0]?.id) {
+      onChangeDefaultPaidByMemberId?.(res.profiles[0].id);
+    }
   };
 
   const handleAddExtra = (e: React.FormEvent) => {
@@ -307,14 +319,30 @@ export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
                     );
                   }
 
+                  const isDefault = profile.id === effectiveDefaultId;
+
                   return (
                     <div
                       key={profile.id}
-                      className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2"
+                      data-testid={`member-row-${profile.id}`}
+                      className={`p-2.5 rounded-xl border bg-white flex items-center justify-between gap-2 ${
+                        isDefault ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200'
+                      }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-slate-900 truncate">
-                          {profile.name}
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 break-words">
+                            {profile.name}
+                          </span>
+                          {isDefault && (
+                            <span
+                              data-testid="default-member-badge"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black shrink-0"
+                            >
+                              <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-600" />
+                              <span>{isHi ? 'डिफ़ॉल्ट' : 'Default'}</span>
+                            </span>
+                          )}
                         </div>
                         {profile.aliases.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1">
@@ -327,6 +355,19 @@ export const ManageMemberNamesModal: React.FC<ManageMemberNamesModalProps> = ({
                               </span>
                             ))}
                           </div>
+                        )}
+                        {!isDefault && onChangeDefaultPaidByMemberId && (
+                          <button
+                            type="button"
+                            data-testid={`set-default-member-${profile.id}`}
+                            onClick={() => onChangeDefaultPaidByMemberId(profile.id)}
+                            className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-[10px] font-bold text-slate-600 hover:text-amber-800 transition-colors cursor-pointer"
+                          >
+                            <Star className="w-2.5 h-2.5" />
+                            <span>
+                              {isHi ? 'डिफ़ॉल्ट करें' : 'Set Default (डिफ़ॉल्ट करें)'}
+                            </span>
+                          </button>
                         )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">

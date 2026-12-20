@@ -21,9 +21,11 @@ import {
   loadMemberProfiles,
   loadBoughtForExtras,
   loadMemberProfilesUpdatedAt,
+  loadDefaultPaidByMemberId,
   saveMemberProfiles,
   saveBoughtForExtras,
   saveMemberProfilesUpdatedAt,
+  saveDefaultPaidByMemberId,
   sanitizeMemberProfiles,
   sanitizeBoughtForExtras,
 } from './memberOptions';
@@ -90,6 +92,7 @@ export interface DriveBridgePayload {
   memberProfiles?: MemberProfile[];
   boughtForExtras?: string[];
   memberProfilesUpdatedAt?: string;
+  defaultPaidByMemberId?: string;
   categories?: unknown[];
   milkTracker?: MilkTrackerData;
   deletedRecords?: Record<string, string>;
@@ -454,7 +457,9 @@ export function buildCloudPayload(): DriveBridgePayload {
   const deletedRecords = loadDeletedRecords();
   const ledgerResetAt = loadLedgerResetAt();
   const memberProfilesUpdatedAt = loadMemberProfilesUpdatedAt();
-  const includeMembersMeta = hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt);
+  const defaultPaidByMemberId = loadDefaultPaidByMemberId();
+  const includeMembersMeta =
+    hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt) || Boolean(defaultPaidByMemberId);
 
   return {
     schemaVersion: 1,
@@ -475,6 +480,7 @@ export function buildCloudPayload(): DriveBridgePayload {
           memberProfiles: loadMemberProfiles(),
           boughtForExtras: loadBoughtForExtras(),
           ...(memberProfilesUpdatedAt ? { memberProfilesUpdatedAt } : {}),
+          ...(defaultPaidByMemberId ? { defaultPaidByMemberId } : {}),
         }
       : {}),
     categories: stripHeavyImages(state.categories || []),
@@ -492,7 +498,9 @@ export function buildLocalSyncableState(): SyncableAppState {
   const deletedRecords = loadDeletedRecords();
   const ledgerResetAt = loadLedgerResetAt();
   const memberProfilesUpdatedAt = loadMemberProfilesUpdatedAt();
-  const includeMembersMeta = hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt);
+  const defaultPaidByMemberId = loadDefaultPaidByMemberId();
+  const includeMembersMeta =
+    hasCustomMemberProfilesStored() || Boolean(memberProfilesUpdatedAt) || Boolean(defaultPaidByMemberId);
 
   return {
     schemaVersion: 1,
@@ -513,6 +521,7 @@ export function buildLocalSyncableState(): SyncableAppState {
           memberProfiles: loadMemberProfiles(),
           boughtForExtras: loadBoughtForExtras(),
           ...(memberProfilesUpdatedAt ? { memberProfilesUpdatedAt } : {}),
+          ...(defaultPaidByMemberId ? { defaultPaidByMemberId } : {}),
         }
       : {}),
     categories: state.categories || [],
@@ -575,6 +584,12 @@ export function applyMergedStateToStorage(
     }
     if (merged.memberProfilesUpdatedAt) {
       saveMemberProfilesUpdatedAt(merged.memberProfilesUpdatedAt);
+    }
+    if (merged.defaultPaidByMemberId) {
+      saveDefaultPaidByMemberId(merged.defaultPaidByMemberId, {
+        markDirty: false,
+        updatedAt: merged.memberProfilesUpdatedAt,
+      });
     }
     saveDeletedRecords(merged.deletedRecords || {});
     saveLedgerResetAt(merged.ledgerResetAt);
@@ -697,6 +712,12 @@ export function applyBridgeBackupData(
     }
     if (updatedTs) {
       saveMemberProfilesUpdatedAt(updatedTs);
+    }
+    if (typeof obj.defaultPaidByMemberId === 'string' && obj.defaultPaidByMemberId.trim()) {
+      saveDefaultPaidByMemberId(obj.defaultPaidByMemberId.trim(), {
+        markDirty: false,
+        updatedAt: updatedTs,
+      });
     }
   });
 
@@ -873,6 +894,9 @@ export function sanitizeSyncablePayloadForCloud(state: SyncableAppState): DriveB
     ...(state.boughtForExtras !== undefined ? { boughtForExtras: state.boughtForExtras } : {}),
     ...(state.memberProfilesUpdatedAt !== undefined
       ? { memberProfilesUpdatedAt: state.memberProfilesUpdatedAt }
+      : {}),
+    ...(state.defaultPaidByMemberId !== undefined
+      ? { defaultPaidByMemberId: state.defaultPaidByMemberId }
       : {}),
     categories: stripHeavyImages(state.categories || []),
     ...(state.milkTracker ? { milkTracker: state.milkTracker } : {}),

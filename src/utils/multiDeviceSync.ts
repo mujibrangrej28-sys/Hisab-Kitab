@@ -41,6 +41,7 @@ export interface SyncableAppState {
   memberProfiles?: MemberProfile[];
   boughtForExtras?: string[];
   memberProfilesUpdatedAt?: string;
+  defaultPaidByMemberId?: string;
   categories?: Category[];
   milkTracker?: MilkTrackerData;
   deletedRecords?: Record<string, string>;
@@ -614,6 +615,9 @@ function buildCanonicalStateFingerprint(state: SyncableAppState): string {
     ...(state.memberProfilesUpdatedAt !== undefined
       ? { memberProfilesUpdatedAt: state.memberProfilesUpdatedAt }
       : {}),
+    ...(state.defaultPaidByMemberId !== undefined
+      ? { defaultPaidByMemberId: state.defaultPaidByMemberId }
+      : {}),
     categories,
     ...(customItems !== undefined ? { customItems } : {}),
     ...(milkNormalized !== undefined ? { milkTracker: milkNormalized } : {}),
@@ -764,23 +768,34 @@ export function mergeCloudAndLocalState(
   // 5. Merge customItems union
   const mergedCustomItems = mergeCustomItems(local.customItems, cloud.customItems);
 
-  // 5b. Backward-safe Member Profiles & Bought For Extras merge (old-APK safe)
+  // 5b. Backward-safe Member Profiles, Bought For Extras & Default Paid By merge (old-APK safe)
   let mergedMemberProfiles: MemberProfile[] | undefined;
   let mergedBoughtForExtras: string[] | undefined;
   let mergedMemberProfilesUpdatedAt: string | undefined;
+  let mergedDefaultPaidByMemberId: string | undefined;
   const hasAnyMemberProfileField =
     local.memberProfiles !== undefined ||
     cloud.memberProfiles !== undefined ||
     local.boughtForExtras !== undefined ||
     cloud.boughtForExtras !== undefined ||
     local.memberProfilesUpdatedAt !== undefined ||
-    cloud.memberProfilesUpdatedAt !== undefined;
+    cloud.memberProfilesUpdatedAt !== undefined ||
+    local.defaultPaidByMemberId !== undefined ||
+    cloud.defaultPaidByMemberId !== undefined;
 
   if (hasAnyMemberProfileField) {
     const cleanLocalProfiles = sanitizeMemberProfiles(local.memberProfiles) || undefined;
     const cleanCloudProfiles = sanitizeMemberProfiles(cloud.memberProfiles) || undefined;
     const cleanLocalExtras = sanitizeBoughtForExtras(local.boughtForExtras) || undefined;
     const cleanCloudExtras = sanitizeBoughtForExtras(cloud.boughtForExtras) || undefined;
+    const cleanLocalDefaultId =
+      typeof local.defaultPaidByMemberId === 'string' && local.defaultPaidByMemberId.trim()
+        ? local.defaultPaidByMemberId.trim()
+        : undefined;
+    const cleanCloudDefaultId =
+      typeof cloud.defaultPaidByMemberId === 'string' && cloud.defaultPaidByMemberId.trim()
+        ? cloud.defaultPaidByMemberId.trim()
+        : undefined;
     const localHasTs = Boolean(
       local.memberProfilesUpdatedAt &&
         toIsoTimestamp(local.memberProfilesUpdatedAt) !== EPOCH_FALLBACK_ISO
@@ -790,15 +805,17 @@ export function mergeCloudAndLocalState(
         toIsoTimestamp(cloud.memberProfilesUpdatedAt) !== EPOCH_FALLBACK_ISO
     );
 
-    if (localHasTs && cleanCloudProfiles === undefined) {
-      // Old-APK Protection: cloud backup came from an older APK without memberProfiles
+    if (localHasTs && cleanCloudProfiles === undefined && cleanCloudDefaultId === undefined) {
+      // Old-APK Protection: cloud backup came from an older APK without memberProfiles/defaultPaidByMemberId
       mergedMemberProfiles = cleanLocalProfiles;
       mergedBoughtForExtras = cleanLocalExtras;
+      mergedDefaultPaidByMemberId = cleanLocalDefaultId;
       mergedMemberProfilesUpdatedAt = toIsoTimestamp(local.memberProfilesUpdatedAt);
-    } else if (!localHasTs && cleanCloudProfiles !== undefined) {
-      // Local is untouched default; adopt cloud memberProfiles cleanly
-      mergedMemberProfiles = cleanCloudProfiles;
+    } else if (!localHasTs && (cleanCloudProfiles !== undefined || cleanCloudDefaultId !== undefined)) {
+      // Local is untouched default; adopt cloud memberProfiles & defaultPaidByMemberId cleanly
+      mergedMemberProfiles = cleanCloudProfiles ?? cleanLocalProfiles;
       mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+      mergedDefaultPaidByMemberId = cleanCloudDefaultId ?? cleanLocalDefaultId;
       mergedMemberProfilesUpdatedAt = cloudHasTs
         ? toIsoTimestamp(cloud.memberProfilesUpdatedAt)
         : undefined;
@@ -811,14 +828,17 @@ export function mergeCloudAndLocalState(
       if (cmp >= 0) {
         mergedMemberProfiles = cleanLocalProfiles ?? cleanCloudProfiles;
         mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+        mergedDefaultPaidByMemberId = cleanLocalDefaultId ?? cleanCloudDefaultId;
         mergedMemberProfilesUpdatedAt = toIsoTimestamp(local.memberProfilesUpdatedAt);
       } else {
         mergedMemberProfiles = cleanCloudProfiles ?? cleanLocalProfiles;
         mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+        mergedDefaultPaidByMemberId = cleanCloudDefaultId ?? cleanLocalDefaultId;
         mergedMemberProfilesUpdatedAt = toIsoTimestamp(cloud.memberProfilesUpdatedAt);
         if (
           canonicalizeValue(cleanLocalProfiles) !== canonicalizeValue(mergedMemberProfiles) ||
-          canonicalizeValue(cleanLocalExtras) !== canonicalizeValue(mergedBoughtForExtras)
+          canonicalizeValue(cleanLocalExtras) !== canonicalizeValue(mergedBoughtForExtras) ||
+          canonicalizeValue(cleanLocalDefaultId) !== canonicalizeValue(mergedDefaultPaidByMemberId)
         ) {
           updatedCount += 1;
         }
@@ -826,15 +846,28 @@ export function mergeCloudAndLocalState(
     } else if (cleanLocalProfiles !== undefined) {
       mergedMemberProfiles = cleanLocalProfiles;
       mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+      mergedDefaultPaidByMemberId = cleanLocalDefaultId ?? cleanCloudDefaultId;
       mergedMemberProfilesUpdatedAt = local.memberProfilesUpdatedAt;
     } else if (cleanCloudProfiles !== undefined) {
       mergedMemberProfiles = cleanCloudProfiles;
       mergedBoughtForExtras = cleanCloudExtras ?? cleanLocalExtras;
+      mergedDefaultPaidByMemberId = cleanCloudDefaultId ?? cleanLocalDefaultId;
       mergedMemberProfilesUpdatedAt = cloud.memberProfilesUpdatedAt;
     } else {
       mergedBoughtForExtras = cleanLocalExtras ?? cleanCloudExtras;
+      mergedDefaultPaidByMemberId = cleanLocalDefaultId ?? cleanCloudDefaultId;
       mergedMemberProfilesUpdatedAt =
         local.memberProfilesUpdatedAt ?? cloud.memberProfilesUpdatedAt;
+    }
+
+    // Ensure mergedDefaultPaidByMemberId always references a valid merged profile when profiles exist
+    if (
+      mergedDefaultPaidByMemberId &&
+      mergedMemberProfiles &&
+      mergedMemberProfiles.length > 0 &&
+      !mergedMemberProfiles.some((p) => p.id === mergedDefaultPaidByMemberId)
+    ) {
+      mergedDefaultPaidByMemberId = mergedMemberProfiles[0].id;
     }
   }
 
@@ -857,6 +890,9 @@ export function mergeCloudAndLocalState(
     ...(mergedBoughtForExtras !== undefined ? { boughtForExtras: mergedBoughtForExtras } : {}),
     ...(mergedMemberProfilesUpdatedAt !== undefined
       ? { memberProfilesUpdatedAt: mergedMemberProfilesUpdatedAt }
+      : {}),
+    ...(mergedDefaultPaidByMemberId !== undefined
+      ? { defaultPaidByMemberId: mergedDefaultPaidByMemberId }
       : {}),
     categories: mergedCategories,
     ...(milkRes.merged !== undefined ? { milkTracker: milkRes.merged } : {}),
